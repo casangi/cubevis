@@ -36,6 +36,9 @@ loaded while a cycle runs waits for it with the buttons disabled. `reload_state.
 `redisplay=True`) and `reload_running.py` check it. visplot still to do.
 
 Design agreed 2026-11-25: `devel/notes/drs/review/notebook_state_design.md` (reattach, snapshot on
+Colab (2026-11-30): only the running cell's output can be written, so there notebook state is saved
+explicitly (`save_state()`); JupyterLab keeps it current automatically. Colab is the documented
+limitation (`notebook_state_design.md`, "Decision").
 open, checked restore on run).
 
 ---

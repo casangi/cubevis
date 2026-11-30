@@ -123,11 +123,39 @@ by Darrell): Colab differs on every point that matters here.
   id goes in its state JSON (Darrell, 2026-11-30). A `BroadcastChannel`
   (as cubevis's Colab transport uses) can carry state between outputs'
   iframes, but only the kernel's output messages change what Colab saves.
-* Next (Part A2): updates sent with the **first cell's parent header**
-  (Colab may route outputs by parent), from a later cell, a thread and a
-  timer; reading back with `get_ipynb`, also from a cell run a second time;
-  whether a restored output's script runs again after a reload, and a
-  broadcast between two cells' outputs.
+* **Part A2 and after (2026-11-30):** updates sent *with the first cell's
+  parent header* are ignored too, from a later cell, a thread or a timer:
+  Colab accepts output for a cell only while it runs. `get_ipynb` reads the
+  page's notebook with outputs and Colab's cell ids, but a cell run again has
+  its outputs cleared before the kernel can read them (the re-run saw
+  "not found"). A `BroadcastChannel` between two cells' outputs works, and a
+  listener's script stays live; but what a script writes into an output is
+  never saved (the saved listener still says "nothing yet"), and
+  `localStorage` in an output does not survive a page reload (Colab gives
+  output iframes fresh origins). A page reload of a notebook opened from
+  GitHub refetches it (no outputs): reload tests need a Drive copy.
+
+**Decision (Darrell, 2026-11-30): JupyterLab is the common case; Colab is
+the documented limitation.**
+
+* **JupyterLab (and Jupyter front ends that update by `display_id`):** the
+  companion beside the GUI is kept current automatically, as designed above.
+* **Colab:** the kernel can write output only for the cell that is running,
+  so the companion cannot follow the GUI. State is saved explicitly:
+  `save_state()` (visplot's and iclean's) run in a cell writes a companion
+  there -- the snapshot and the state as they are now. It does the same in
+  JupyterLab, as a manual "now".
+* **Restoring, both:** when cubevis is first used in a session it reads the
+  notebook once -- JupyterLab the saved `.ipynb` (`__session__`), Colab the
+  page's copy (`google.colab._message.blocking_request('get_ipynb')`) -- and
+  keeps every companion by its key (the app id inside the state JSON; Colab
+  passes no cell id). A GUI created and shown in later cells starts from its
+  saved state (fingerprint checked). Creating and showing in separate cells,
+  as the example notebooks do, keeps the showing cell's saved output readable
+  (a cell run again has its own outputs cleared first, in Colab certainly).
+* **Reload while the kernel lives (case A)** needs no companion: the kernel
+  has the state and the page reattaches (iclean's, done). Over Colab's
+  transport this is still to check (`companion-colab.ipynb` Part B).
 * State is per output (cell id + instance key), so several visplot panels in
   one notebook each keep their own; no notebook-wide layer for now.
 

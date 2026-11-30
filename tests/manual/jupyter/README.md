@@ -50,3 +50,12 @@ whether the GUI came back connected).
 
 It also runs in JupyterLab, where Colab-only parts report "not available"
 and reading back uses the saved file (save before reading).
+
+**Results (2026-11-30):** in Colab an output can be updated only by the cell
+that made it, while that cell runs -- not from a later cell, a thread, or with
+the first cell's parent header; script-written content and `localStorage` do
+not survive. So in Colab cubevis saves notebook state only when asked
+(`save_state()`); JupyterLab keeps it current automatically
+(`devel/notes/drs/review/notebook_state_design.md`, "Decision"). Part B
+(iclean, reload with the runtime alive) is still to run. Reload tests need
+**Copy to Drive** first: a notebook opened from GitHub reloads from GitHub.

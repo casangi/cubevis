@@ -88,3 +88,10 @@ script run in the page before anything else, for tracing).
 - JupyterLab restores the panels of the previous run (an Output View left open
   renders the output a second time); `drive.py` opens with `?reset` to avoid
   it.
+
+- **Companion output prototype (2026-11-30)**, `examples/companion_nb.py` (writes the
+  notebook: `python examples/companion_nb.py /home/claude/jl/comp.ipynb MS`) and
+  `examples/companion_output.py` (`NB=` the notebook's path): an output beside an
+  iclean GUI, updated by `display_id` from a later cell, a thread and a cubevis comm
+  handler, saved, reloaded, read back by the kernel. All held; findings in
+  `devel/notes/drs/review/notebook_state_design.md` ("Prototype, 2026-11-30").

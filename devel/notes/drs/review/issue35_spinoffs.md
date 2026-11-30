@@ -55,6 +55,9 @@ Found in the 2026-11-24/25 notebook checks (`devel/tools/jupyterlab_headless`):
   `comm.onMsg` gets no replies (review JC-1, "found, not fixed").
 - Occasional stray "Bokeh is not defined" when a restored output's script runs before BokehJS
   (`_showable._wait_for_bokehjs` fixed the common case).
+- Stray output (seen 2026-11-30): the cell that calls `iclean.notebook(...)` ends with the repr
+  `<cubevis.bokeh.transport._low_level_transport.CommsTransport._display_bridge.<locals>.CommBridge
+  object at 0x...>` -- something returns the bridge where Jupyter prints it.
 - In a kernel, a long synchronous render holds the kernel: TW Hya's initial scatter (102 M samples,
   ~10.5 GB with 4.7 GB free) took 10.7 s. See issue 3.
 

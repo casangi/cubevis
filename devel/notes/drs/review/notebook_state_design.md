@@ -74,14 +74,37 @@ snapshot) and `text/plain`. The kernel refreshes it with `update_display`
 on meaningful events (Plot, Done, layout change), throttled; the kernel
 cannot see the user's save. It is saved with the notebook by the normal save.
 
-* (verify) updating the companion does not touch the GUI output;
-* (verify) a custom-mime output with `image/png` survives save and reload in
-  JupyterLab 4.6 (and Notebook 7, VS Code, Colab later);
-* reading back: running a cell clears its outputs in the browser before the
-  kernel sees it, so the kernel reads the last-saved `.ipynb` from disk --
-  (verify) that the notebook path is available in the kernel (`__session__`
-  in recent ipykernel / jupyter_server); match by cell id or a key given to
-  `show()`.
+**Prototype, 2026-11-30** (`devel/tools/jupyterlab_headless/examples/`
+`companion_nb.py`, `companion_output.py`; JupyterLab 4, an iclean GUI beside
+the companion; Notebook 7, VS Code and Colab not tried):
+
+* **Updating the companion leaves the GUI alone -- confirmed.** Updated by
+  `display_id` from a later cell, from a thread, and from a cubevis comm
+  handler (a patched `arun_cycle`, run by the GUI's Continue): each update
+  reached the companion, and the iclean GUI kept working (its cycle ran).
+* **It survives save and reload -- confirmed.** The saved `.ipynb` holds the
+  last update with every mime type (state JSON, `image/png`, `text/html`,
+  `text/plain`); after a reload the snapshot and the live GUI are back.
+  Opened **untrusted** (a changed copy) the GUI does not run at all, and the
+  snapshot shows: the sanitizer keeps an `<img>` with a `data:` URL and drops
+  `data-*` attributes (so nothing the GUI needs may live in those).
+* **The kernel finds it -- confirmed.** `__session__` and
+  `$JPY_SESSION_NAME` give the notebook's path; the execute request's
+  metadata gives the cell id (`get_parent()['metadata']['cellId']`); the
+  saved file's cell of that id has the companion. (Cell ids need nbformat
+  4.5, i.e. any notebook JupyterLab 3+ wrote; older ones: a key given to
+  `show()`.) What is read is the last *save* (JupyterLab autosaves every
+  2 minutes by default).
+* **Metadata does not survive an update:** `display(..., metadata=)` is
+  replaced by the update's (saved `{}`), so whatever identifies the output
+  (key, MS, fingerprint) goes inside the state JSON.
+* **Live, the snapshot shows below the working GUI** -- the same bundle is
+  what is saved and what is shown. So the GUI's own script hides the
+  `.cubevis-snapshot` of its output area while its session is connected,
+  and leaves it when the session is gone (shuttered) or never runs
+  (untrusted, GitHub, nbviewer). The `text/html` part is what JupyterLab
+  renders (it ranks above `image/png`); `image/png` is for renderers that
+  take no HTML.
 * State is per output (cell id + instance key), so several visplot panels in
   one notebook each keep their own; no notebook-wide layer for now.
 
@@ -212,6 +235,7 @@ Output View sharing the comm, stray "Bokeh is not defined").
 1. iclean reattach: niter etc. on reconnect (case A, iclean). **Done 2026-11-25.**
 2. Preferences: loading (`prefs.py`, user file, override file, `None`
    defaults, `inp()`) and saving (the two buttons) **done 2026-11-27**.
-3. Companion-output prototype in the headless harness (verify items).
+3. Companion-output prototype in the headless harness (verify items). **Done
+   2026-11-30: all held** (see "Prototype, 2026-11-30").
 4. visplot reattach and checked restore (cases A and C); snapshot (case B).
 5. Remaining issue 2 items; single-panel entry point.

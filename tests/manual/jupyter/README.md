@@ -34,6 +34,11 @@ the JupyterLab prototype checked (`devel/notes/drs/review/notebook_state_design.
   the kernel can learn about the notebook (a path, the cell id) and whether
   it can read the companion back (Colab's `get_ipynb`), also from a cell run
   a second time; what survives a save and a page reload.
+* **Part A2** (no install; added after Part A's Colab run, 2026-11-30):
+  updates sent *as the first cell's* (its parent header kept and reused) from
+  a later cell, a thread and a timer; reading that back; a `BroadcastChannel`
+  between two cells' outputs, and whether restored outputs run their scripts
+  again after a page reload.
 * **Part B** (installs the branch): the same beside a live iclean GUI, with
   the companion updated after each cycle from cubevis's comm handler. The
   branch's JS is loaded with `CUBEVIS_JS_TAG` set to the branch's latest

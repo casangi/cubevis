@@ -17,6 +17,28 @@ COLAB = (f"https://colab.research.google.com/github/casangi/cubevis/blob/{BRANCH
          "/tests/manual/jupyter/companion-colab.ipynb")
 
 md, code = nbf.v4.new_markdown_cell, nbf.v4.new_code_cell
+
+# Part A2: a listener and a poster in two cells' outputs (BroadcastChannel)
+LISTENER = """display(HTML('''<div id="cv-bc-listen" style="font-family:monospace">listener: nothing yet</div>
+<script>
+(function () {
+  const el = document.getElementById('cv-bc-listen');
+  const ran = new Date().toISOString();
+  el.innerText = 'listener: nothing yet (script ran ' + ran + ')';
+  const bc = new BroadcastChannel('cubevis_companion_test');
+  bc.onmessage = (e) => { el.innerText = 'listener: received ' + JSON.stringify(e.data) + ' (script ran ' + ran + ')'; };
+})();
+</script>'''))"""
+POSTER = """display(HTML('''<div id="cv-bc-post" style="font-family:monospace">poster</div>
+<script>
+(function () {
+  const el = document.getElementById('cv-bc-post');
+  const bc = new BroadcastChannel('cubevis_companion_test');
+  let n = 0;
+  setInterval(() => { n += 1; bc.postMessage({from: 'poster', n: n}); el.innerText = 'poster: sent ' + n; }, 2000);
+})();
+</script>'''))"""
+
 cells = [
 md(f"""# Companion output -- Colab check
 
@@ -160,6 +182,53 @@ md("""### Save and reload (by hand)
 code("""print('runtime kept its variables:', 'RESULTS' in globals())
 RESULTS['after_reload_read_back_cv_a'] = read_back('cv-a')
 print(json.dumps(RESULTS['after_reload_read_back_cv_a'], indent=1))"""),
+md("""## Part A2 -- updating with the first cell's parent (Colab, 2026-11-30)
+
+Part A showed that in Colab `update_display` from a later cell adds a new
+output there, and from a thread (after its cell finished) does nothing. Colab
+may route outputs by the *parent message* -- which cell's execute request they
+answer. Here the kernel keeps the parent of the cell that showed the
+companion and sends every later update *as that cell's*: the same
+`update_display_data` message `update_display` sends, with that parent."""),
+code("""ip = IPython.get_ipython()
+def current_parent():
+    try:
+        return ip.kernel.get_parent('shell')
+    except TypeError:
+        return ip.kernel.get_parent()
+def send_update(parent, data, display_id):
+    k = ip.kernel
+    k.session.send(k.iopub_socket, 'update_display_data',
+                   {'data': data, 'metadata': {}, 'transient': {'display_id': display_id}},
+                   parent=parent, ident=b'update_display_data')
+
+CV_PARENT = current_parent()
+display(bundle('cv-p', 1, 'red'), raw=True, display_id='cv-p')
+print('kept the parent of this cell:', CV_PARENT['header']['msg_id'])"""),
+md("From a later cell, sent as the cell above's: its snapshot should turn **green, #2** (and nothing new appear here)."),
+code("""send_update(CV_PARENT, bundle('cv-p', 2, 'green'), 'cv-p')
+print('sent')"""),
+md("From a thread, ~3 s after this cell finishes: **blue, #3**. Then from a timer, ~20 s after: **yellow, #4** (wait, with no cell running)."),
+code("""threading.Thread(target=lambda: (time.sleep(3),
+    send_update(CV_PARENT, bundle('cv-p', 3, 'blue'), 'cv-p')), daemon=True).start()
+threading.Timer(20, lambda: send_update(CV_PARENT, bundle('cv-p', 4, 'yellow'), 'cv-p')).start()
+print('thread and timer started')"""),
+md("""Note the colour of the *cv-p* snapshot now (want yellow #4). Then read it
+back through the page (`get_ipynb`) -- does the page's notebook hold #4?"""),
+code("""RESULTS['a2_read_back_cv_p'] = read_back('cv-p')
+print(json.dumps(RESULTS['a2_read_back_cv_p'], indent=1))"""),
+md("""### Broadcast between cells' outputs
+
+Each Colab cell's outputs are in an iframe of their own. A listener here and a
+poster in the next cell use a `BroadcastChannel` (as cubevis's Colab
+transport does). The listener also prints when its script ran: after a page
+reload, a new time means restored outputs run their scripts again."""),
+code(LISTENER),
+code(POSTER),
+md("""Does the listener (one cell up) say *received*? Then, if you have not yet,
+run Part A's **Reading the companion back** cells (the re-run cell twice),
+save, reload the page, and note: the *cv-p* colour, the listener's
+"script ran" time (changed?), and whether it receives again."""),
 md(f"""## Part B -- beside a live iclean GUI
 
 Installs cubevis from the `{BRANCH}` branch (a minute or two), fetches a small
@@ -221,8 +290,9 @@ print(json.dumps({k: RESULTS[k] for k in ('cycles_run', 'update_from_comm_handle
 md("""## Summary
 
 Paste this output back, with what you saw at the manual steps: the colours
-after the thread update and after each reload, the probe line, and whether
-the GUI came back connected after the reload."""),
+after the updates and after each reload (cv-a, cv-p, cv-b), the probe line,
+the broadcast listener's line before and after a reload, and whether the GUI
+came back connected after the reload."""),
 code("print(json.dumps(RESULTS, indent=1, default=str))"),
 ]
 nb = nbf.v4.new_notebook()

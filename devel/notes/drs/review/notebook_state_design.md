@@ -105,6 +105,29 @@ the companion; Notebook 7, VS Code and Colab not tried):
   (untrusted, GitHub, nbviewer). The `text/html` part is what JupyterLab
   renders (it ranks above `image/png`); `image/png` is for renderers that
   take no HTML.
+
+**Colab, 2026-11-30** (`tests/manual/jupyter/companion-colab.ipynb`, Part A, run
+by Darrell): Colab differs on every point that matters here.
+
+* `update_display` from a **later cell** does not update the companion: Colab
+  shows a new output in the later cell. From a **thread**, after its cell
+  finished, the update is lost. An output is updated only from the cell that
+  made it, while it runs.
+* The kernel gets **no cell id** (the execute request's metadata has only
+  `colab`), and `__session__` / `$JPY_SESSION_NAME` is the notebook's GitHub
+  URL, not a file. `google.colab._message.blocking_request('get_ipynb')`
+  (the page's copy of the notebook) is available.
+* Each cell's outputs are in an **iframe** of their own: a script finds only
+  the snapshots of its own cell (fine for hiding one GUI's snapshot).
+* Design: one companion per GUI, never a notebook-wide singleton; the app's
+  id goes in its state JSON (Darrell, 2026-11-30). A `BroadcastChannel`
+  (as cubevis's Colab transport uses) can carry state between outputs'
+  iframes, but only the kernel's output messages change what Colab saves.
+* Next (Part A2): updates sent with the **first cell's parent header**
+  (Colab may route outputs by parent), from a later cell, a thread and a
+  timer; reading back with `get_ipynb`, also from a cell run a second time;
+  whether a restored output's script runs again after a reload, and a
+  broadcast between two cells' outputs.
 * State is per output (cell id + instance key), so several visplot panels in
   one notebook each keep their own; no notebook-wide layer for now.
 

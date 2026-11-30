@@ -19,8 +19,9 @@ visplot preferences (``cubevis/toolbox/visplot/prefs.py``; issue 6 of
 6. Constructor  with an MS (``MS=``, skipped without): a preference reaches
                 the plotter; an explicit argument wins
 7. Save         "Save as default": which panel supplies the panel group
-                (choose_panel), what is written (assemble_save), and the
-                kernel handler with an MS
+                (choose_panel), what is written (assemble_save), only what
+                differs from the layer below (baseline_for, 2026-11-30), and
+                the kernel handler, a path, and vp.save_prefs() with an MS
 
 Tests 1-5 need neither Bokeh nor an MS.
 """
@@ -252,6 +253,33 @@ class TestSave:
                 P.save_prefs(f, bad)
             assert f.read_text() == before
         assert [p.name for p in tmp_path.iterdir()] == ["p.json"]   # no temp file left
+
+    def test_baseline_writes_only_differences(self, tmp_path):
+        f = _write(tmp_path / "p.json", {"app": {"theme": "light", "layout": "over",
+                                                 "sidebar_open": False}})
+        base = P.builtin_defaults()
+        out = P.save_prefs(f, {"app": {"theme": "dark", "layout": "one", "pin_layout": False},
+                               "grid": {"rows": 3}}, baseline=base)
+        # theme back at its default: the stale "light" is removed, not kept;
+        # pin_layout and rows as the defaults: not written; sidebar_open is
+        # not among the values saved: left alone
+        assert out["app"] == {"layout": "one", "sidebar_open": False}
+        assert "grid" not in out                      # an empty group is dropped
+
+    def test_baseline_for(self, tmp_path):
+        user = _write(tmp_path / "u" / "prefs.json", {"app": {"theme": "light"}})
+        assert P.baseline_for(user, user) == P.builtin_defaults()
+        other = P.baseline_for(tmp_path / "project.json", user)
+        assert other["app"]["theme"] == "light"       # the user file is below an override
+        assert other["app"]["layout"] == "side"
+
+    def test_override_stays_partial(self, tmp_path):
+        # saving into a project file compares with the user file under it
+        user = _write(tmp_path / "u" / "prefs.json", {"app": {"theme": "light"}})
+        proj = tmp_path / "project.json"
+        P.save_prefs(proj, {"app": {"theme": "light", "layout": "over"}},
+                     baseline=P.baseline_for(proj, user))
+        assert json.loads(proj.read_text())["app"] == {"layout": "over"}
 
     def test_unreadable_is_replaced(self, tmp_path):
         f = _write(tmp_path / "p.json", "{broken")
@@ -503,9 +531,10 @@ class TestConstructor:
         finally:
             vp.close()
 
-    def test_save_handler(self, ms, tmp_path):
+    def test_save_handler(self, ms, tmp_path, monkeypatch):
         import asyncio
         from cubevis.toolbox.visplot import VisibilityPlotter
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
         f = tmp_path / "saved.json"
         vp = VisibilityPlotter(ms=ms, prefs=str(f), theme="light", time_labels="elapsed")
         try:
@@ -513,14 +542,46 @@ class TestConstructor:
             resp = asyncio.run(vp._handle_save_prefs(
                 {"source": "app", "slot": None, "gui": _gui(open_slot="B")}))
             assert resp["status"] == "ok" and str(f) in resp["message"]
+            assert "prefs=" not in resp["message"]            # the file named already
             data = json.loads(f.read_text())
             assert data["app"]["theme"] == "light"              # from the kernel
             assert data["panel"]["time_labels"] == "elapsed"
-            assert data["panel"]["time_gaps"] == "shown"        # Panel B's
-            assert data["panel"]["flag_display"] == vp._flags.display
+            assert data["panel"]["freq_gaps"] == "closed"       # Panel B's
+            # as the defaults: not written
+            assert "time_gaps" not in data["panel"] and "flag_display" not in data["panel"]
             assert data["grid"]["rows"] == 2
+            # another file, from the path field: written there, later saves too
+            g = tmp_path / "other" / "mine.json"
+            resp = asyncio.run(vp._handle_save_prefs(
+                {"source": "panel", "slot": "A", "gui": _gui(), "path": str(g)}))
+            assert resp["status"] == "ok" and resp["path"] == str(g)
+            assert f"prefs='{g}'" in resp["message"]          # not read unless named
+            assert json.loads(g.read_text())["panel"]["time_gaps"] == "closed"   # Panel A's
+            assert vp._prefs.save_path == g
+            # a directory is refused
+            resp = asyncio.run(vp._handle_save_prefs(
+                {"source": "app", "gui": _gui(), "path": str(tmp_path)}))
+            assert resp["status"] == "error" and "directory" in resp["message"]
         finally:
             vp.close()
+
+    def test_save_prefs_from_python(self, ms, tmp_path, monkeypatch):
+        import asyncio
+        from cubevis.toolbox.visplot import VisibilityPlotter
+        from cubevis.toolbox.visplot.prefs import PrefError
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+        with VisibilityPlotter(ms=ms, headless=True, prefs=False, layout="over",
+                               time_gaps="closed", gridrows=4) as vp:
+            with pytest.raises(PrefError):
+                vp.save_prefs()                               # prefs off, no path
+            user = tmp_path / "xdg" / "cubevis" / "prefs.json"
+            written = vp.save_prefs(user)
+            assert written == str(user)
+            data = json.loads(user.read_text())
+            # as Python has them: applied layout, grid shape, a panel's gaps
+            assert data["app"] == {"layout": "over"}
+            assert data["grid"] == {"rows": 4}
+            assert data["panel"] == {"time_gaps": "closed"}
         # nothing to save to: a refusal, not an error
         vp = VisibilityPlotter(ms=ms, prefs=False)
         try:

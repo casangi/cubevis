@@ -44,6 +44,13 @@ is reported (:attr:`Prefs.problems`, logged as a warning) and ignored: a
 preference file must never stop visplot from starting.  An explicit
 argument is validated by the plotter as before and does raise.
 
+Saving ("Save as default" / "Save my defaults…", ``save_prefs()``)
+writes only what differs from the layer below the file written
+(:func:`baseline_for`; agreed 2026-11-30): later built-in defaults then
+still reach whatever the user never chose, and an override stays partial.
+The sidebar's button can save to another file; only the user file is read
+without being named.
+
 A value of ``None`` for a key means "not set here": the layer below
 supplies it.  For ``raster_cmap`` / ``scatter_cmap`` the built-in default
 is ``None``: the colormap follows the theme (see ``_raster_cmap_user_set``
@@ -228,6 +235,8 @@ class Prefs:
     sources: List[str] = field(default_factory=list)
     save_path: Optional[Path] = None
     problems: List[str] = field(default_factory=list)
+    #: the user file this resolution used (for :func:`baseline_for`)
+    user_path: Optional[Path] = None
 
     def get(self, group: str, key: str) -> Any:
         return self.values[group][key]
@@ -324,7 +333,7 @@ def load_prefs(prefs: PrefsArg = None, *, env: Optional[Mapping[str, str]] = Non
     """
     env = os.environ if env is None else env
     user_path = user_prefs_path() if user_path is None else Path(user_path)
-    result = Prefs()
+    result = Prefs(user_path=user_path)
 
     override: PrefsArg = prefs
     if override is None:
@@ -361,8 +370,26 @@ def _report(prefs: Prefs) -> None:
     log.info("visplot %s", prefs.describe())
 
 
+def baseline_for(path: Union[str, os.PathLike], user_path: Optional[Path] = None
+                 ) -> Dict[str, Dict[str, Any]]:
+    """The layer below the file at *path* -- what it would be compared with
+    when saving only what differs (agreed 2026-11-30): the built-in defaults
+    for the user file; the built-in defaults with the user file (as it is
+    now) for any other file, which is read as an override."""
+    path = Path(os.path.expanduser(os.fspath(path)))
+    user_path = user_prefs_path() if user_path is None else Path(user_path)
+    if path.resolve() == user_path.resolve():
+        return builtin_defaults()
+    below = Prefs(user_path=user_path)
+    data = _read(user_path, below)
+    if data is not None:
+        _merge(below, data, str(user_path))
+    return below.values
+
+
 def save_prefs(path: Union[str, os.PathLike], values: Mapping[str, Mapping[str, Any]],
-               *, groups: Optional[tuple] = None) -> Dict[str, Any]:
+               *, groups: Optional[tuple] = None,
+               baseline: Optional[Mapping[str, Mapping[str, Any]]] = None) -> Dict[str, Any]:
     """Write *values* (``{"app": {...}, "panel": {...}}``) into the file at
     *path*, merged into what it already holds: only the *groups* given
     (default: those in *values*) are changed, and within them only the keys
@@ -371,6 +398,14 @@ def save_prefs(path: Union[str, os.PathLike], values: Mapping[str, Mapping[str, 
     nothing is written if one is not valid (:class:`PrefError`).  The write
     is atomic (a temporary file, then a rename).  Returns what the file
     holds now.
+
+    *baseline* (:func:`baseline_for`): save only what differs from the
+    layer below (agreed 2026-11-30) -- a value equal to it is not written,
+    and a key the file had for it is removed, since a stale key would
+    otherwise stay in force.  Later built-in defaults then reach every key
+    the user never chose, and an override file stays partial.  A key put in
+    the file by hand is still read; Save only leaves such a value out once
+    it equals the layer below.  A group left empty is removed.
     """
     path = Path(os.path.expanduser(os.fspath(path)))
     groups = tuple(values) if groups is None else tuple(groups)
@@ -401,7 +436,12 @@ def save_prefs(path: Union[str, os.PathLike], values: Mapping[str, Mapping[str, 
     out: Dict[str, Any] = {"format": FORMAT, "schema": SCHEMA}
     for g in GROUPS:
         group = dict(current.get(g) or {}) if isinstance(current.get(g), dict) else {}
-        group.update(checked.get(g, {}))
+        for key, value in checked.get(g, {}).items():
+            if baseline is not None and key in (baseline.get(g) or {}) \
+                    and baseline[g][key] == value:
+                group.pop(key, None)              # as the layer below: not written
+            else:
+                group[key] = value
         if group:
             out[g] = group
     path.parent.mkdir(parents=True, exist_ok=True)

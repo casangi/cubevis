@@ -144,6 +144,22 @@ explicit arguments.
   be saved open), `compact_toolbar` and the colormaps (no control changes
   them). Saving merges into the file (`save_prefs`). The notification line
   says what was saved and where, or why not (`prefs=False`, a dict).
+* **Where, and how much (agreed 2026-11-30):** "Save my defaults…" opens a
+  *Save to* path field, the file in use filled in; another path saves there
+  (written by Python where the GUI is built; a browser download would land
+  on the laptop when the kernel is remote) and later saves in the session go
+  there too. Only the user file is read without being named, so the
+  notification says how to use another (`prefs=` / `$CUBEVIS_PREFS`). The
+  gear tab's button stays one click to the file in use.
+  `VisibilityPlotter.save_prefs(path=None, panel=None)` does the same from
+  Python, with the settings as last applied (Plot) and, for what only the
+  page knows (grid Scale, Pages/s, Loop, gear Pin), the values the session
+  started with. Only what differs from the layer below the file is written
+  (`prefs.baseline_for`: the built-in defaults for the user file; those and
+  the user file for any other), and a key that now equals it is removed --
+  so later built-in defaults reach what the user never chose and an
+  override stays partial. A value equal to today's default can still be put
+  in the file by hand; loading honours it.
 * **Panel A / B tabs in Grid (2026-11-27):** a pinned tab used to stay open
   in Grid, editing a panel off screen; the tabs are now hidden while Grid
   shows and come back, Pin as it was, when it is left (`_GRID_LAYOUT_JS`).

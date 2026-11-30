@@ -122,7 +122,9 @@ notebooks (issue 1's notebook state) and outside them alike.
 (`app`, `grid`, `panel`); the preference-backed `VisibilityPlotter` arguments default to `None`; `prefs=`
 / `$CUBEVIS_PREFS` (`none`: built-in only); `inp()` shows the value a `None` comes to (`None` is still
 passed and saved in `visplot.last`); "Save as default" in each gear tab and "Save my defaults" in the
-sidebar (`prefs.choose_panel`, `prefs.assemble_save`, `_handle_save_prefs`); Panel A / B gear tabs hidden
+sidebar (`prefs.choose_panel`, `prefs.assemble_save`, `_handle_save_prefs`), the sidebar's with a
+*Save to* path (2026-11-30), `vp.save_prefs(path)`, writing only what differs from the layer below
+(`prefs.baseline_for`); Panel A / B gear tabs hidden
 while Grid shows; `test_prefs.py`. Design as built in `notebook_state_design.md`. Still to do: the
 notebook companion output storing these with each output's state; iclean's few preferences.
 

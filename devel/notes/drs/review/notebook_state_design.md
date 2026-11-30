@@ -165,6 +165,41 @@ releases); a sidecar file (not saved with the notebook, lost on copy, and out
 of step with the user's saves). Revisit the extension only if the companion
 output fails.
 
+## Other tools (2026-11-30)
+
+How others keep notebook state, for comparison (reading, and an experiment):
+
+* **Matplotlib inline:** a static PNG; nothing live, nothing to restore.
+* **Bokeh server apps in a notebook:** the server runs the app code for each
+  browser connection and makes a new document; a reload starts from scratch,
+  nothing is saved; the server lives until the kernel ends.
+* **ipywidgets:** the front end's widget manager (not the outputs) keeps
+  widget state in the notebook's metadata (a "Save Notebook Widget State"
+  action, or an automatic setting); with a live kernel, a reloaded page
+  restores widgets from the kernel. Known to be fragile ("widget state could
+  not be found" after a kernel restart; JupyterLab 4 issues with automatic
+  saving).
+* **ipympl:** a widget that also puts a PNG in its output for viewing without
+  a kernel -- our snapshot's idea; front ends do not always fall back to it
+  (VS Code showed nothing until the PNG was picked by hand). Our snapshot is
+  a separate output, so this cannot happen to it.
+* **jupyter_bokeh** (Bokeh as an ipywidget), tried in JupyterLab 4 / Bokeh
+  3.10 / ipywidgets 8 (`devel/tools/jupyterlab_headless/examples/`
+  `jupyter_bokeh_reload.py`): while live, changes sync both ways; after a
+  save and a reload with the kernel alive the widget came back **stale** (the
+  value it was created with, 1, while Python had 7) -- the document is kept
+  as first serialized; reopened with the kernel stopped: "Error displaying
+  widget: model not found" (the output holds only a widget reference; no
+  image, no widget state in the metadata by default). Worse than ours on
+  both counts.
+* **Colab** runs third-party widgets only after
+  `output.enable_custom_widget_manager()` (from a CDN): its limits hit
+  widgets too.
+
+Conclusion: nothing does more than "state in the kernel, a snapshot for
+without one"; saving through outputs (not the widget manager's metadata) and
+reattaching from the kernel on reload put us at least level with ipywidgets.
+
 ## Preferences
 
 Layers, lowest first: built-in defaults < user file

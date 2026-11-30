@@ -95,3 +95,8 @@ script run in the page before anything else, for tracing).
   iclean GUI, updated by `display_id` from a later cell, a thread and a cubevis comm
   handler, saved, reloaded, read back by the kernel. All held; findings in
   `devel/notes/drs/review/notebook_state_design.md` ("Prototype, 2026-11-30").
+- **jupyter_bokeh comparison (2026-11-30)**, `examples/jupyter_bokeh_reload.py`
+  (`NB=` the notebook's path; the notebook layout is in its header): sync works
+  both ways while live; after save and reload with the kernel alive the widget
+  shows its value at creation (stale); reopened without a kernel, "model not
+  found". Findings in `notebook_state_design.md`, "Other tools".

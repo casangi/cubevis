@@ -144,6 +144,28 @@ verbatim into the task layers.
 
 ---
 
+## 7. visplot: open another MS in a new tab
+
+**Labels:** visplot, enhancement
+
+Users have asked to open another MS after starting with one. Changing the MS in place is a rebuild
+of everything the GUI offers (tables, panels, grid, flags with their pending edits, caches), and with
+no Bokeh server Python cannot reshape the page. Darrell's idea (2026-11-30): "Open MS..." collects a
+path, Python checks it (the browser cannot see the files; `detect_data_format`) and makes a **new**
+plotter with the same preferences, shown in a **new tab**, both left open. One route for every front
+end: a notebook GUI cannot make a new output (in Colab not at all) but can open a tab.
+
+Open: one Python process (a new plotter with its own app context; reuses what exists; costs are
+memory -- caches doubled -- and the GIL: a long render in one freezes the other, issue 3) or a
+process per MS (isolated; slower start, no sharing, who owns it); can two tab sessions coexist in one
+process (ports, event loops); lifecycle -- does casashell's `visplot()` return when its window or all
+windows close, does one plotter's Done affect the other. Sharing: preferences already (the file);
+pending flags stay per MS; linked cursors across MSs would be the only reason to share a process.
+Suggested start: same process, kept so that a process per MS stays possible. Notebook state keys do not
+include the MS (`visplot#1`, or `key=`); the MS is in the saved state.
+
+---
+
 ## Not an issue: cubevis release
 
 The kernel fingerprint (`python -m cubevis._fingerprint`) changed several times on `35-transport-bugs`;

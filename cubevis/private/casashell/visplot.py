@@ -586,11 +586,15 @@ class _visplot:
 
             {"format": "cubevis.visplot.prefs", "schema": 1,
              "app":   {"theme": "light", "layout": "over"},
+             "grid":  {"rows": 4},
              "panel": {"time_labels": "elapsed"}}
 
-        ``app``: ``theme``, ``layout``, ``pin_layout``, ``gridrows``,
-        ``gridcols``, ``gridcolor``, ``compact_toolbar``,
-        ``sidebar_open``; ``panel`` (every panel's starting values):
+        ``app``: ``theme``, ``layout``, ``pin_layout``,
+        ``compact_toolbar``, ``sidebar_open``; ``grid``: ``rows``
+        (``gridrows``), ``cols`` (``gridcols``), ``color``
+        (``gridcolor``), ``scale`` (``"common"`` / ``"per cell"``),
+        ``speed`` (pages per second), ``loop``; ``panel`` (every panel's
+        starting values):
         ``time_labels``, ``time_gaps``, ``freq_gaps``, ``raster_cmap``,
         ``scatter_cmap``, ``flag_display``, ``flag_color``,
         ``flag_show_flagged``, ``flag_flagged_color``, ``gear_pin``.

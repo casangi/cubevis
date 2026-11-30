@@ -18,6 +18,9 @@ visplot preferences (``cubevis/toolbox/visplot/prefs.py``; issue 6 of
                 the generated layers agree
 6. Constructor  with an MS (``MS=``, skipped without): a preference reaches
                 the plotter; an explicit argument wins
+7. Save         "Save as default": which panel supplies the panel group
+                (choose_panel), what is written (assemble_save), and the
+                kernel handler with an MS
 
 Tests 1-5 need neither Bokeh nor an MS.
 """
@@ -146,7 +149,16 @@ class TestLayers:
         d = P.layer_defaults()
         assert d["layout"] == "over" and d["theme"] == "dark"
         assert "gear_pin" not in d and "sidebar_open" not in d   # GUI only
-        assert set(d) == {k for _, k in P.ARGUMENT_KEYS}
+        assert "speed" not in d and "loop" not in d and "scale" not in d
+        assert set(d) == {a for _, _, a in P.ARGUMENT_KEYS}
+
+    def test_grid_keys_supply_grid_arguments(self, monkeypatch, tmp_path):
+        # the grid group's short keys feed the arguments of their own names
+        monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+        monkeypatch.delenv(P.ENV, raising=False)
+        _write(tmp_path / "cubevis" / "prefs.json", {"grid": {"rows": 5, "color": "grid"}})
+        d = P.layer_defaults()
+        assert (d["gridrows"], d["gridcols"], d["gridcolor"]) == (5, 3, "grid")
 
 
 # --------------------------------------------------------------------------- #
@@ -157,8 +169,9 @@ class TestBadInput:
 
     @pytest.mark.parametrize("group,key,value", [
         ("app", "theme", "purple"), ("app", "layout", 3), ("app", "pin_layout", "yes"),
-        ("app", "gridrows", 0), ("app", "gridrows", 9), ("app", "gridcols", True),
-        ("app", "gridcolor", "row"), ("panel", "time_labels", "local"),
+        ("grid", "rows", 0), ("grid", "rows", 9), ("grid", "cols", True),
+        ("grid", "color", "row"), ("grid", "scale", "shared"), ("grid", "speed", 3),
+        ("grid", "speed", "2"), ("grid", "loop", "yes"), ("panel", "time_labels", "local"),
         ("panel", "time_gaps", "open"), ("panel", "raster_cmap", "no-such-map"),
         ("panel", "flag_color", "#12345"), ("panel", "flag_color", "rgb(1,2,3)"),
         ("panel", "flag_display", "show"), ("panel", "gear_pin", 1),
@@ -226,9 +239,10 @@ class TestSave:
         assert data["panel"] == {"time_labels": "elapsed", "gear_pin": True}
 
     def test_round_trip(self, user):
-        P.save_prefs(user, {"app": {"gridrows": 4}, "panel": {"scatter_cmap": None}})
+        P.save_prefs(user, {"grid": {"rows": 4, "speed": 0.5}, "panel": {"scatter_cmap": None}})
         r = load(user)
-        assert r.get("app", "gridrows") == 4 and r.get("panel", "scatter_cmap") is None
+        assert r.get("grid", "rows") == 4 and r.get("grid", "speed") == 0.5
+        assert r.get("panel", "scatter_cmap") is None
 
     def test_invalid_writes_nothing(self, tmp_path):
         f = _write(tmp_path / "p.json", {"app": {"theme": "light"}})
@@ -255,6 +269,14 @@ class TestVocabulary:
         from cubevis.toolbox.gridplot.grid_view import MAX_POOL
         assert P.GRID_COLOR_SCOPES == tuple(COLOR_SCOPES)
         assert P.GRID_MAX == tuple(MAX_POOL)
+
+    def test_grid_controls(self):
+        from cubevis.toolbox.gridplot import grid_view as gv
+        assert P.GRID_SCALES == tuple(gv.SCALES)
+        assert tuple(float(x) for x in gv.SPEEDS) == tuple(float(x) for x in P.GRID_SPEEDS)
+        for v in P.GRID_SPEEDS:
+            assert float(gv._speed_option(v)) == float(v)
+        assert gv._speed_option(3) == "1" and gv._speed_option("x") == "1"
 
     def test_flags(self):
         from cubevis.toolbox.visplot import flag_controls as fc
@@ -299,7 +321,7 @@ class TestSignature:
 
     def test_preference_arguments_default_to_none(self):
         defaults = _init_defaults(PLOTTER)
-        for _g, key in P.ARGUMENT_KEYS:
+        for _g, _k, key in P.ARGUMENT_KEYS:
             assert key in defaults, key
             assert defaults[key] is None, f"{key} defaults to {defaults[key]!r}, not None"
         assert defaults["prefs"] is None
@@ -308,7 +330,7 @@ class TestSignature:
         # each argument's documented built-in is the one prefs.py uses
         text = PLOTTER.read_text()
         assert 'Default ``"side"``' in text and P.PREFS["app"]["layout"].default == "side"
-        assert "(1-8, default 3)" in text and P.PREFS["app"]["gridrows"].default == 3
+        assert "(1-8, default 3)" in text and P.PREFS["grid"]["rows"].default == 3
 
     def test_layers_pass_none(self):
         # the generated layers (sync_layers) default these to None too, so a
@@ -316,10 +338,93 @@ class TestSignature:
         layer = ROOT / "cubevis" / "private" / "casatasks" / "visplot.py"
         text = layer.read_text()
         import re
-        for _g, key in P.ARGUMENT_KEYS:
+        for _g, _k, key in P.ARGUMENT_KEYS:
             assert re.search(rf"^        {key}: [^=]+= None,$", text, re.M), key
         shell = (ROOT / "cubevis" / "private" / "casashell" / "visplot.py").read_text()
         assert "from cubevis.toolbox.visplot.prefs import layer_defaults" in shell
+
+
+# --------------------------------------------------------------------------- #
+# 7. "Save as default" (no MS: the rules; the handler is in TestConstructor)
+# --------------------------------------------------------------------------- #
+
+def _gui(**kw):
+    gui = {"layout": "side", "pin_layout": True, "order": ["A", "B"],
+           "open_slot": None, "last_slot": None,
+           "grid": {"rows": 2, "cols": 4, "color": "grid", "scale": "per cell",
+                    "speed": 0.5, "loop": False},
+           "panels": {"A": {"kind": "raster", "time_gaps": "closed", "freq_gaps": "shown", "pin": True},
+                      "B": {"kind": "scatter", "time_gaps": "shown", "freq_gaps": "closed", "pin": False}}}
+    gui.update(kw)
+    return gui
+
+
+KERNEL = {"theme": "light", "time_labels": "elapsed", "flag_display": "color",
+          "flag_color": "#00ff00", "flag_show_flagged": True, "flag_flagged_color": "#123456"}
+
+
+class TestSaveAsDefault:
+
+    @pytest.mark.parametrize("layout,order,shown", [
+        ("side", ["A", "B"], ["A", "B"]), ("over", ["B", "A"], ["B", "A"]),
+        ("one", ["B", "A"], ["B"]), ("grid", ["A", "B"], [])])
+    def test_visible_slots(self, layout, order, shown):
+        assert P.visible_slots(layout, order) == shown
+
+    @pytest.mark.parametrize("kw,want", [
+        ({}, "A"),                                               # first on screen
+        ({"order": ["B", "A"]}, "B"),
+        ({"open_slot": "B"}, "B"),                               # the open tab
+        ({"last_slot": "B"}, "B"),                               # else the last opened
+        ({"open_slot": "A", "last_slot": "B"}, "A"),
+        ({"layout": "one", "order": ["A", "B"], "open_slot": "B"}, "A"),   # B is hidden
+        ({"layout": "one", "order": ["B", "A"], "last_slot": "A"}, "B"),
+        ({"layout": "grid", "open_slot": "A"}, None),            # nothing on screen
+    ])
+    def test_choose_panel_app(self, kw, want):
+        assert P.choose_panel("app", None, _gui(**kw)) == want
+
+    def test_choose_panel_gear_tab(self):
+        # a gear tab's Save is that panel's, on screen or not
+        assert P.choose_panel("panel", "B", _gui(layout="one")) == "B"
+
+    def test_assemble(self):
+        r = P.assemble_save("panel", "B", _gui(layout="over"), KERNEL)
+        assert r["groups"] == ("app", "grid", "panel") and r["panel"] == "B"
+        assert r["values"]["app"] == {"theme": "light", "layout": "over", "pin_layout": True}
+        assert r["values"]["grid"] == {"rows": 2, "cols": 4, "color": "grid",
+                                       "scale": "per cell", "speed": 0.5, "loop": False}
+        assert r["values"]["panel"] == {
+            "time_labels": "elapsed", "time_gaps": "shown", "freq_gaps": "closed",
+            "flag_display": "color", "flag_color": "#00ff00", "flag_show_flagged": True,
+            "flag_flagged_color": "#123456", "gear_pin": False}
+        assert r["skipped"] == []
+        # never written by Save
+        for g, k in (("app", "sidebar_open"), ("app", "compact_toolbar"),
+                     ("panel", "raster_cmap"), ("panel", "scatter_cmap")):
+            assert k not in r["values"].get(g, {})
+
+    def test_assemble_grid_has_no_panel(self):
+        r = P.assemble_save("app", None, _gui(layout="grid"), KERNEL)
+        assert r["groups"] == ("app", "grid") and r["panel"] is None
+        assert "panel" not in r["values"] and r["values"]["app"]["layout"] == "grid"
+
+    def test_assemble_drops_what_is_not_valid(self):
+        gui = _gui(grid={"rows": 99, "cols": None, "color": "page", "scale": "common",
+                         "speed": 1, "loop": True})
+        r = P.assemble_save("app", None, gui, dict(KERNEL, theme="purple"))
+        assert "rows" not in r["values"]["grid"] and "cols" not in r["values"]["grid"]
+        assert "theme" not in r["values"]["app"]
+        assert len(r["skipped"]) == 3
+
+    def test_saved_file_keeps_what_save_does_not_write(self, tmp_path):
+        f = _write(tmp_path / "p.json", {"app": {"sidebar_open": False},
+                                          "panel": {"raster_cmap": "viridis", "gear_pin": True}})
+        r = P.assemble_save("app", None, _gui(layout="grid"), KERNEL)
+        P.save_prefs(f, r["values"], groups=r["groups"])
+        data = json.loads(f.read_text())
+        assert data["app"]["sidebar_open"] is False and data["app"]["layout"] == "grid"
+        assert data["panel"] == {"raster_cmap": "viridis", "gear_pin": True}   # untouched
 
 
 # --------------------------------------------------------------------------- #
@@ -337,8 +442,9 @@ class TestConstructor:
 
     def test_preferences_reach_the_plotter(self, ms):
         from cubevis.toolbox.visplot import VisibilityPlotter
-        prefs = {"app": {"theme": "light", "layout": "over", "gridrows": 2,
-                         "pin_layout": True, "gridcolor": "grid", "compact_toolbar": False},
+        prefs = {"app": {"theme": "light", "layout": "over",
+                         "pin_layout": True, "compact_toolbar": False},
+                 "grid": {"rows": 2, "color": "grid"},
                  "panel": {"time_labels": "elapsed", "time_gaps": "closed",
                            "flag_display": "color", "flag_color": "#00ff00",
                            "raster_cmap": P.PREFS["panel"]["raster_cmap"].check(
@@ -375,10 +481,14 @@ class TestConstructor:
         # gear_pin and sidebar_open act on the GUI as it is built
         from bokeh.models import CheckboxGroup
         from cubevis.toolbox.visplot import VisibilityPlotter
-        prefs = {"app": {"sidebar_open": False}, "panel": {"gear_pin": True}}
+        prefs = {"app": {"sidebar_open": False}, "panel": {"gear_pin": True},
+                 "grid": {"scale": "per cell", "speed": 4, "loop": False}}
         vp = VisibilityPlotter(ms=ms, prefs=prefs)
         try:
             vp._build_layout()
+            rows, cols, scale = vp._grid_view.widgets["shape"]
+            _play, speed, loop = vp._grid_view.widgets["play"]
+            assert (scale.value, speed.value, loop.active) == ("per cell", "4", [])
             assert vp._sidebar_col.visible is False
             assert vp._sidebar_toggle_btn.label == "⟩"
             pins = list(vp._panel_pin.values())
@@ -390,5 +500,31 @@ class TestConstructor:
             vp._build_layout()
             assert vp._sidebar_col.visible is not False
             assert all(p.active == [] for p in vp._panel_pin.values())
+        finally:
+            vp.close()
+
+    def test_save_handler(self, ms, tmp_path):
+        import asyncio
+        from cubevis.toolbox.visplot import VisibilityPlotter
+        f = tmp_path / "saved.json"
+        vp = VisibilityPlotter(ms=ms, prefs=str(f), theme="light", time_labels="elapsed")
+        try:
+            vp._build_layout()
+            resp = asyncio.run(vp._handle_save_prefs(
+                {"source": "app", "slot": None, "gui": _gui(open_slot="B")}))
+            assert resp["status"] == "ok" and str(f) in resp["message"]
+            data = json.loads(f.read_text())
+            assert data["app"]["theme"] == "light"              # from the kernel
+            assert data["panel"]["time_labels"] == "elapsed"
+            assert data["panel"]["time_gaps"] == "shown"        # Panel B's
+            assert data["panel"]["flag_display"] == vp._flags.display
+            assert data["grid"]["rows"] == 2
+        finally:
+            vp.close()
+        # nothing to save to: a refusal, not an error
+        vp = VisibilityPlotter(ms=ms, prefs=False)
+        try:
+            resp = asyncio.run(vp._handle_save_prefs({"source": "app", "gui": _gui()}))
+            assert resp["status"] == "error" and "off" in resp["message"]
         finally:
             vp.close()

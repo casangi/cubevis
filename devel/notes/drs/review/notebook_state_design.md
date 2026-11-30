@@ -112,8 +112,11 @@ explicit arguments.
   colormap pick never reaches the kernel's models), so they are a module of
   their own, `cubevis/toolbox/visplot/prefs.py`: the known keys (built-in
   default, check, the argument each supplies), load / merge / save.
-* **Two groups (2026-11-27):** `app` -- `theme`, `layout`, `pin_layout`,
-  `gridrows`, `gridcols`, `gridcolor`, `compact_toolbar`, `sidebar_open`;
+* **Three groups (2026-11-27):** `app` -- `theme`, `layout`, `pin_layout`,
+  `compact_toolbar`, `sidebar_open`; `grid` -- `rows`, `cols`, `color`
+  (the arguments `gridrows`, `gridcols`, `gridcolor`), `scale` (common /
+  per cell), `speed` (pages per second), `loop`: a group of its own because
+  a grid could be shown on its own too (a notebook cell of every baseline);
   `panel`, the starting values of every panel (Panels A and B, and a panel
   shown on its own once that exists) -- `time_labels`, `time_gaps`,
   `freq_gaps`, `raster_cmap`, `scatter_cmap`, `flag_display`, `flag_color`,
@@ -122,17 +125,28 @@ explicit arguments.
   both; kind-specific settings are named by kind (`raster_cmap`). Not
   preferences: what changes the data shown or how it is computed
   (`averaging`, `datacolumn`, `detrend`, `autocorr`, `baseline_combine`, the
-  selection, the stats windows); for now also `baseline_order`, the panel
-  sizes. Gear Pin is one value for every panel (A pinned, B not, is a
-  session's choice).
-* **Saving (step 2, agreed 2026-11-27):** in app mode, a gear tab's "Save as
-  default" and an app-level one (in the sidebar) both write both groups; the
-  panel group comes from that gear tab's panel, or, for the app-level
-  button, the panel last plotted that is visible (a hidden panel never
-  supplies it). A panel shown on its own saves only the panel group. Saving
-  merges into the file (`save_prefs`), so the group not saved and the keys
-  not given stay as they were. A colormap is saved only if the user picked
-  one; otherwise it stays `null`, following the theme.
+  selection, the stats windows, Grid's Iterate by / then and its panel tab);
+  for now also `baseline_order`, the panel sizes. Gear Pin is one value for
+  every panel (A pinned, B not, is a session's choice); it never opens a tab
+  at startup, only starts a tab's Pin ticked.
+* **Saving (done 2026-11-27):** "Save as default" in each gear tab (on the
+  Swap row) and "Save my defaults" in the sidebar's Panels section; both
+  write `app`, `grid` and `panel`. The panel group comes from that gear
+  tab's panel, or, for the sidebar button, from the panel on screen whose
+  gear tab is open, else the one opened last, else the first on screen
+  (`prefs.choose_panel`); a panel not on screen never supplies it, so in
+  Grid only `app` and `grid` are written. The page sends what only it knows
+  (layout buttons, Pin layout, the grid's controls, each panel's kind, gaps
+  and Pin); theme, time labels and the flag display come from Python, which
+  has each as soon as it changes (`prefs.assemble_save`). What the controls
+  show is saved, staged edits included. Not written by Save (the file keeps
+  them): `sidebar_open` (both buttons are in the sidebar, so it would always
+  be saved open), `compact_toolbar` and the colormaps (no control changes
+  them). Saving merges into the file (`save_prefs`). The notification line
+  says what was saved and where, or why not (`prefs=False`, a dict).
+* **Panel A / B tabs in Grid (2026-11-27):** a pinned tab used to stay open
+  in Grid, editing a panel off screen; the tabs are now hidden while Grid
+  shows and come back, Pin as it was, when it is left (`_GRID_LAYOUT_JS`).
 * **Constructor defaults:** most preferences are defaults of existing
   `VisibilityPlotter` arguments. `sync_layers` copies defaults verbatim into
   the task layers, which then pass every argument explicitly, so `__init__`
@@ -171,7 +185,7 @@ Output View sharing the comm, stray "Bokeh is not defined").
 
 1. iclean reattach: niter etc. on reconnect (case A, iclean). **Done 2026-11-25.**
 2. Preferences: loading (`prefs.py`, user file, override file, `None`
-   defaults, `inp()`) **done 2026-11-27**; saving (the buttons) next.
+   defaults, `inp()`) and saving (the two buttons) **done 2026-11-27**.
 3. Companion-output prototype in the headless harness (verify items).
 4. visplot reattach and checked restore (cases A and C); snapshot (case B).
 5. Remaining issue 2 items; single-panel entry point.

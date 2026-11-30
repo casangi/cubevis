@@ -315,6 +315,8 @@ _STATIC_HINTS = {
     "gear_pin": "<b>Pin</b> \u2014 keep this panel's configuration tab open after <b>Plot &#9654;</b>, to try one setting after another (the Ant\u00d7Ant quantities, say)  | Unticked, a successful Plot closes the tab  | \u2715 closes it either way",
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
+    "save_prefs_app": "<b>Save my defaults</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps, flag display and Pin  | The panel's are taken from the one on screen whose gear tab is open (else opened last, else first); in Grid, none  | Written to <tt>~/.config/cubevis/prefs.json</tt> (or the <tt>prefs=</tt> file); an argument to visplot still wins",
+    "save_prefs_panel": "<b>Save as default</b> \u2014 this panel's time labels, gaps, flag display and Pin as every panel's starting settings next time, with the app's and the grid's (theme, layout, Rows, Cols, ...)  | What the controls show is saved, even before <b>Plot &#9654;</b>  | Written to <tt>~/.config/cubevis/prefs.json</tt> (or the <tt>prefs=</tt> file in use)",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     "autocorr": (
         "<b>Autocorrelations</b> \u2014 baselines from an antenna to itself  | <b>Exclude</b> (default): cross-correlations only; autocorrelations can be far larger and flatten the plots  | <b>Include</b>: both  | <b>Only</b>: autocorrelations alone: bandpass shape and interference per station  | Applied by Plot", "vp-autocorr"),
@@ -2739,6 +2741,56 @@ def kernel_code_check(remote) -> tuple:
         log.debug("kernel fingerprint check failed", exc_info=True)
     return versions, warning
 
+# "Save as default" (issue 6) ---------------------------------------------
+#
+# window.__cvSavePrefs(source, slot): what only the page knows -- the
+# layout buttons, Pin layout, the grid's controls, each panel's kind, gaps
+# and Pin, which panel's tab is open -- sent to _handle_save_prefs, which
+# adds what Python has (theme, time labels, flag display), chooses the
+# panel (prefs.choose_panel) and writes the file.  The reply goes to the
+# notification line.  Values as the controls show them, before Plot too.
+_SAVE_PREFS_JS = """
+window.__cvSavePrefs = function (source, slot) {
+    const layouts = ['one', 'side', 'over', 'grid'];
+    const order = ((order_src.data['order'] || [])[0] || [0, 1]).map(i => slot_ids[i]);
+    let open_slot = null;
+    if (gear_tabs.visible && gear_tabs.tabs.length > 0) {
+        const t = gear_tabs.tabs[gear_tabs.active] || gear_tabs.tabs[0];
+        for (const id of slot_ids) if (panels[id].tab === t) open_slot = id;
+    }
+    const ps = {};
+    for (const id of slot_ids) {
+        const p = panels[id], raster = !p.kind || p.kind.active === 0;
+        const tg = raster ? p.rtg : p.stg, fg = raster ? p.rfg : p.sfg;
+        ps[id] = {kind: raster ? 'raster' : 'scatter',
+                  time_gaps: tg ? tg.value : null, freq_gaps: fg ? fg.value : null,
+                  pin: p.pin ? p.pin.active.length > 0 : null};
+    }
+    const num = (w) => (w && w.value !== '' && w.value != null) ? Number(w.value) : null;
+    const gui = {
+        layout: layouts[layout_rbg.active] || 'side',
+        pin_layout: pin_layout_cb ? pin_layout_cb.active.length > 0 : null,
+        grid: {rows: num(g_rows), cols: num(g_cols),
+               color: g_color ? g_color.value : null, scale: g_scale ? g_scale.value : null,
+               speed: num(g_speed), loop: g_loop ? g_loop.active.includes(0) : null},
+        panels: ps, order: order, open_slot: open_slot,
+        last_slot: window.__cvLastGearSlot || null,
+    };
+    ctrl.send(ids['save_prefs'], {source: source, slot: slot, gui: gui}, function (resp) {
+        if (!notify_div) return;
+        if (!resp) { notify_div.text = '\u26a0 Not saved: no reply'; return; }
+        notify_div.text = (resp.status === 'ok' ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
+    });
+};
+"""
+
+# The gear tab opened last (a change of tabs or of the active one), for the
+# app-level Save when no tab is open (prefs.choose_panel).
+_LAST_GEAR_JS = """
+const t = tabs.tabs[tabs.active];
+for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
+"""
+
 # Grid layout (gridplot G2) -------------------------------------------------
 #
 # window.__cvGridLayout(on): show the grid instead of the plot area (or the
@@ -2751,6 +2803,19 @@ window.__cvGridLayout = function (on) {
     grid_area.visible = !!on;
     plot_area.visible = !on;
     for (const p of grid_parts) p.visible = !!on;
+    // Panels A and B are not shown in Grid: their gear tabs (a pinned one
+    // stayed open, editing a panel off screen -- 2026-11-27) are hidden
+    // while it shows and come back, Pin as it was, when it is left.
+    // __cvGearTabsHidden also keeps the post-Plot code from showing them.
+    if (gear_tabs) {
+        if (on) {
+            window.__cvGearTabsHidden = true;
+            gear_tabs.visible = false;
+        } else if (window.__cvGearTabsHidden) {
+            window.__cvGearTabsHidden = false;
+            gear_tabs.visible = gear_tabs.tabs.length > 0;
+        }
+    }
     if (!on) {
         // playback is the grid's: it stops when the grid is left
         for (const k in (window.__cvGrid || {})) if (window.__cvGrid[k].stop) window.__cvGrid[k].stop();
@@ -3416,11 +3481,15 @@ class VisibilityPlotter:
 
             {"format": "cubevis.visplot.prefs", "schema": 1,
              "app":   {"theme": "light", "layout": "over"},
+             "grid":  {"rows": 4},
              "panel": {"time_labels": "elapsed"}}
 
-        ``app``: ``theme``, ``layout``, ``pin_layout``, ``gridrows``,
-        ``gridcols``, ``gridcolor``, ``compact_toolbar``,
-        ``sidebar_open``; ``panel`` (every panel's starting values):
+        ``app``: ``theme``, ``layout``, ``pin_layout``,
+        ``compact_toolbar``, ``sidebar_open``; ``grid``: ``rows``
+        (``gridrows``), ``cols`` (``gridcols``), ``color``
+        (``gridcolor``), ``scale`` (``"common"`` / ``"per cell"``),
+        ``speed`` (pages per second), ``loop``; ``panel`` (every panel's
+        starting values):
         ``time_labels``, ``time_gaps``, ``freq_gaps``, ``raster_cmap``,
         ``scatter_cmap``, ``flag_display``, ``flag_color``,
         ``flag_show_flagged``, ``flag_flagged_color``, ``gear_pin``.
@@ -3564,9 +3633,9 @@ class VisibilityPlotter:
         theme              = _pref("app", "theme", theme)
         layout             = _pref("app", "layout", layout)
         pin_layout         = _pref("app", "pin_layout", pin_layout)
-        gridrows           = _pref("app", "gridrows", gridrows)
-        gridcols           = _pref("app", "gridcols", gridcols)
-        gridcolor          = _pref("app", "gridcolor", gridcolor)
+        gridrows           = _pref("grid", "rows", gridrows)
+        gridcols           = _pref("grid", "cols", gridcols)
+        gridcolor          = _pref("grid", "color", gridcolor)
         compact_toolbar    = _pref("app", "compact_toolbar", compact_toolbar)
         time_labels        = _pref("panel", "time_labels", time_labels)
         time_gaps          = _pref("panel", "time_gaps", time_gaps)
@@ -4431,6 +4500,7 @@ class VisibilityPlotter:
             "time_labels": str(uuid4()),
             "summary": str(uuid4()),
             "rows": str(uuid4()),
+            "save_prefs": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once
         # the plotter is closed (_while_open); Done and the theme do not
@@ -4446,6 +4516,8 @@ class VisibilityPlotter:
                                        guard(self._handle_summary))
         self._pipe["control"].register(self._ids["rows"],
                                        guard(self._handle_rows))
+        # "Save as default" (issue 6): reads no data, so not guarded
+        self._pipe["control"].register(self._ids["save_prefs"], self._handle_save_prefs)
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
         # export) on their own pipe WITHOUT queue squashing: a squashing
@@ -6049,6 +6121,45 @@ for (const dt of other.tools) {
                 out.append(None)
         return {"status": "ok", "mode": self._time_labels, "panels": out}
 
+    async def _handle_save_prefs(self, msg, context=None):
+        """A "Save as default" button (issue 6; ``prefs.assemble_save``):
+        *msg* has ``source`` (``"app"`` or ``"panel"``), ``slot`` (the gear
+        tab's panel) and ``gui`` (what only the page knows).  Theme, time
+        labels and the flag display come from here: each is sent to Python
+        when it changes.  Writes the file in use (``prefs.save_path``) and
+        says which, or why nothing was written."""
+        from .prefs import assemble_save, save_prefs, PrefError
+        flags = getattr(self, "_flags", None)
+        kernel = {"theme": self._theme, "time_labels": self._time_labels}
+        if flags is not None:
+            kernel.update(flag_display=flags.display, flag_color=flags.color,
+                          flag_show_flagged=flags.show_flagged,
+                          flag_flagged_color=flags.flagged_color)
+        else:
+            kernel.update({k: self._prefs.get("panel", k) for k in (
+                "flag_display", "flag_color", "flag_show_flagged", "flag_flagged_color")})
+        path = self._prefs.save_path
+        if path is None:
+            why = ("preferences are off (prefs=False or CUBEVIS_PREFS=none)"
+                   if not self._prefs.sources or self._prefs.sources[-1] != "prefs= argument"
+                   else "preferences were given as a dict (prefs=)")
+            return {"status": "error", "message": f"Not saved: {why}."}
+        try:
+            plan = assemble_save(str(msg.get("source", "app")), msg.get("slot"),
+                                 msg.get("gui") or {}, kernel)
+            save_prefs(path, plan["values"], groups=plan["groups"])
+        except (PrefError, OSError) as exc:
+            log.warning("visplot: saving preferences failed", exc_info=True)
+            return {"status": "error", "message": f"Not saved: {exc}"}
+        for g, vals in plan["values"].items():          # this session's view of them
+            self._prefs.values[g].update(vals)
+        if plan["skipped"]:
+            log.info("visplot: preferences not saved: %s", "; ".join(plan["skipped"]))
+        what = ("the app's, the grid's and Panel %s's settings" % plan["panel"]
+                if plan["panel"] else "the app's and the grid's settings (no panel on screen)")
+        return {"status": "ok", "path": str(path),
+                "message": f"Saved {what} as defaults in {path}"}
+
     async def _handle_theme(self, msg, context=None):
         """Adopt a theme change from the Light/Dark toggle and re-shade.
 
@@ -7514,6 +7625,9 @@ cvApplySelectionText(
             drill_js=self._grid_drill_js, play_outer=self._grid_play_js, autoload=autoload,
             on_shown=self._grid_shown, shown_js=self._grid_shown_js,
             app_context=self._app_context, embedded=True, color=self._grid_color,
+            # the grid preferences that exist only in the GUI (issue 6)
+            scale=self._prefs.get("grid", "scale"), speed=self._prefs.get("grid", "speed"),
+            loop=self._prefs.get("grid", "loop"),
             extra_tools=[self._grid_gear],
             idle_text="Press <b>Plot &#9654;</b> to draw the grid")
         self._place_grid_controls()
@@ -7684,6 +7798,46 @@ setTimeout(function () {
             w.tags = ["grid-tab", k]
         return body, widgets
 
+    def _wire_save_prefs(self) -> None:
+        """The "Save as default" buttons (issue 6): one page function,
+        ``window.__cvSavePrefs(source, slot)``, gathers what only the page
+        knows and sends it to ``_handle_save_prefs``.  The gear tabs also
+        note which panel's tab was opened last (``__cvLastGearSlot``),
+        which the app-level button prefers when no tab is open."""
+        from bokeh.models import CustomJS
+        slot_ids = [sl.id for sl in self._slots]
+        panels = {}
+        for sl in self._slots:
+            r = self._panel_axis_widgets[sl.id]["raster"]
+            sc = self._panel_axis_widgets[sl.id]["scatter"]
+            panels[sl.id] = {"kind": self._panel_kind_switch[sl.id],
+                             "rtg": r.get("tgaps_sel"), "rfg": r.get("fgaps_sel"),
+                             "stg": sc.get("tgaps_sel"), "sfg": sc.get("fgaps_sel"),
+                             "pin": self._panel_pin.get(sl.id),
+                             "tab": self._panel_tabpanels[sl.id]}
+        gw = getattr(self._grid_view, "widgets", None) or {}
+        rows, cols, scale = (gw.get("shape") or [None, None, None])[:3]
+        _play, speed, loop = (gw.get("play") or [None, None, None])[:3]
+        self._app_context.add_init_script(
+            code=_SAVE_PREFS_JS,
+            args={"ctrl": self._pipe["control"], "ids": self._ids,
+                  "notify_div": self._notify_div, "layout_rbg": self._layout_rbg,
+                  "pin_layout_cb": self._pin_layout_cb, "gear_tabs": self._gear_tabs,
+                  "order_src": self._display_order_source, "slot_ids": slot_ids,
+                  "panels": panels, "g_rows": rows, "g_cols": cols, "g_scale": scale,
+                  "g_color": gw.get("color"), "g_speed": speed, "g_loop": loop},
+            description="save preferences")
+        last = CustomJS(args={"tabs": self._gear_tabs,
+                              "tab_slots": [[self._panel_tabpanels[i], i] for i in slot_ids]},
+                        code=_LAST_GEAR_JS)
+        self._gear_tabs.js_on_change("active", last)
+        self._gear_tabs.js_on_change("tabs", last)
+        self._save_prefs_btn.js_on_click(CustomJS(
+            code="if (window.__cvSavePrefs) window.__cvSavePrefs('app', null);"))
+        for sid, btn in self._panel_save_btn.items():
+            btn.js_on_click(CustomJS(
+                code=f"if (window.__cvSavePrefs) window.__cvSavePrefs('panel', {sid!r});"))
+
     def _wire_grid(self) -> None:
         """Connect the grid to doPlot (after ``_build_toolbar``): a
         drill-down sets the sidebar to the cell's selection and plots it in
@@ -7830,6 +7984,7 @@ html, body { height: 100%; margin: 0; }
         self._build_grid()
         toolbar                  = self._build_toolbar(toggle_btn)
         self._wire_grid()
+        self._wire_save_prefs()
         side_container, over_container = self._build_plot_area()
 
         # Both containers always in the document; only one visible.
@@ -7897,6 +8052,7 @@ html, body { height: 100%; margin: 0; }
             code=_GRID_LAYOUT_JS,
             args=dict(self._grid_restore_args, grid_area=self._grid_area,
                       grid_container=self._grid_container, plot_area=plot_area,
+                      gear_tabs=self._gear_tabs,
                       grid_parts=[self._grid_section, self._grid_nav, self._grid_readout]),
             description="grid layout",
         )
@@ -9308,6 +9464,11 @@ if (!r.ok) {
             code=_TIME_LABELS_JS))
         _time_labels_col = column(_tl_title, self._time_labels_rbg,
                                   width=_SIDEBAR_WIDTH, margin=(0, 0, 0, 0))
+        # "Save my defaults" (issue 6): the app's, the grid's and a panel's
+        # settings as they are now, for the next visplot (_wire_save_prefs).
+        self._save_prefs_btn = Button(label="Save my defaults", button_type="default",
+                                      width=_SIDEBAR_WIDTH, stylesheets=[dark],
+                                      margin=(8, 0, 4, 0))
         self._sidebar_col = column(
             path_div,
             _section("Data"),
@@ -9341,6 +9502,7 @@ if (!r.ok) {
             _section("Panels"),
             self._hover(self._pin_layout_cb, "pin_layout"),
             self._hover(_time_labels_col, "time_labels"),
+            self._hover(self._save_prefs_btn, "save_prefs_app"),
             self._gear_tabs,
             width       = _SIDEBAR_WIDTH_COL,
             visible     = True,
@@ -9466,6 +9628,7 @@ btn.label        = collapsing ? '⟩' : '⟨';
         # self._panel_pin[slot.id] -> that tab's "Pin" CheckboxGroup
         # (2026-10-11): ticked, a successful Plot leaves the tab open.
         self._panel_pin          = {}
+        self._panel_save_btn     = {}   # "Save as default" in each gear tab (issue 6)
         # Swap buttons — one per tab (added 2026-08-03). A plain list, not
         # a dict, since neither swap_js's logic nor the later
         # side_container/over_container patching care which slot's tab a
@@ -10077,6 +10240,12 @@ if (sidebarEl && prevScrollTop !== null) {
                 width       = 60,
                 stylesheets = [dark],
             )
+            # "Save as default" (issue 6): this panel's settings as every
+            # panel's starting values, with the app's and the grid's
+            # (_wire_save_prefs gives it its callback).
+            save_btn = Button(label="Save as default", button_type="default",
+                              width=130, stylesheets=[dark])
+            self._panel_save_btn[slot.id] = save_btn
             swap_js_obj = CustomJS(
                 args={
                     "display_order_source": self._display_order_source,
@@ -10133,7 +10302,11 @@ if (sidebarEl && prevScrollTop !== null) {
                             tooltip=self._tt("Swap this panel's screen "
                                               "position with the other "
                                               "panel — instant, no "
-                                              "replot"))),
+                                              "replot")),
+                        self._hover(save_btn, "save_prefs_panel"),
+                        styles={"justify-content": "space-between",
+                                "align-items": "center"},
+                        width=_SIDEBAR_WIDTH),
                     # Raster/Scatter and the axis choices below are staged:
                     # nothing changes on screen until Plot is pressed.
                     # Nothing said so, and a stakeholder clicking Raster
@@ -11382,7 +11555,8 @@ function doPlot(reload) {
                        (t === panel_b_tab && panel_b_pin.active.length > 0);
             });
             gear_tabs.tabs    = still_open;
-            gear_tabs.visible = still_open.length > 0;
+            // not while Grid shows: Panels A and B are hidden (_GRID_LAYOUT_JS)
+            gear_tabs.visible = still_open.length > 0 && !window.__cvGearTabsHidden;
             if (still_open.length > 0 && gear_tabs.active >= still_open.length) gear_tabs.active = 0;
         } else if (resp.status === 'error' && resp.failed_slot != null) {
             // Validation-error auto-switch-to-tab (added 2026-08-03) —

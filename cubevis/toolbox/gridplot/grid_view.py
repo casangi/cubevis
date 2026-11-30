@@ -60,6 +60,24 @@ MAX_POOL = (8, 8)
 #: smallest cell plot area, px (the plan's legibility floor, 9.3)
 MIN_FRAME = (120, 90)
 
+#: the Scale control: axes common to the cells, or each cell its own
+SCALES = ("common", "per cell")
+#: the Pages/s control's choices (as the Select shows them)
+SPEEDS = ("0.5", "1", "2", "4", "8")
+
+
+def _speed_option(speed) -> str:
+    """*speed* (pages per second) as one of :data:`SPEEDS`; "1" if it is
+    not one of them."""
+    try:
+        f = float(speed)
+    except (TypeError, ValueError):
+        return "1"
+    for opt in SPEEDS:
+        if float(opt) == f:
+            return opt
+    return "1"
+
 #: the PanelSpec.to_state_data keys the tick formatter reads
 _AXIS_KEYS = ("x_is_time", "y_is_time", "x_t0", "y_t0", "x_scale", "y_scale", "x_cat",
               "y_cat", "time_labels", "x_day0", "y_day0", "x_runs", "y_runs")
@@ -137,7 +155,8 @@ class GridView:
                  extra_controls: Sequence = (), extra_tools: Sequence = (),
                  app_context=None,
                  idle_text: str = "", embedded: bool = False,
-                 color: Optional[str] = None) -> None:
+                 color: Optional[str] = None, scale: str = "common",
+                 speed: float = 1, loop: bool = True) -> None:
         pr, pc = int(pool[0]), int(pool[1])
         if not (1 <= pr <= MAX_POOL[0] and 1 <= pc <= MAX_POOL[1]):
             raise ValueError(f"pool must be within 1 x 1 .. {MAX_POOL[0]} x {MAX_POOL[1]}")
@@ -165,6 +184,12 @@ class GridView:
         self._colors = tuple(getattr(source, "COLOR_SCOPES", ()))
         self._color = color if color in self._colors else (
             "page" if "page" in self._colors else None)
+        # Where the controls start (visplot's grid preferences, issue 6):
+        # axes shared or per cell, playback speed and looping.  Values off
+        # the controls' lists fall back to their defaults.
+        self._scale = scale if scale in SCALES else "common"
+        self._speed = _speed_option(speed)
+        self._loop = bool(loop)
         self._labels = list(source.labels())
         self._comm_mgr = comm_mgr
         self._pipe = comm_mgr.open(squash_queue=False, description="grid view")
@@ -475,7 +500,7 @@ class GridView:
                           options=[str(i) for i in range(1, pr + 1)], width=60)
         sel_cols = Select(title="Cols", value=str(self._cols),
                           options=[str(i) for i in range(1, pc + 1)], width=60)
-        sel_scale = Select(title="Scale", value="common", options=["common", "per cell"],
+        sel_scale = Select(title="Scale", value=self._scale, options=list(SCALES),
                            width=100)
         _names = {"cell": "per cell", "page": "this page", "grid": "whole grid"}
         sel_color = Select(title="Color", value=self._color or "cell",
@@ -486,9 +511,9 @@ class GridView:
                                         "on this page, or for every cell in the grid "
                                         "(found in the background)")
         b_play = Button(label="Play", width=70, button_type="success")
-        sel_speed = Select(title="Pages/s", value="1", options=["0.5", "1", "2", "4", "8"],
+        sel_speed = Select(title="Pages/s", value=self._speed, options=list(SPEEDS),
                            width=70)
-        cb_loop = CheckboxGroup(labels=["Loop"], active=[0])
+        cb_loop = CheckboxGroup(labels=["Loop"], active=[0] if self._loop else [])
         b_save = Button(label="Save PNG", width=90)
         # the controls' titles in the theme's text color (restyle changes it)
         label_css = InlineStyleSheet(css=_LABEL_CSS % fg)

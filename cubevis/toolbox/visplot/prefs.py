@@ -5,11 +5,17 @@ Design: ``devel/notes/drs/review/notebook_state_design.md`` (section
 "Preferences") and spin-off issue 6 of ``issue35_spinoffs.md``
 (2026-11-25 .. 2026-11-27, with Darrell).
 
-Two groups:
+Three groups:
 
 ``app``
-    The visplot application: theme, initial layout, the grid's shape,
-    toolbar, whether the sidebar starts open.
+    The visplot application: theme, initial layout, toolbar, whether the
+    sidebar starts open.
+``grid``
+    The Grid layout's own controls: rows and columns per page, color
+    scope, axes common or per cell, playback speed and looping.  A group
+    of its own because a grid could be shown on its own too (a notebook
+    cell of every baseline); its keys are short (``rows``), the arguments
+    they supply keep their names (``gridrows``).
 ``panel``
     Defaults for every plot panel (Panels A and B, and a panel shown on
     its own once that exists): time labels, gaps, colormaps, flag display,
@@ -30,6 +36,7 @@ The file::
 
     {"format": "cubevis.visplot.prefs", "schema": 1,
      "app":   {"theme": "light", "layout": "over"},
+     "grid":  {"rows": 4, "loop": false},
      "panel": {"time_labels": "elapsed"}}
 
 A value that is not valid, an unknown key, or a file that cannot be read
@@ -65,7 +72,7 @@ ENV = "CUBEVIS_PREFS"
 #: ``$CUBEVIS_PREFS`` / ``prefs=`` value that means "built-in defaults only"
 NONE_VALUES = ("none", "off", "false", "0")
 
-GROUPS = ("app", "panel")
+GROUPS = ("app", "grid", "panel")
 
 # Vocabularies.  Copies of the plotter's own (which live in modules that
 # import Bokeh / numpy); tests/manual/visplot/test_prefs.py pins each to
@@ -74,6 +81,8 @@ THEMES = ("dark", "light")
 LAYOUTS = ("one", "side", "over", "grid", "raster", "scatter")
 GRID_COLOR_SCOPES = ("cell", "page", "grid")      # vis_grid_source.COLOR_SCOPES
 GRID_MAX = (8, 8)                                 # gridplot.grid_view.MAX_POOL
+GRID_SCALES = ("common", "per cell")              # gridplot.grid_view.SCALES
+GRID_SPEEDS = (0.5, 1, 2, 4, 8)                   # gridplot.grid_view.SPEEDS
 TIME_LABELS = ("utc", "elapsed")
 GAPS = ("shown", "closed")                        # raster_grid.normalize_time_gaps
 FLAG_DISPLAY_MODES = ("hide", "color")            # flag_controls.DISPLAY_MODES
@@ -110,6 +119,12 @@ def _grid(i):
     return check
 
 
+def _speed(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and v in GRID_SPEEDS:
+        return v
+    raise PrefError(f"must be one of {', '.join(str(x) for x in GRID_SPEEDS)} (pages per second)")
+
+
 def _color(v):
     # A hex color or a CSS color name (what Bokeh accepts as a color string)
     if isinstance(v, str) and (_HEX.match(v) or _NAME.match(v)):
@@ -136,43 +151,50 @@ def _cmap(role):
 
 @dataclass(frozen=True)
 class Pref:
-    """One preference: its built-in default and its check."""
+    """One preference: its built-in default, its check, and the
+    ``VisibilityPlotter`` argument it supplies (None: it exists only in the
+    GUI, set as the GUI is built)."""
     default: Any
     check: Callable[[Any], Any]
     doc: str = ""
+    arg: Optional[str] = None
 
 
-#: The known preferences.  The key is the ``VisibilityPlotter`` argument it
-#: supplies, except ``sidebar_open`` and ``gear_pin``, which exist only in
-#: the GUI.
+#: The known preferences.
 PREFS: Dict[str, Dict[str, Pref]] = {
     "app": {
-        "theme":           Pref("dark", _choice(THEMES), "dark or light chrome and palettes"),
-        "layout":          Pref("side", _choice(LAYOUTS), "the layout at startup"),
-        "pin_layout":      Pref(False, _bool, "presets keep the layout"),
-        "gridrows":        Pref(3, _grid(0), "Grid layout: rows per page"),
-        "gridcols":        Pref(3, _grid(1), "Grid layout: columns per page"),
-        "gridcolor":       Pref("page", _choice(GRID_COLOR_SCOPES), "Grid layout: color scaling scope"),
-        "compact_toolbar": Pref(True, _bool, "the compact toolbar"),
+        "theme":           Pref("dark", _choice(THEMES), "dark or light chrome and palettes", "theme"),
+        "layout":          Pref("side", _choice(LAYOUTS), "the layout at startup", "layout"),
+        "pin_layout":      Pref(False, _bool, "presets keep the layout", "pin_layout"),
+        "compact_toolbar": Pref(True, _bool, "the compact toolbar", "compact_toolbar"),
         "sidebar_open":    Pref(True, _bool, "the sidebar is open at startup"),
     },
+    "grid": {
+        "rows":  Pref(3, _grid(0), "rows per page", "gridrows"),
+        "cols":  Pref(3, _grid(1), "columns per page", "gridcols"),
+        "color": Pref("page", _choice(GRID_COLOR_SCOPES), "which cells share a color range", "gridcolor"),
+        "scale": Pref("common", _choice(GRID_SCALES), "axes common to the cells or per cell"),
+        "speed": Pref(1, _speed, "playback, pages per second"),
+        "loop":  Pref(True, _bool, "playback starts again at the end"),
+    },
     "panel": {
-        "time_labels":        Pref("utc", _choice(TIME_LABELS), "time axes: UTC or elapsed"),
-        "time_gaps":          Pref("shown", _choice(GAPS), "gaps on a Time axis"),
-        "freq_gaps":          Pref("shown", _choice(GAPS), "gaps on a frequency axis"),
-        "raster_cmap":        Pref(None, _cmap("raster"), "raster colormap (null: follow the theme)"),
-        "scatter_cmap":       Pref(None, _cmap("scatter"), "scatter colormap (null: follow the theme)"),
-        "flag_display":       Pref("hide", _choice(FLAG_DISPLAY_MODES), "pending flags: hidden or colored"),
-        "flag_color":         Pref("#ff00ff", _color, "color of pending flags"),
-        "flag_show_flagged":  Pref(False, _bool, "show data already flagged"),
-        "flag_flagged_color": Pref("#7f849c", _color, "color of data already flagged"),
+        "time_labels":        Pref("utc", _choice(TIME_LABELS), "time axes: UTC or elapsed", "time_labels"),
+        "time_gaps":          Pref("shown", _choice(GAPS), "gaps on a Time axis", "time_gaps"),
+        "freq_gaps":          Pref("shown", _choice(GAPS), "gaps on a frequency axis", "freq_gaps"),
+        "raster_cmap":        Pref(None, _cmap("raster"), "raster colormap (null: follow the theme)", "raster_cmap"),
+        "scatter_cmap":       Pref(None, _cmap("scatter"), "scatter colormap (null: follow the theme)", "scatter_cmap"),
+        "flag_display":       Pref("hide", _choice(FLAG_DISPLAY_MODES), "pending flags: hidden or colored", "flag_display"),
+        "flag_color":         Pref("#ff00ff", _color, "color of pending flags", "flag_color"),
+        "flag_show_flagged":  Pref(False, _bool, "show data already flagged", "flag_show_flagged"),
+        "flag_flagged_color": Pref("#7f849c", _color, "color of data already flagged", "flag_flagged_color"),
         "gear_pin":           Pref(False, _bool, "the gear tab's Pin starts ticked"),
     },
 }
 
-#: Keys that are ``VisibilityPlotter`` arguments (``group``, ``key``).
-ARGUMENT_KEYS = tuple((g, k) for g in GROUPS for k in PREFS[g]
-                      if k not in ("sidebar_open", "gear_pin"))
+#: The preferences that supply ``VisibilityPlotter`` arguments:
+#: ``(group, key, argument)``.
+ARGUMENT_KEYS = tuple((g, k, p.arg) for g in GROUPS for k, p in PREFS[g].items()
+                      if p.arg is not None)
 
 
 def builtin_defaults() -> Dict[str, Dict[str, Any]]:
@@ -287,7 +309,7 @@ def layer_defaults(prefs: PrefsArg = None) -> Dict[str, Any]:
     Quiet: problems are logged when the plotter is made, not on every
     ``inp()``."""
     resolved = load_prefs(prefs, quiet=True)
-    return {k: resolved.values[g][k] for g, k in ARGUMENT_KEYS}
+    return {a: resolved.values[g][k] for g, k, a in ARGUMENT_KEYS}
 
 
 def load_prefs(prefs: PrefsArg = None, *, env: Optional[Mapping[str, str]] = None,
@@ -396,3 +418,93 @@ def save_prefs(path: Union[str, os.PathLike], values: Mapping[str, Mapping[str, 
             pass
         raise
     return out
+
+
+# ---- "Save as default": from what the GUI shows to a file ------------- #
+
+#: ``layout_rbg.active`` -> the ``layout`` preference
+LAYOUT_BUTTONS = ("one", "side", "over", "grid")
+
+
+def visible_slots(layout: str, order: List[str]) -> List[str]:
+    """The panels on screen for *layout*, in screen order: none in Grid, the
+    first in One, both otherwise.  *order*: slot ids in screen order
+    (``display_order_source``; Panel A is whichever is first)."""
+    if layout == "grid":
+        return []
+    if layout == "one":
+        return list(order[:1])
+    return list(order)
+
+
+def choose_panel(source: str, slot: Optional[str], gui: Mapping[str, Any]) -> Optional[str]:
+    """Which panel supplies the ``panel`` group (agreed 2026-11-27).
+
+    A gear tab's Save (*source* ``"panel"``): that tab's panel, *slot*.
+    The app-level Save (``"app"``): of the panels on screen, the one whose
+    gear tab is open (``open_slot``), else the one whose tab was opened
+    last (``last_slot``), else the first on screen.  A panel not on screen
+    never supplies it; with none on screen (Grid) there is no panel group.
+    """
+    if source == "panel":
+        return slot
+    shown = visible_slots(gui.get("layout", "side"), list(gui.get("order") or []))
+    for candidate in (gui.get("open_slot"), gui.get("last_slot")):
+        if candidate in shown:
+            return candidate
+    return shown[0] if shown else None
+
+
+def assemble_save(source: str, slot: Optional[str], gui: Mapping[str, Any],
+                  kernel: Mapping[str, Any]) -> Dict[str, Any]:
+    """What a "Save as default" writes.
+
+    *gui*: what the page sent -- what only the browser knows (``layout``,
+    ``pin_layout``, ``grid``: rows / cols / color / scale / speed / loop,
+    ``panels``: ``{id: {kind, time_gaps, freq_gaps, pin}}``, ``order``,
+    ``open_slot``, ``last_slot``).  *kernel*: what Python already has
+    (``theme``, ``time_labels``, ``flag_*``: each sent to it when changed).
+
+    Returns ``{"values", "groups", "panel", "skipped"}``: the values by
+    group, the groups to write (``app`` and ``grid`` always; ``panel`` when
+    a panel supplies it), the panel that did, and the values left out as
+    not valid (never raised: a page out of step must not stop a save).
+
+    Not written: ``sidebar_open`` (both Save buttons are in the sidebar,
+    so it would always be saved open), ``compact_toolbar`` and the
+    colormaps (no control in the GUI changes them); the file keeps what it
+    has for these.  What the controls show is saved, staged edits not yet
+    plotted included.
+    """
+    panel = choose_panel(source, slot, gui)
+    grid = gui.get("grid") or {}
+    values: Dict[str, Dict[str, Any]] = {
+        "app": {"theme": kernel.get("theme"), "layout": gui.get("layout"),
+                "pin_layout": gui.get("pin_layout")},
+        "grid": {k: grid.get(k) for k in ("rows", "cols", "color", "scale", "speed", "loop")},
+    }
+    groups = ["app", "grid"]
+    if panel is not None:
+        p = (gui.get("panels") or {}).get(panel) or {}
+        values["panel"] = {
+            "time_labels": kernel.get("time_labels"),
+            "time_gaps": p.get("time_gaps"), "freq_gaps": p.get("freq_gaps"),
+            "flag_display": kernel.get("flag_display"),
+            "flag_color": kernel.get("flag_color"),
+            "flag_show_flagged": kernel.get("flag_show_flagged"),
+            "flag_flagged_color": kernel.get("flag_flagged_color"),
+            "gear_pin": p.get("pin"),
+        }
+        groups.append("panel")
+    skipped: List[str] = []
+    for g in list(values):
+        for key in list(values[g]):
+            value = values[g][key]
+            try:
+                if value is None:
+                    raise PrefError("not sent")
+                values[g][key] = PREFS[g][key].check(value)
+            except PrefError as exc:
+                skipped.append(f"{g}.{key} ({exc})")
+                del values[g][key]
+    return {"values": values, "groups": tuple(groups), "panel": panel, "skipped": skipped}

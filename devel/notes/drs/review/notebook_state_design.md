@@ -102,8 +102,8 @@ explicit arguments.
   partial: only the keys they set, merged over the user file, so changes to
   the user file carry through. No automatic discovery of a file in the
   working directory ("no hidden functionality").
-* Saving is explicit: "Save as my default" writes the file in use and says
-  which. The notebook companion records each output's settings as part of
+* Saving is explicit ("Save my defaults…", below) and says which file it
+  wrote. The notebook companion records each output's settings as part of
   its state (that is not a save of defaults).
 * Which files were applied is logged / shown.
 * **Not a `view_state.py` scope (revised 2026-11-27):** preferences are
@@ -129,10 +129,11 @@ explicit arguments.
   for now also `baseline_order`, the panel sizes. Gear Pin is one value for
   every panel (A pinned, B not, is a session's choice); it never opens a tab
   at startup, only starts a tab's Pin ticked.
-* **Saving (done 2026-11-27):** "Save as default" in each gear tab (on the
-  Swap row) and "Save my defaults" in the sidebar's Panels section; both
-  write `app`, `grid` and `panel`. The panel group comes from that gear
-  tab's panel, or, for the sidebar button, from the panel on screen whose
+* **Saving (done 2026-11-27; one button since 2026-11-30):** "Save my
+  defaults…" in the sidebar's Panels section (a "Save as default" in each
+  gear tab was removed 2026-11-30: one place, and its *Save to* field
+  gives a prompt before anything is written). It writes `app`, `grid` and
+  `panel`; the panel group comes from the panel on screen whose
   gear tab is open, else the one opened last, else the first on screen
   (`prefs.choose_panel`); a panel not on screen never supplies it, so in
   Grid only `app` and `grid` are written. The page sends what only it knows
@@ -145,12 +146,21 @@ explicit arguments.
   them). Saving merges into the file (`save_prefs`). The notification line
   says what was saved and where, or why not (`prefs=False`, a dict).
 * **Where, and how much (agreed 2026-11-30):** "Save my defaults…" opens a
-  *Save to* path field, the file in use filled in; another path saves there
+  *Save to* path field, with the file this session's preferences came from
+  filled in: the `prefs=` (or `$CUBEVIS_PREFS`) file, else the user file
+  `~/.config/cubevis/prefs.json` -- so the user changes the preferences they
+  named, sees where they are, and a project file's values never reach the
+  user file unless the user points the field there. (`prefs=None` stays
+  `None` in the signature, which would otherwise fix `~` and ignore
+  `$XDG_CONFIG_HOME` in the generated layers; `inp()` shows it as the file
+  in use.) Another path saves there
   (written by Python where the GUI is built; a browser download would land
   on the laptop when the kernel is remote) and later saves in the session go
   there too. Only the user file is read without being named, so the
-  notification says how to use another (`prefs=` / `$CUBEVIS_PREFS`). The
-  gear tab's button stays one click to the file in use.
+  notification says how to use another (`prefs=` / `$CUBEVIS_PREFS`); the
+  field then keeps the path the user gave. With no path (an empty field,
+  `save_prefs()`) the file in use is written; with `prefs=False` or a dict,
+  the user file.
   `VisibilityPlotter.save_prefs(path=None, panel=None)` does the same from
   Python, with the settings as last applied (Plot) and, for what only the
   page knows (grid Scale, Pages/s, Loop, gear Pin), the values the session

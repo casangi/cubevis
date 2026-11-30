@@ -573,7 +573,8 @@ class _visplot:
         3.6 s instead of 0.5 s.
     prefs : str | dict | bool | None
         Where the arguments marked "Preference" take their values when
-        left at ``None``.  Layers, lowest first: the built-in defaults
+        left at ``None``, and where "Save my defaults…" saves (its *Save
+        to* field starts with this file; ``None``: the user file).  Layers, lowest first: the built-in defaults
         (given with each argument), the user file
         ``~/.config/cubevis/prefs.json`` (``$XDG_CONFIG_HOME/cubevis``
         if set), then ``prefs``: a path to a JSON file of the same form
@@ -701,7 +702,7 @@ class _visplot:
         'flag_reach': 'How far a flag box reaches beyond what is drawn, as the "Flag reaches" controls start: a comma-separated list of ``shared-antenna`` (all baselines to the antenna the drawn baselines share), ``antennas`` (all baselines to every antenna of the drawn baselines), ``all-baselines``, ``channels``, ``spw`` (all selected spectral windows), ``scan`` (the whole scan), ``fields``, ``correlations``.',
         'flag_reason': 'Text stored with each flag made from now on (why it was flagged); shown in the report, saved in the JSON, written as ``reason=`` in exported flagdata commands.',
         'frame_cache_mb': 'Budget (MiB) of the cache of scatter frames -- the decoded samples a scatter panel draws, flags and probes.',
-        'prefs': 'Where the arguments marked "Preference" take their values when left at ``None``.',
+        'prefs': 'Where the arguments marked "Preference" take their values when left at ``None``, and where "Save my defaults…" saves (its *Save to* field starts with this file; ``None``: the user file).',
     }
 
     # Default values, derived from the canonical interface signature.

@@ -315,8 +315,7 @@ _STATIC_HINTS = {
     "gear_pin": "<b>Pin</b> \u2014 keep this panel's configuration tab open after <b>Plot &#9654;</b>, to try one setting after another (the Ant\u00d7Ant quantities, say)  | Unticked, a successful Plot closes the tab  | \u2715 closes it either way",
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
-    "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps, flag display and Pin, from the panel on screen whose gear tab is open (else opened last, else first; in Grid, none)  | <b>Save to</b>: the file in use, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
-    "save_prefs_panel": "<b>Save as default</b> \u2014 this panel's time labels, gaps, flag display and Pin as every panel's starting settings next time, with the app's and the grid's (theme, layout, Rows, Cols, ...)  | What the controls show is saved, even before <b>Plot &#9654;</b>  | Written to the file in use (<b>Save my defaults\u2026</b> to choose another); only what differs from the defaults",
+    "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps, flag display and Pin, from the panel on screen whose gear tab is open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     "autocorr": (
         "<b>Autocorrelations</b> \u2014 baselines from an antenna to itself  | <b>Exclude</b> (default): cross-correlations only; autocorrelations can be far larger and flatten the plots  | <b>Include</b>: both  | <b>Only</b>: autocorrelations alone: bandpass shape and interference per station  | Applied by Plot", "vp-autocorr"),
@@ -2741,7 +2740,7 @@ def kernel_code_check(remote) -> tuple:
         log.debug("kernel fingerprint check failed", exc_info=True)
     return versions, warning
 
-# "Save as default" (issue 6) ---------------------------------------------
+# "Save my defaults…" (issue 6) -------------------------------------------
 #
 # window.__cvSavePrefs(source, slot): what only the page knows -- the
 # layout buttons, Pin layout, the grid's controls, each panel's kind, gaps
@@ -2786,6 +2785,24 @@ window.__cvSavePrefs = function (source, slot, path) {
         notify_div.text = (resp.status === 'ok' ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
     });
 };
+"""
+
+# "Save my defaults…": open or close the Save to row; when opening, bring it
+# into view (it may be below the sidebar's fold) and focus the path field.
+_SAVE_PREFS_OPEN_JS = """
+row.visible = !row.visible;
+if (row.visible) {
+    const reveal = () => {
+        const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
+        const rv = index && index.find_one ? index.find_one(row) : null;
+        if (rv && rv.el) rv.el.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+        const iv = index && index.find_one ? index.find_one(path_input) : null;
+        const el = iv ? (iv.input_el || null) : null;
+        if (el) el.focus({preventScroll: true});
+    };
+    // after Bokeh has laid out the row that was hidden
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
+}
 """
 
 # The gear tab opened last (a change of tabs or of the active one), for the
@@ -3472,7 +3489,8 @@ class VisibilityPlotter:
         3.6 s instead of 0.5 s.
     prefs : str | dict | bool | None
         Where the arguments marked "Preference" take their values when
-        left at ``None``.  Layers, lowest first: the built-in defaults
+        left at ``None``, and where "Save my defaults…" saves (its *Save
+        to* field starts with this file; ``None``: the user file).  Layers, lowest first: the built-in defaults
         (given with each argument), the user file
         ``~/.config/cubevis/prefs.json`` (``$XDG_CONFIG_HOME/cubevis``
         if set), then ``prefs``: a path to a JSON file of the same form
@@ -4524,7 +4542,7 @@ class VisibilityPlotter:
                                        guard(self._handle_summary))
         self._pipe["control"].register(self._ids["rows"],
                                        guard(self._handle_rows))
-        # "Save as default" (issue 6): reads no data, so not guarded
+        # "Save my defaults…" (issue 6): reads no data, so not guarded
         self._pipe["control"].register(self._ids["save_prefs"], self._handle_save_prefs)
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
@@ -6130,11 +6148,11 @@ for (const dt of other.tools) {
         return {"status": "ok", "mode": self._time_labels, "panels": out}
 
     async def _handle_save_prefs(self, msg, context=None):
-        """A "Save as default" button (issue 6): *msg* has ``source``
+        """"Save my defaults…" (issue 6): *msg* has ``source``
         (``"app"`` or ``"panel"``), ``slot`` (the gear tab's panel), ``gui``
-        (what only the page knows) and ``path`` (the sidebar's path field;
-        empty or missing: the file in use).  Says what was written and
-        where, or why not."""
+        (what only the page knows) and ``path`` (the *Save to* field; empty
+        or missing: the file in use, ``_prefs_file_in_use``).  Says what was
+        written and where, or why not."""
         from .prefs import PrefError
         try:
             plan, path = self._save_prefs_now(str(msg.get("source", "app")), msg.get("slot"),
@@ -6148,11 +6166,12 @@ for (const dt of other.tools) {
         """Save the settings now in use as defaults, as the GUI's "Save my
         defaults" does (issue 6, ``prefs.py``) -- for notebooks and scripts.
 
-        *path*: the file to write; None, the file in use (the ``prefs=``
-        file or ``$CUBEVIS_PREFS``, else ``~/.config/cubevis/prefs.json``).
-        Later saves in this session go to the same file.  A file other than
-        the user file is not read next time unless named (``prefs=`` or
-        ``$CUBEVIS_PREFS``).  *panel*: ``"A"`` / ``"B"`` (by slot) for the
+        *path*: the file to write; None, the file in use, as the GUI's
+        *Save to* field starts: the ``prefs=`` (or ``$CUBEVIS_PREFS``)
+        file, else ``~/.config/cubevis/prefs.json``; after a save, the file
+        last written.  A file other than the user file is not read next
+        time unless named (``prefs=`` or ``$CUBEVIS_PREFS``).  *panel*:
+        ``"A"`` / ``"B"`` (by slot) for the
         panel settings, else the first panel on screen; in Grid none.
 
         Only what differs from the layer below the file is written
@@ -6168,6 +6187,13 @@ for (const dt of other.tools) {
         plan, written = self._save_prefs_now("panel" if panel else "app", panel, gui, path)
         log.info("visplot: %s", self._saved_message(plan, written))
         return str(written)
+
+    def _prefs_file_in_use(self):
+        """The file saving goes to without a path: the ``prefs=`` /
+        ``$CUBEVIS_PREFS`` file, else the user file (also with
+        ``prefs=False`` or a dict); after a save, the file last written."""
+        from .prefs import user_prefs_path
+        return self._prefs.save_path or self._prefs.user_path or user_prefs_path()
 
     def _gui_from_kernel(self) -> dict:
         """What ``prefs.assemble_save`` takes from the page, as Python has
@@ -6191,8 +6217,8 @@ for (const dt of other.tools) {
 
     def _save_prefs_now(self, source, slot, gui, path=None):
         """Assemble and write (``prefs.assemble_save``, ``prefs.save_prefs``
-        with the layer below as baseline).  *path* None: the file in use.
-        Returns ``(plan, path written)``."""
+        with the layer below as baseline).  *path* None or empty: the file
+        in use.  Returns ``(plan, path written)``."""
         from pathlib import Path
         from .prefs import assemble_save, save_prefs, baseline_for, PrefError
         flags = getattr(self, "_flags", None)
@@ -6205,12 +6231,7 @@ for (const dt of other.tools) {
             kernel.update({k: self._prefs.get("panel", k) for k in (
                 "flag_display", "flag_color", "flag_show_flagged", "flag_flagged_color")})
         if path is None or str(path).strip() == "":
-            path = self._prefs.save_path
-            if path is None:
-                why = ("preferences were given as a dict (prefs=)"
-                       if "prefs= argument" in self._prefs.sources
-                       else "preferences are off (prefs=False or CUBEVIS_PREFS=none)")
-                raise PrefError(f"{why}; give a file to save to")
+            path = self._prefs_file_in_use()          # agreed 2026-11-30
         path = Path(os.path.expanduser(str(path).strip()))
         if path.is_dir():
             raise PrefError(f"{path} is a directory")
@@ -7873,7 +7894,7 @@ setTimeout(function () {
         return body, widgets
 
     def _wire_save_prefs(self) -> None:
-        """The "Save as default" buttons (issue 6): one page function,
+        """The "Save my defaults…" button (issue 6): one page function,
         ``window.__cvSavePrefs(source, slot)``, gathers what only the page
         knows and sends it to ``_handle_save_prefs``.  The gear tabs also
         note which panel's tab was opened last (``__cvLastGearSlot``),
@@ -7907,19 +7928,19 @@ setTimeout(function () {
                         code=_LAST_GEAR_JS)
         self._gear_tabs.js_on_change("active", last)
         self._gear_tabs.js_on_change("tabs", last)
-        # the sidebar's button opens the path row; its Save saves there
+        # the sidebar's button opens the path row; its Save saves there.
+        # Opened at the bottom of the sidebar the row would be out of sight
+        # (2026-11-30): once laid out, it is scrolled into view and the path
+        # field takes the focus.
         self._save_prefs_btn.js_on_click(CustomJS(
-            args={"row": self._save_prefs_row},
-            code="row.visible = !row.visible;"))
+            args={"row": self._save_prefs_row, "path_input": self._save_prefs_path},
+            code=_SAVE_PREFS_OPEN_JS))
         self._save_prefs_cancel.js_on_click(CustomJS(
             args={"row": self._save_prefs_row}, code="row.visible = false;"))
         self._save_prefs_go.js_on_click(CustomJS(
             args={"row": self._save_prefs_row, "path_input": self._save_prefs_path},
             code="row.visible = false;"
                  "if (window.__cvSavePrefs) window.__cvSavePrefs('app', null, path_input.value);"))
-        for sid, btn in self._panel_save_btn.items():
-            btn.js_on_click(CustomJS(
-                code=f"if (window.__cvSavePrefs) window.__cvSavePrefs('panel', {sid!r});"))
 
     def _wire_grid(self) -> None:
         """Connect the grid to doPlot (after ``_build_toolbar``): a
@@ -9552,12 +9573,14 @@ if (!r.ok) {
         self._save_prefs_btn = Button(label="Save my defaults\u2026", button_type="default",
                                       width=_SIDEBAR_WIDTH, stylesheets=[dark],
                                       margin=(8, 0, 4, 0))
-        # Where to save (agreed 2026-11-30): opened by the button, the file in
-        # use filled in; another path saves there (Python writes it, on the
-        # machine where the GUI is built -- no browser download).
-        from .prefs import user_prefs_path
+        # Where to save (agreed 2026-11-30): opened by the button, with the
+        # file this session's preferences came from filled in -- the prefs=
+        # (or $CUBEVIS_PREFS) file, else the user file -- so the user changes
+        # the preferences they named, and sees where they are; once the user
+        # saves elsewhere the field keeps that path.  Python writes it, on
+        # the machine where the GUI is built (no browser download).
         self._save_prefs_path = TextInput(
-            value=str(self._prefs.save_path or user_prefs_path()),
+            value=str(self._prefs_file_in_use()),
             title="Save to", width=_SIDEBAR_WIDTH, stylesheets=[dark])
         self._save_prefs_go = Button(label="Save", button_type="primary", width=80,
                                      stylesheets=[dark])
@@ -9727,7 +9750,6 @@ btn.label        = collapsing ? '⟩' : '⟨';
         # self._panel_pin[slot.id] -> that tab's "Pin" CheckboxGroup
         # (2026-10-11): ticked, a successful Plot leaves the tab open.
         self._panel_pin          = {}
-        self._panel_save_btn     = {}   # "Save as default" in each gear tab (issue 6)
         # Swap buttons — one per tab (added 2026-08-03). A plain list, not
         # a dict, since neither swap_js's logic nor the later
         # side_container/over_container patching care which slot's tab a
@@ -10339,12 +10361,6 @@ if (sidebarEl && prevScrollTop !== null) {
                 width       = 60,
                 stylesheets = [dark],
             )
-            # "Save as default" (issue 6): this panel's settings as every
-            # panel's starting values, with the app's and the grid's
-            # (_wire_save_prefs gives it its callback).
-            save_btn = Button(label="Save as default", button_type="default",
-                              width=130, stylesheets=[dark])
-            self._panel_save_btn[slot.id] = save_btn
             swap_js_obj = CustomJS(
                 args={
                     "display_order_source": self._display_order_source,
@@ -10401,11 +10417,7 @@ if (sidebarEl && prevScrollTop !== null) {
                             tooltip=self._tt("Swap this panel's screen "
                                               "position with the other "
                                               "panel — instant, no "
-                                              "replot")),
-                        self._hover(save_btn, "save_prefs_panel"),
-                        styles={"justify-content": "space-between",
-                                "align-items": "center"},
-                        width=_SIDEBAR_WIDTH),
+                                              "replot"))),
                     # Raster/Scatter and the axis choices below are staged:
                     # nothing changes on screen until Plot is pressed.
                     # Nothing said so, and a stakeholder clicking Raster

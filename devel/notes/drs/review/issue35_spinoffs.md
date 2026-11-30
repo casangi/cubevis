@@ -121,9 +121,9 @@ notebooks (issue 1's notebook state) and outside them alike.
 **Done on `44-visplot-in-notebooks` (2026-11-27):** `cubevis/toolbox/visplot/prefs.py`, three groups
 (`app`, `grid`, `panel`); the preference-backed `VisibilityPlotter` arguments default to `None`; `prefs=`
 / `$CUBEVIS_PREFS` (`none`: built-in only); `inp()` shows the value a `None` comes to (`None` is still
-passed and saved in `visplot.last`); "Save as default" in each gear tab and "Save my defaults" in the
-sidebar (`prefs.choose_panel`, `prefs.assemble_save`, `_handle_save_prefs`), the sidebar's with a
-*Save to* path (2026-11-30), `vp.save_prefs(path)`, writing only what differs from the layer below
+passed and saved in `visplot.last`); "Save my defaults…" in the sidebar (a gear-tab button, removed
+2026-11-30) (`prefs.choose_panel`, `prefs.assemble_save`, `_handle_save_prefs`), the sidebar's with a
+*Save to* path starting at the `prefs=` file, else the user file (2026-11-30), `vp.save_prefs(path)`, writing only what differs from the layer below
 (`prefs.baseline_for`); Panel A / B gear tabs hidden
 while Grid shows; `test_prefs.py`. Design as built in `notebook_state_design.md`. Still to do: the
 notebook companion output storing these with each output's state; iclean's few preferences.
@@ -131,7 +131,7 @@ notebook companion output storing these with each output's state; iclean's few p
 Agreed 2026-11-25 (design in `devel/notes/drs/review/notebook_state_design.md`): a `prefs` scope in
 `view_state.py` (revised 2026-11-27: a module of its own); layers built-in defaults < `~/.config/cubevis/prefs.json` < override file (`prefs=` on
 `VisibilityPlotter` and the tasks, or `CUBEVIS_PREFS`; partial, merged over the user file) < the
-notebook output's saved state < explicit arguments. Saving is explicit ("Save as my default"). One
+notebook output's saved state < explicit arguments. Saving is explicit ("Save my defaults…"). One
 preference set, read where the GUI is built; no kernel-specific preferences for remote kernels.
 Preference-backed constructor arguments need a sentinel default, as `sync_layers` copies defaults
 verbatim into the task layers.

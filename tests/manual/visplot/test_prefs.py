@@ -18,7 +18,7 @@ visplot preferences (``cubevis/toolbox/visplot/prefs.py``; issue 6 of
                 the generated layers agree
 6. Constructor  with an MS (``MS=``, skipped without): a preference reaches
                 the plotter; an explicit argument wins
-7. Save         "Save as default": which panel supplies the panel group
+7. Save         "Save my defaults…": which panel supplies the panel group
                 (choose_panel), what is written (assemble_save), only what
                 differs from the layer below (baseline_for, 2026-11-30), and
                 the kernel handler, a path, and vp.save_prefs() with an MS
@@ -151,7 +151,11 @@ class TestLayers:
         assert d["layout"] == "over" and d["theme"] == "dark"
         assert "gear_pin" not in d and "sidebar_open" not in d   # GUI only
         assert "speed" not in d and "loop" not in d and "scale" not in d
-        assert set(d) == {a for _, _, a in P.ARGUMENT_KEYS}
+        assert set(d) == {a for _, _, a in P.ARGUMENT_KEYS} | {"prefs"}
+        # inp() shows prefs=None as the file in use
+        assert d["prefs"] == str(tmp_path / "cubevis" / "prefs.json")
+        o = _write(tmp_path / "project.json", {})
+        assert P.layer_defaults(str(o))["prefs"] == str(o)
 
     def test_grid_keys_supply_grid_arguments(self, monkeypatch, tmp_path):
         # the grid group's short keys feed the arguments of their own names
@@ -373,7 +377,7 @@ class TestSignature:
 
 
 # --------------------------------------------------------------------------- #
-# 7. "Save as default" (no MS: the rules; the handler is in TestConstructor)
+# 7. "Save my defaults…" (no MS: the rules; the handler is in TestConstructor)
 # --------------------------------------------------------------------------- #
 
 def _gui(**kw):
@@ -413,7 +417,7 @@ class TestSaveAsDefault:
         assert P.choose_panel("app", None, _gui(**kw)) == want
 
     def test_choose_panel_gear_tab(self):
-        # a gear tab's Save is that panel's, on screen or not
+        # a panel named (vp.save_prefs(panel=)) supplies it, on screen or not
         assert P.choose_panel("panel", "B", _gui(layout="one")) == "B"
 
     def test_assemble(self):
@@ -539,8 +543,11 @@ class TestConstructor:
         vp = VisibilityPlotter(ms=ms, prefs=str(f), theme="light", time_labels="elapsed")
         try:
             vp._build_layout()
+            # Save to starts at the prefs= file: the preferences named
+            assert vp._save_prefs_path.value == str(f)
+            assert not hasattr(vp, "_panel_save_btn")        # one Save, in the sidebar
             resp = asyncio.run(vp._handle_save_prefs(
-                {"source": "app", "slot": None, "gui": _gui(open_slot="B")}))
+                {"source": "app", "slot": None, "gui": _gui(open_slot="B"), "path": ""}))
             assert resp["status"] == "ok" and str(f) in resp["message"]
             assert "prefs=" not in resp["message"]            # the file named already
             data = json.loads(f.read_text())
@@ -572,20 +579,23 @@ class TestConstructor:
         monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
         with VisibilityPlotter(ms=ms, headless=True, prefs=False, layout="over",
                                time_gaps="closed", gridrows=4) as vp:
-            with pytest.raises(PrefError):
-                vp.save_prefs()                               # prefs off, no path
             user = tmp_path / "xdg" / "cubevis" / "prefs.json"
-            written = vp.save_prefs(user)
+            written = vp.save_prefs()                        # prefs=False: the user file
+            assert written == str(user)
             assert written == str(user)
             data = json.loads(user.read_text())
             # as Python has them: applied layout, grid shape, a panel's gaps
             assert data["app"] == {"layout": "over"}
             assert data["grid"] == {"rows": 4}
             assert data["panel"] == {"time_gaps": "closed"}
-        # nothing to save to: a refusal, not an error
+        # no path (an empty Save to field): the user file
         vp = VisibilityPlotter(ms=ms, prefs=False)
         try:
-            resp = asyncio.run(vp._handle_save_prefs({"source": "app", "gui": _gui()}))
-            assert resp["status"] == "error" and "off" in resp["message"]
+            vp._build_layout()
+            user = tmp_path / "xdg" / "cubevis" / "prefs.json"
+            assert vp._save_prefs_path.value == str(user)    # Save to starts there
+            resp = asyncio.run(vp._handle_save_prefs({"source": "app", "gui": _gui(), "path": ""}))
+            assert resp["status"] == "ok" and resp["path"] == str(user)
+            assert "prefs=" not in resp["message"]           # read without being named
         finally:
             vp.close()

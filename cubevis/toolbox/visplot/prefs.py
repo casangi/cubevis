@@ -44,7 +44,7 @@ is reported (:attr:`Prefs.problems`, logged as a warning) and ignored: a
 preference file must never stop visplot from starting.  An explicit
 argument is validated by the plotter as before and does raise.
 
-Saving ("Save as default" / "Save my defaults…", ``save_prefs()``)
+Saving ("Save my defaults…" in the sidebar, ``save_prefs()``)
 writes only what differs from the layer below the file written
 (:func:`baseline_for`; agreed 2026-11-30): later built-in defaults then
 still reach whatever the user never chose, and an override stays partial.
@@ -211,8 +211,8 @@ def builtin_defaults() -> Dict[str, Dict[str, Any]]:
 
 def user_prefs_path() -> Path:
     """``$XDG_CONFIG_HOME/cubevis/prefs.json``, by default
-    ``~/.config/cubevis/prefs.json``.  Read (and written by "Save as
-    default") where the GUI is built: a remote kernel does not supply
+    ``~/.config/cubevis/prefs.json``.  Read (and written by "Save my
+    defaults…", where its *Save to* field starts) where the GUI is built: a remote kernel does not supply
     preferences of its own."""
     base = os.environ.get("XDG_CONFIG_HOME") or os.path.join(os.path.expanduser("~"), ".config")
     return Path(base) / "cubevis" / "prefs.json"
@@ -227,9 +227,10 @@ class Prefs:
 
     ``values``: every key of every group (built-in defaults where no file
     set one).  ``sources``: the files (or ``"prefs= argument"``) that
-    supplied values, lowest first.  ``save_path``: the file "Save as
-    default" writes -- the override file when there is one, else the user
-    file; None with ``prefs=False`` or a dict.  ``problems``: what was
+    supplied values, lowest first.  ``save_path``: the file in use, where
+    saving goes without a path -- the override file when there is one, else
+    the user file; None with ``prefs=False`` or a dict (saving then goes to
+    the user file); the plotter sets it to the file last written.  ``problems``: what was
     ignored, and why."""
     values: Dict[str, Dict[str, Any]] = field(default_factory=builtin_defaults)
     sources: List[str] = field(default_factory=list)
@@ -318,7 +319,10 @@ def layer_defaults(prefs: PrefsArg = None) -> Dict[str, Any]:
     Quiet: problems are logged when the plotter is made, not on every
     ``inp()``."""
     resolved = load_prefs(prefs, quiet=True)
-    return {a: resolved.values[g][k] for g, k, a in ARGUMENT_KEYS}
+    out = {a: resolved.values[g][k] for g, k, a in ARGUMENT_KEYS}
+    # prefs itself: the file in use, where "Save my defaults…" saves
+    out["prefs"] = str(resolved.save_path or resolved.user_path)
+    return out
 
 
 def load_prefs(prefs: PrefsArg = None, *, env: Optional[Mapping[str, str]] = None,
@@ -460,7 +464,7 @@ def save_prefs(path: Union[str, os.PathLike], values: Mapping[str, Mapping[str, 
     return out
 
 
-# ---- "Save as default": from what the GUI shows to a file ------------- #
+# ---- "Save my defaults…": from what the GUI shows to a file ----------- #
 
 #: ``layout_rbg.active`` -> the ``layout`` preference
 LAYOUT_BUTTONS = ("one", "side", "over", "grid")
@@ -480,7 +484,7 @@ def visible_slots(layout: str, order: List[str]) -> List[str]:
 def choose_panel(source: str, slot: Optional[str], gui: Mapping[str, Any]) -> Optional[str]:
     """Which panel supplies the ``panel`` group (agreed 2026-11-27).
 
-    A gear tab's Save (*source* ``"panel"``): that tab's panel, *slot*.
+    *source* ``"panel"`` (``vp.save_prefs(panel=...)``): that panel, *slot*.
     The app-level Save (``"app"``): of the panels on screen, the one whose
     gear tab is open (``open_slot``), else the one whose tab was opened
     last (``last_slot``), else the first on screen.  A panel not on screen
@@ -497,7 +501,7 @@ def choose_panel(source: str, slot: Optional[str], gui: Mapping[str, Any]) -> Op
 
 def assemble_save(source: str, slot: Optional[str], gui: Mapping[str, Any],
                   kernel: Mapping[str, Any]) -> Dict[str, Any]:
-    """What a "Save as default" writes.
+    """What "Save my defaults…" (or ``vp.save_prefs()``) writes.
 
     *gui*: what the page sent -- what only the browser knows (``layout``,
     ``pin_layout``, ``grid``: rows / cols / color / scale / speed / loop,

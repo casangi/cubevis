@@ -828,7 +828,8 @@ class _visplot:
         3.6 s instead of 0.5 s.
     prefs : str | dict | bool | None
         Where the arguments marked "Preference" take their values when
-        left at ``None``.  Layers, lowest first: the built-in defaults
+        left at ``None``, and where "Save my defaults…" saves (its *Save
+        to* field starts with this file; ``None``: the user file).  Layers, lowest first: the built-in defaults
         (given with each argument), the user file
         ``~/.config/cubevis/prefs.json`` (``$XDG_CONFIG_HOME/cubevis``
         if set), then ``prefs``: a path to a JSON file of the same form

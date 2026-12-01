@@ -68,6 +68,14 @@ script run in the page before anything else, for tracing).
   edit made after the last exchange does not.
   `examples/visplot_reattach_grid.py`: Grid on page 2 of 176, Light theme and
   Elapsed time labels come back.
+- visplot's companion output (2026-11-30, case B): a saved notebook opened
+  without the plotter showed only a dead GUI.  **Added on
+  `44-visplot-in-notebooks`:** `show()` puts a picture of the plots as last
+  seen before the GUI, kept current from the page and hidden while the GUI
+  runs.  `examples/visplot_companion.py`: the picture arrives (first display,
+  after a Plot), hidden; saved with all four mime types; hidden after a
+  reload; shown after a kernel restart and a page reload (the kernel is
+  restarted through the server's API: the menu command waits on a dialog).
 - A reloaded notebook page that sent before its comm was found (the bridge
   can take a while, JC-3) took that for a lost connection: the CommMgr closed
   the comm and retried a **WebSocket**, which a notebook page has no address

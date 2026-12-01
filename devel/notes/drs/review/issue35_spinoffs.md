@@ -43,6 +43,12 @@ back as it was when it last talked to the kernel. `examples/visplot_reattach.py`
 `redisplay=True`) and `examples/visplot_reattach_grid.py` check it; `test_page_reattach.py` the kernel
 side. Design and the kernel/page state map: `notebook_state_design.md`, "visplot reattach, as built".
 
+**visplot's saved picture done (2026-11-30, case B):** `show()` puts a companion output before the
+GUI; each page snapshot carries a PNG of the plots (taken in the page from the drawn figures), which
+the kernel puts in the companion. The GUI hides it while it runs; a notebook saved and opened without
+the plotter shows the plots as last seen. `examples/visplot_companion.py` checks it. Not in Colab
+(`save_state()` there, to do). Next: the checked restore when the cell is run again (case C).
+
 Design agreed 2026-11-25: `devel/notes/drs/review/notebook_state_design.md` (reattach, snapshot on
 open, checked restore on run). Colab (2026-11-30): only the running cell's output can be written, so
 there notebook state is saved explicitly (`save_state()`); JupyterLab keeps it current automatically.

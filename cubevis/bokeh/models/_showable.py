@@ -111,6 +111,8 @@ class Showable(LayoutDOM,BokehInit):
 
         self._backend_started = False
         self._display_context = display_context
+        # set_companion(): a second output shown with the GUI in a notebook
+        self._companion = None
 
         # Set default sizing if not provided
         sizing_params = {'sizing_mode', 'width', 'height'}
@@ -521,6 +523,27 @@ class Showable(LayoutDOM,BokehInit):
             self._notebook_rendering = f'{script}\n{div}'
             return self._notebook_rendering
 
+    def set_companion(self, companion):
+        """A second output shown with the GUI in a notebook cell, just before
+        it (notebook_state_design.md, "companion output"): ``companion()``
+        returns ``(bundle, display_id)`` -- a raw mime bundle the app keeps
+        current with ``update_display`` -- or ``None`` for none.  It is what a
+        saved notebook shows where the GUI was (a snapshot of its last view)
+        and what the app reads back; the GUI hides it while it runs."""
+        self._companion = companion
+
+    def _display_companion(self):
+        if self._companion is None:
+            return
+        try:
+            got = self._companion()
+            if got:
+                from IPython.display import display
+                bundle, display_id = got
+                display(bundle, raw=True, display_id=display_id)
+        except Exception:
+            logger.warning("Showable: the companion output was not shown", exc_info=True)
+
     def _repr_mimebundle_(self, include=None, exclude=None):
         """
         MIME bundle representation for Jupyter display.
@@ -543,6 +566,7 @@ class Showable(LayoutDOM,BokehInit):
         if state.notebook:
             html = self._get_notebook_html(start_backend=True)
             if html:
+                self._display_companion()
                 return {
                     'text/html': html
                 }
@@ -584,6 +608,7 @@ class Showable(LayoutDOM,BokehInit):
             logger.debug(f"Showable.show: html is {'None' if html is None else f'{len(html)} chars'}, _notebook_rendering={'set' if self._notebook_rendering else 'unset'}, starts_with={repr(html[:80]) if html else None}")
             if html:
                 logger.debug("Showable.show: calling display(HTML(...))")
+                self._display_companion()
                 display(HTML(html))
             return
 
@@ -616,6 +641,7 @@ class Showable(LayoutDOM,BokehInit):
             transport.redisplay_bridge()
         self._ensure_in_document()
         script, div = components(self)
+        self._display_companion()
         display(HTML(f'{_wait_for_bokehjs(script, self.__class__)}\n{div}'))
 
     def __str__(self):

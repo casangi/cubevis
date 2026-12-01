@@ -96,15 +96,60 @@ a zoom and Over / Under come back with Panel A's image at the zoom and Plot
 green, and an unsent Y-axis edit does not; Grid on page 2 of 176, Light and
 Elapsed come back the same. Tests: `tests/manual/visplot/test_page_reattach.py`.
 
-Open: the page snapshot is also where case B's PNG will ride (BokehJS
-`LayoutDOMView.export()` on the plot area, in the same message); Colab's
-transport is still to check (`companion-colab.ipynb` Part B).
+Case B's picture rides in the same message (see "visplot snapshot, as
+built"). Open: Colab's transport is still to check (`companion-colab.ipynb`
+Part B).
 
 ### B. Notebook opened (no session)
 
 The saved output shows a **snapshot**: a PNG of the last view
 (`png_export.py`) and "run this cell to resume", in place of a dead GUI.
 Renders on GitHub / nbviewer too.
+
+### visplot snapshot, as built (2026-11-30)
+
+* **The picture is taken by the page, not the kernel.** Each page snapshot
+  (case A) also carries a PNG of the plots as drawn: the shown area's
+  figures (the panels, or the grid's cells), each exported by BokehJS
+  (`PlotView.export`) and drawn at its place on the page, at most 1200 px
+  wide (about 180 KB for two panels). What the user saw, theme and all; no
+  render in the kernel. Figures only: colorbars and legends are in the
+  sidebar. (BokehJS's own `LayoutDOMView.export` was not used: it composites
+  hidden children too.)
+* **The companion output:** `VisibilityPlotter.show()` gives the Showable a
+  companion (`Showable.set_companion`), shown just *before* the GUI (the
+  repr path cannot show anything after its own output) with `display_id`
+  `visplot-<12 hex>`: `application/vnd.cubevis.state+json` (`app`,
+  `version`, `key`, `ms`, `saved`; case C's state goes here), `image/png`,
+  `text/html` (caption "visplot of <ms> as last seen (<time>) -- run the
+  cell to work with it again" and the picture, in a `div` of classes
+  `cubevis-snapshot cv-snap-<key>`), `text/plain`. Before the first picture
+  the HTML is an empty div.
+* **Kept current:** `_handle_snapshot` takes the PNG out of the page
+  snapshot and, when it differs from the last, `update_display`s the
+  companion. A first display sends a picture at once (the reattach answer
+  says `companion: true`); after that one goes with every snapshot, i.e.
+  1.5 s after the page's last exchange with the kernel.
+* **Hidden while the GUI runs:** when the page's reattach request is
+  answered (`ok` or `none`: a plotter is there) its script adds a style
+  rule hiding `.cv-snap-<key>` -- a rule rather than the element's style,
+  so it holds across updates, which replace the element. No answer (no
+  kernel, a new one, an untrusted notebook where the script never runs,
+  GitHub, nbviewer): the picture shows.
+* **Not in Colab** (`is_colab()`): its kernel cannot update an output after
+  its cell (see "Colab" below); there `save_state()` will write one.
+
+Checked in JupyterLab (`examples/visplot_companion.py`): first display and
+after a Plot the companion has the picture, hidden; the saved `.ipynb` holds
+it with all four mime types; after a reload with the plotter alive it stays
+hidden; with the kernel restarted and the page reloaded (cell not run) it
+shows, above the stale GUI. Grid: the picture is the grid's page as shown.
+Tests: `test_page_reattach.py` (companion part).
+
+Known so far: the stale GUI still renders below the picture when the
+notebook is trusted and BokehJS loads (its bridge widget says "model not
+found"); a hidden companion leaves a few pixels of empty output; each update
+marks the notebook changed (JupyterLab's autosave then writes it).
 
 ### C. Cell run in a new kernel (checked restore)
 
@@ -381,7 +426,7 @@ Output View sharing the comm, stray "Bokeh is not defined").
    defaults, `inp()`) and saving (the two buttons) **done 2026-11-27**.
 3. Companion-output prototype in the headless harness (verify items). **Done
    2026-11-30: all held** (see "Prototype, 2026-11-30").
-4. visplot reattach (case A) **done 2026-11-30**; next the snapshot image
-   for case B (captured in the page, sent with the page snapshot), then the
-   checked restore (case C).
+4. visplot reattach (case A) and snapshot (case B) **done 2026-11-30**;
+   next the checked restore (case C): the companion's state JSON grows the
+   kernel-side state (`view_state.py` units) and `show()` reads it back.
 5. Remaining issue 2 items; single-panel entry point.

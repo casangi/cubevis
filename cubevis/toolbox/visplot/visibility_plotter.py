@@ -2837,11 +2837,18 @@ for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
 #
 # Changes made after the page's last exchange with the kernel are not in the
 # snapshot (notebook_state_design.md, case A).
+#
+# The companion output (case B): when the kernel says there is one (show() in
+# a notebook, not Colab), each snapshot also carries a picture of the plots
+# (capturePng: the shown area's figures, each exported by BokehJS and drawn at
+# its place), which VisibilityPlotter puts in the companion; a first display
+# sends one at once.  Once the kernel answers, a style rule hides the
+# companion (class cv-snap-<key>) for as long as this page lives.
 _PAGE_REATTACH_JS = """
 (function () {
 const doc = ctrl.document;
 if (!doc || doc.__cvPage) return;
-const st = doc.__cvPage = {base: null, timer: null, restoring: false};
+const st = doc.__cvPage = {base: null, timer: null, restoring: false, png: false};
 const SNAP_ID = ids['snapshot'], REATTACH_ID = ids['reattach'];
 // The properties a snapshot holds, by model type.  Not 'disabled' (set while
 // busy), nor figure sizes (the layout code sets them), nor Range1d (only the
@@ -2939,9 +2946,79 @@ function snapshot() {
         const s = G.state();
         grid = {page: s.page || 0, viewport: s.viewport || null};
     }
-    return {format: 'cubevis.visplot.page', version: 1, models: models,
+    const out = {format: 'cubevis.visplot.page', version: 1, models: models,
             sources: captureSources(), ranges: captureRanges(), globals: globals, grid: grid,
             plot_btn: plot_btn ? plot_btn.button_type : null};
+    if (st.png) {
+        try { const png = capturePng(); if (png) out.png = png; }
+        catch (e) { console.warn('[visplot] picture of the plots failed:', e); }
+    }
+    return out;
+}
+// The picture for the companion output (case B): the plots as drawn --
+// each visible figure of the shown area (the panels, or the grid's cells),
+// at its place on the page, at most PNG_WIDTH wide.  Only figures: the
+// colorbars and legends are in the sidebar.
+const PNG_WIDTH = 1200;
+function viewOf(model) {
+    const idx = window.Bokeh && window.Bokeh.index;
+    if (!idx) return null;
+    if (typeof idx.find_one === 'function') return idx.find_one(model);
+    const find = function (v) {
+        if (!v) return null;
+        if (v.model === model) return v;
+        for (const c of (v.child_views || [])) { const r = find(c); if (r) return r; }
+        return null;
+    };
+    for (const root of Object.values(idx)) { const r = find(root); if (r) return r; }
+    return null;
+}
+function capturePng() {
+    const area = (snap_areas || []).find((a) => a && a.visible);
+    const av = area ? viewOf(area) : null;
+    if (!av || !av.el || !av.el.isConnected) return null;
+    const figs = [];
+    (function walk(v) {
+        if (!v || !v.model) return;
+        const t = v.model.type;
+        if (t === 'Figure' || t === 'Plot') { if (v.model.visible) figs.push(v); return; }
+        for (const c of (v.child_views || [])) walk(c);
+    })(av);
+    const parts = [];
+    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
+    for (const fv of figs) {
+        if (!fv.el || !fv.el.isConnected) continue;
+        const r = fv.el.getBoundingClientRect();
+        if (r.width < 2 || r.height < 2) continue;
+        let layer;
+        try { layer = fv.export('png', false); } catch (e) { continue; }
+        if (!layer || !layer.canvas || !layer.canvas.width) continue;
+        parts.push({c: layer.canvas, x: r.left, y: r.top, w: r.width, h: r.height});
+        x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top);
+        x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom);
+    }
+    if (!parts.length) return null;
+    const k = Math.min(1, PNG_WIDTH / (x1 - x0));
+    const cv = document.createElement('canvas');
+    cv.width = Math.round((x1 - x0) * k);
+    cv.height = Math.round((y1 - y0) * k);
+    const ctx = cv.getContext('2d');
+    ctx.fillStyle = figs[0].model.border_fill_color || '#ffffff';
+    ctx.fillRect(0, 0, cv.width, cv.height);
+    for (const p of parts)
+        ctx.drawImage(p.c, (p.x - x0) * k, (p.y - y0) * k, p.w * k, p.h * k);
+    return cv.toDataURL('image/png').replace(/^data:image[/]png;base64,/, '');
+}
+// While this plotter's page talks to it, the companion's picture is hidden
+// (a style rule, so that it holds across the companion's updates).
+function hideCompanion() {
+    if (typeof snap_key !== 'string' || !snap_key) return;
+    const id = 'cv-hide-' + snap_key;
+    if (document.getElementById(id)) return;
+    const el = document.createElement('style');
+    el.id = id;
+    el.textContent = '.cv-snap-' + snap_key + ' { display: none !important; }';
+    document.head.appendChild(el);
 }
 function sendSnapshot() {
     st.timer = null;
@@ -3039,7 +3116,11 @@ function restore(r) {
 }
 st.base = captureModels();
 ctrl.send(REATTACH_ID, {}, function (r) {
-    if (r && r.status === 'ok' && r.snapshot) restore(r);
+    if (!r || (r.status !== 'ok' && r.status !== 'none')) return;   // no plotter
+    hideCompanion();
+    st.png = !!r.companion;
+    if (r.status === 'ok' && r.snapshot) restore(r);
+    else if (st.png) schedule();        // a first display: a first picture
 });
 })();
 """
@@ -4745,6 +4826,13 @@ class VisibilityPlotter:
         # The page as it last talked to the kernel (_handle_snapshot): put
         # back when the page is loaded again while this plotter lives.
         self._page_snapshot = None
+        # The companion output (case B): shown with the GUI by show() in a
+        # notebook (not Colab: its kernel cannot update an output later), and
+        # kept current with the page's picture of its plots (_handle_snapshot).
+        self._companion_key = "visplot-" + uuid4().hex[:12]
+        self._companion_on = False
+        self._companion_png = None
+        self._companion_saved = None
 
         self._pipe = {"control": None}
         self._pipe["control"] = self._comm_mgr.open(
@@ -5319,7 +5407,9 @@ class VisibilityPlotter:
         sources += [[src, ["iter_cur"]] for src in (self._spw_source, self._antenna_source,
                                                      self._baseline_source)]
         args = dict(self._plot_js_args, snap_figs=figs, snap_sources=sources,
-                    snap_skip_comm=self._pipe.get("conn"))
+                    snap_skip_comm=self._pipe.get("conn"),
+                    snap_areas=[self._plot_area, self._grid_area],
+                    snap_key=self._companion_key)
         self._app_context.add_init_script(
             code=self._do_plot_js + _PAGE_REATTACH_JS, args=args,
             description="page reattach")
@@ -5729,6 +5819,11 @@ for (const dt of other.tools) {
             app_context, startup, get_future,
             name="visibility-plotter-jpy",
         )
+        from cubevis.utils import is_colab
+        self._companion_on = not is_colab()
+        if self._companion_on:
+            self._showable.set_companion(
+                lambda: (self._companion_bundle(), self._companion_key))
         return self._showable
 
     # ====================================================================== #
@@ -6429,11 +6524,78 @@ for (const dt of other.tools) {
     _PAGE_SNAPSHOT_FORMAT = "cubevis.visplot.page"
 
     async def _handle_snapshot(self, msg, context=None):
-        """Keep the page's latest snapshot (``_PAGE_REATTACH_JS``)."""
+        """Keep the page's latest snapshot (``_PAGE_REATTACH_JS``).  When the
+        page sent a picture of its plots (``png``, base64, only while there
+        is a companion output) it goes to the companion instead."""
         if not isinstance(msg, dict) or msg.get("format") != self._PAGE_SNAPSHOT_FORMAT:
             return {"status": "ignored"}
+        png = msg.pop("png", None)
         self._page_snapshot = msg
+        if png and self._companion_on:
+            self._update_companion(png)
         return {"status": "ok"}
+
+    # ------------------------------------------------------------------ #
+    # The companion output (notebook_state_design.md, case B)            #
+    # ------------------------------------------------------------------ #
+    #
+    # show() puts a second output just before the GUI (Showable.set_companion,
+    # display_id = self._companion_key): a picture of the plots as last seen,
+    # with the state it belongs to.  It is updated from the page's snapshots,
+    # so a saved notebook holds the last view; opened later without this
+    # plotter (no kernel, a new one, untrusted, GitHub, nbviewer) the picture
+    # is what shows.  While the GUI runs, its page hides it
+    # (_PAGE_REATTACH_JS, by the class named after the key).
+
+    COMPANION_MIME = "application/vnd.cubevis.state+json"
+    _COMPANION_PNG_MAX = 4 * 1024 * 1024        # base64 characters
+
+    def _companion_state(self) -> dict:
+        """The companion's state JSON: what it is a picture of.  (The state
+        a later run restores from -- case C -- goes here too.)"""
+        return {"app": "visplot", "version": 1, "key": self._companion_key,
+                "ms": str(self._ms_path) if self._ms_path is not None else None,
+                "saved": self._companion_saved}
+
+    def _companion_bundle(self) -> dict:
+        """The companion output's mime bundle: the state JSON, and -- once
+        the page has sent one -- its picture as ``image/png`` and as HTML
+        (JupyterLab renders the HTML; the class names what the GUI hides:
+        an untrusted notebook's sanitizer keeps classes, not data-*)."""
+        import html as _html
+        key = self._companion_key
+        ms = self._ms_path if self._ms_path is not None else ""
+        bundle = {self.COMPANION_MIME: self._companion_state(),
+                  "text/plain": f"visplot of {ms}: no picture saved yet"}
+        png = self._companion_png
+        if png:
+            caption = (f"visplot of {_html.escape(str(ms))} as last seen"
+                       f"{' (' + self._companion_saved + ')' if self._companion_saved else ''}"
+                       " &mdash; run the cell to work with it again")
+            bundle["image/png"] = png
+            bundle["text/plain"] = f"visplot of {ms}: picture of the last view"
+            bundle["text/html"] = (
+                f'<div class="cubevis-snapshot cv-snap-{key}">'
+                f'<div style="font-size:12px;opacity:0.7;margin:2px 0">{caption}</div>'
+                f'<img alt="visplot: the last view" style="max-width:100%" '
+                f'src="data:image/png;base64,{png}"/></div>')
+        else:
+            bundle["text/html"] = f'<div class="cubevis-snapshot cv-snap-{key}"></div>'
+        return bundle
+
+    def _update_companion(self, png: str) -> None:
+        """A new picture from the page: replace the companion output's
+        contents (``update_display``: what JupyterLab saves next)."""
+        if not isinstance(png, str) or len(png) > self._COMPANION_PNG_MAX or png == self._companion_png:
+            return
+        import datetime
+        self._companion_png = png
+        self._companion_saved = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+        try:
+            from IPython.display import update_display
+            update_display(self._companion_bundle(), raw=True, display_id=self._companion_key)
+        except Exception:
+            log.warning("the companion output was not updated", exc_info=True)
 
     async def _handle_reattach(self, msg, context=None):
         """A page has loaded: the snapshot it last sent, and the panels as
@@ -6445,7 +6607,7 @@ for (const dt of other.tools) {
         first display)."""
         snap = self._page_snapshot
         if not snap:
-            return {"status": "none"}
+            return {"status": "none", "companion": self._companion_on}
         try:
             panels = {}
             for slot in self._slots:
@@ -6453,7 +6615,7 @@ for (const dt of other.tools) {
                 if entry is not None:
                     panels[slot.id] = entry
             resp = {"status": "ok", "snapshot": snap, "panels": panels,
-                    "status_text": self._status_text()}
+                    "status_text": self._status_text(), "companion": self._companion_on}
             bl_has, ant_has = await asyncio.to_thread(self._rows_with_data)
             resp["bl_has_data"], resp["ant_has_data"] = bl_has, ant_has
             resp["scan_has_data"] = await asyncio.to_thread(self._scans_with_data)

@@ -44,7 +44,7 @@ SNAP = {"format": "cubevis.visplot.page", "version": 1,
 
 def test_a_first_display_gets_nothing(vp):
     vp._page_snapshot = None
-    assert _run(vp._handle_reattach({})) == {"status": "none"}
+    assert _run(vp._handle_reattach({})) == {"status": "none", "companion": False}
 
 
 def test_only_a_page_snapshot_is_kept(vp):
@@ -121,3 +121,82 @@ def test_wiring(vp):
     assert "if (window.__cvRestoring) return;" in vp._do_plot_js
     # Plot's own answer goes through the same function
     assert "function(resp) { cvPlotResponse(resp, _quiet, _done); }" in vp._do_plot_js
+
+
+# ---------------------------------------------------------------------------
+# The companion output (case B): a picture of the plots, saved with the notebook
+# ---------------------------------------------------------------------------
+
+def test_companion_bundle_before_any_picture(vp):
+    b = vp._companion_bundle()
+    state = b[vp.COMPANION_MIME]
+    assert state["app"] == "visplot" and state["key"] == vp._companion_key
+    assert "image/png" not in b
+    # an empty div of the class the page hides: nothing shows yet
+    assert b["text/html"] == f'<div class="cubevis-snapshot cv-snap-{vp._companion_key}"></div>'
+
+
+def test_a_picture_goes_to_the_companion(vp, monkeypatch):
+    import IPython.display
+    sent = []
+    monkeypatch.setattr(IPython.display, "update_display",
+                        lambda b, raw, display_id: sent.append((b, raw, display_id)))
+    monkeypatch.setattr(vp, "_companion_on", True)
+    monkeypatch.setattr(vp, "_companion_png", None)
+    snap = dict(SNAP, png="iVBORw0KGgo=")
+    assert _run(vp._handle_snapshot(snap))["status"] == "ok"
+    assert "png" not in vp._page_snapshot            # the snapshot is kept without it
+    assert len(sent) == 1
+    b, raw, display_id = sent[0]
+    assert raw and display_id == vp._companion_key
+    assert b["image/png"] == "iVBORw0KGgo="
+    assert f'class="cubevis-snapshot cv-snap-{vp._companion_key}"' in b["text/html"]
+    assert 'src="data:image/png;base64,iVBORw0KGgo="' in b["text/html"]
+    assert b[vp.COMPANION_MIME]["saved"]
+    # the same picture again: no update
+    _run(vp._handle_snapshot(dict(SNAP, png="iVBORw0KGgo=")))
+    assert len(sent) == 1
+
+
+def test_no_companion_no_update(vp, monkeypatch):
+    import IPython.display
+    sent = []
+    monkeypatch.setattr(IPython.display, "update_display", lambda *a, **k: sent.append(1))
+    monkeypatch.setattr(vp, "_companion_on", False)
+    _run(vp._handle_snapshot(dict(SNAP, png="AAAA")))
+    assert not sent and "png" not in vp._page_snapshot
+    # nor a picture too large
+    monkeypatch.setattr(vp, "_companion_on", True)
+    _run(vp._handle_snapshot(dict(SNAP, png="A" * (vp._COMPANION_PNG_MAX + 4))))
+    assert not sent
+
+
+def test_reattach_says_whether_to_send_pictures(vp, monkeypatch):
+    monkeypatch.setattr(vp, "_companion_on", True)
+    vp._page_snapshot = None
+    assert _run(vp._handle_reattach({}))["companion"] is True
+    vp._page_snapshot = dict(SNAP)
+    assert _run(vp._handle_reattach({}))["companion"] is True
+
+
+def test_the_page_knows_the_companion(vp):
+    args = vp._app_context.init_scripts[-1][0].args
+    assert args["snap_key"] == vp._companion_key
+    assert args["snap_areas"] == [vp._plot_area, vp._grid_area]
+
+
+def test_showable_shows_the_companion_first(monkeypatch):
+    from cubevis.bokeh.models import Showable
+    import IPython.display
+    shown = []
+    monkeypatch.setattr(IPython.display, "display",
+                        lambda b, raw=False, display_id=None: shown.append((b, raw, display_id)))
+    s = Showable()
+    s._display_companion()                   # none set: nothing
+    assert shown == []
+    s.set_companion(lambda: ({"text/plain": "x"}, "cv-1"))
+    s._display_companion()
+    assert shown == [({"text/plain": "x"}, True, "cv-1")]
+    s.set_companion(lambda: None)
+    s._display_companion()
+    assert len(shown) == 1

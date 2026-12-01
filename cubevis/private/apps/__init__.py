@@ -46,6 +46,7 @@ _LAZY = {
     'iclean':                   '..casatasks.iclean',
     'visplot':                  '..casatasks.visplot',
     'iclean_notebook':          '..casatasks.iclean_notebook',
+    'visplot_notebook':         '..casatasks.visplot_notebook',
     'createmask':               '..casatasks.createmask',
     'createregion':             '..casatasks.createregion',
 }

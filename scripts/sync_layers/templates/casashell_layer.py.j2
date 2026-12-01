@@ -426,7 +426,9 @@ class _{{ task_name }}:
         # A task without a notebook entry point says so plainly instead
         # of failing with ModuleNotFoundError (visplot, 2026-10-11).
         try:
-            from .{{ task_name }}_notebook import {{ task_name }}_notebook
+            # one notebook entry point, the casatasks layer's (a notebook has
+            # no inp()/go(): it is called with its arguments)
+            from ..casatasks.{{ task_name }}_notebook import {{ task_name }}_notebook
         except ModuleNotFoundError as exc:
             if exc.name and exc.name.endswith("{{ task_name }}_notebook"):
                 raise NotImplementedError(

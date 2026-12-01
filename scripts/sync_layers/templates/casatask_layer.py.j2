@@ -43,6 +43,12 @@ from typing import {{ _ns.needed | sort | join(', ') }}
 {%- endif %}
 
 from {{ app_module }} import {{ class_name }}
+{#- notebook: true renders the notebook entry point (<task>_notebook, what
+    <task>.notebook() returns): the same arguments, checks and log lines, but
+    it returns the application object, for the notebook to show() in a cell,
+    instead of opening it in a browser tab and waiting for it. #}
+{%- set _nb = notebook | default(false) %}
+{%- set _obj = task_name ~ ('_notebook' if _nb else '') %}
 
 
 # ---------------------------------------------------------------------------
@@ -138,7 +144,7 @@ def _validate_params(
 {%- endfor %}
 
 
-def _{{ task_name }}_t(
+def _{{ _obj }}_t(
         {{ methods['__init__'].arguments | strip_self | strip_layer | wrap_args(8) }},
 ):
     _app = {{ class_name }}(
@@ -158,14 +164,21 @@ def _{{ task_name }}_t(
     if getattr(_app, '_plotfile', None):
         with _app:
             return _app()
+{%- if _nb %}
+
+    # In a notebook the application is returned unshown: show() puts it in
+    # the cell (and keeps it running there with the kernel).
+    return _app
+{%- else %}
 
     id = uuid4( )
     context = exe.Context( exe.Mode.SYNC )
     bokeh_ui, exec_task = _app( context, id )
     bokeh_ui.show( )
     return context.execute( exec_task, id )
+{%- endif %}
 
-class _{{ task_name }}:
+class _{{ _obj }}:
     r"""
     {{ docstring | strip_quotes }}
     """
@@ -175,7 +188,7 @@ class _{{ task_name }}:
     def __call__(
             self,
             {{ methods['__init__'].arguments | strip_self | strip_layer | wrap_args(12) }},
-    ) {{ methods['__init__'].returntype }}:
+    ){% if _nb %} -> {{ class_name }}{% else %} {{ methods['__init__'].returntype }}{% endif %}:
 {%- set _ds = methods['__init__'].docstring | strip_quotes | trim %}
 {%- if _ds %}
         """{{ _ds }}"""
@@ -192,7 +205,7 @@ class _{{ task_name }}:
 {%- endfor %}
         )
         _logging_state_ = _start_log(
-            '{{ task_name }}',
+            '{{ _obj }}',
             [
 {%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
                 '{{ arg.name }}=' + repr({{ arg.name }}),
@@ -201,17 +214,18 @@ class _{{ task_name }}:
         )
         task_result = None
         try:
-            task_result = _{{ task_name }}_t(
+            task_result = _{{ _obj }}_t(
 {%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
                 {{ arg.name }} = {{ arg.name }},
 {%- endfor %}
             )
         except Exception as exc:
-            _except_log('{{ task_name }}', exc)
+            _except_log('{{ _obj }}', exc)
             raise
         finally:
-            task_result = _end_log(_logging_state_, '{{ task_name }}', task_result)
+            task_result = _end_log(_logging_state_, '{{ _obj }}', task_result)
         return task_result
+{%- if not _nb %}
 
     def notebook(self, *args, **kwargs):
         # A task without a notebook entry point says so plainly instead
@@ -226,6 +240,7 @@ class _{{ task_name }}:
                     "session instead") from None
             raise
         return {{ task_name }}_notebook(*args, **kwargs)
+{%- endif %}
 
 
-{{ task_name }} = _{{ task_name }}()
+{{ _obj }} = _{{ _obj }}()

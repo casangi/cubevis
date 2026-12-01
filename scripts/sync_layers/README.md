@@ -145,6 +145,17 @@ Each entry under `templates` specifies one output file to generate.
 for layer-specific metadata such as `task_name`, `app_module`, `info_group`,
 and `info_desc` that have no Python-source equivalent.
 
+Two `vars` change what the casatask template renders (2026-12-01):
+
+* `notebook: true` renders the notebook entry point, `<task>_notebook`
+  (what `<task>.notebook()` returns, from either layer): the same
+  arguments, checks and log lines as the task, but its `_t` shim returns the
+  application object unshown, for a notebook cell to `show()`, instead of
+  opening it in a browser tab and waiting; it has no `notebook()` of its own.
+* `layer_values` replaces the source's `layer_args` values for that one
+  output -- the notebook layer uses the notebook's transport (`'auto'`)
+  where the task forces `'websocket'`.
+
 ---
 
 ## Template variables

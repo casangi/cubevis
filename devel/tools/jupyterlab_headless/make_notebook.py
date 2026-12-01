@@ -1,6 +1,10 @@
 """Write t.ipynb: one cell that opens visplot on $MS (see README.md).
 
     python make_notebook.py DIR
+
+The cell is what users are told to write (``visplot.notebook(...)``, the
+generated notebook layer); ENTRY=class makes it construct VisibilityPlotter
+directly instead.
 """
 import os, sys
 import nbformat as nbf
@@ -17,8 +21,11 @@ nb.cells = [nbf.v4.new_code_cell(
     "# forced because a sandbox may block cubevis's connectivity check.\n"
     "_ini.have_network = lambda: True\n"
     "_ini.set_js_loading(\"network\")\n"
-    "from cubevis.toolbox.visplot import VisibilityPlotter\n"
-    f"vp = VisibilityPlotter(ms={ms!r})\n"
-    "vp.show()")]
+    + ("from cubevis.toolbox.visplot import VisibilityPlotter\n"
+       f"vp = VisibilityPlotter(ms={ms!r})\n"
+       if os.environ.get("ENTRY") == "class" else
+       "from cubevis import visplot\n"
+       f"vp = visplot.notebook(ms={ms!r})\n")
+    + "vp.show()")]
 nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
 nbf.write(nb, os.path.join(d, "t.ipynb"))

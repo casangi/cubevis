@@ -38,6 +38,24 @@ templates:
       info_group: visualization, information,editing, manipulation
       info_desc:  A plotter/interactive flagger for visibility data
 
+  # visplot.notebook(...) (both layers' notebook() call it): the same
+  # arguments, checks and log lines; returns the VisibilityPlotter for the
+  # cell to show() instead of opening a tab.  Transport: the notebook's own
+  # (comms through the kernel; 'auto'), not the task's websocket.
+  - input:  templates/casatask_layer.py.j2
+    output: cubevis/private/casatasks/visplot_notebook.py
+    vars:
+      task_name:  visplot
+      notebook:   true
+      app_module: cubevis.toolbox.visplot.visibility_plotter
+      info_group: visualization, information,editing, manipulation
+      info_desc:  A plotter/interactive flagger for visibility data, in a notebook cell
+      layer_values:
+        remote_endpoint: None
+        enable_flagging: True
+        headless: False
+        transport: "'auto'"
+
   - input:  templates/casashell_layer.py.j2
     output: cubevis/private/casashell/visplot.py
     vars:

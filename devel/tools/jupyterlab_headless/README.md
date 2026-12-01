@@ -9,6 +9,8 @@ for transport review JC-1 (issue #35, 2026-11-24).
 
     pip install jupyterlab anywidget playwright
     MS=/path/to/some.ms python make_notebook.py /tmp/jl
+    # its one cell is what users write: visplot.notebook(ms=...); vp.show()
+    # (ENTRY=class constructs VisibilityPlotter directly)
     jupyter lab --no-browser --port 8899 --ServerApp.token='' --ServerApp.password='' \
         --ServerApp.disable_check_xsrf=True --LabApp.expose_app_in_browser=True \
         --ServerApp.root_dir=/tmp/jl &

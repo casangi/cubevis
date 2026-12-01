@@ -62,9 +62,14 @@ Colab is the documented limitation (`notebook_state_design.md`, "Decision").
 
 Found in the 2026-11-24/25 notebook checks (`devel/tools/jupyterlab_headless`):
 
-- `visplot.notebook(...)` is not implemented ("not yet available"); notebooks use `VisibilityPlotter`
-  directly. Needs a `visplot_notebook` layer from `scripts/sync_layers`, as iclean has
-  `iclean_notebook`.
+- ~~`visplot.notebook(...)` is not implemented ("not yet available"); notebooks use
+  `VisibilityPlotter` directly. Needs a `visplot_notebook` layer from `scripts/sync_layers`, as iclean
+  has `iclean_notebook`.~~ **Done 2026-12-01:** `cubevis/private/casatasks/visplot_notebook.py` is
+  generated from the casatask template with `notebook: true` (the task's arguments, checks and log
+  lines; returns the VisibilityPlotter unshown, transport `'auto'` rather than the task's websocket).
+  Both layers' `notebook()` call it, and the harness notebook (`make_notebook.py`) now uses it:
+  `from cubevis import visplot; vp = visplot.notebook(ms=...); vp.show()`. Tests:
+  `test_notebook_layer.py`.
 - The top toolbar row is wider than a default notebook output and is cut off on the right.
 - When the cell output and an Output View of it render at the same moment (JupyterLab restoring a
   workspace with the view open), both copies share one kernel comm; the copy that does not hold

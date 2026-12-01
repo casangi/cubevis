@@ -33,13 +33,20 @@ kernel has no session: the GUI is shuttered, which is correct).
 session's state (`InteractiveCleanUI.session_state`: the iteration and automask values the imager has,
 niter and nmajor as left, the last result, the whole log, whether a cycle runs) and applies it; a page
 loaded while a cycle runs waits for it with the buttons disabled. `reload_state.py` (saved and
-`redisplay=True`) and `reload_running.py` check it. visplot still to do.
+`redisplay=True`) and `reload_running.py` check it.
+
+**visplot done on `44-visplot-in-notebooks` (2026-11-30):** the page sends the kernel a snapshot of
+itself after each exchange (what differs from the page as loaded, by model id, plus zoom, iteration
+position and the grid's page) and, when it loads, gets it back with the panels as drawn now, in the
+shape of a Plot answer; nothing is queried and nothing is plotted while it is put back. A page comes
+back as it was when it last talked to the kernel. `examples/visplot_reattach.py` (saved and
+`redisplay=True`) and `examples/visplot_reattach_grid.py` check it; `test_page_reattach.py` the kernel
+side. Design and the kernel/page state map: `notebook_state_design.md`, "visplot reattach, as built".
 
 Design agreed 2026-11-25: `devel/notes/drs/review/notebook_state_design.md` (reattach, snapshot on
-Colab (2026-11-30): only the running cell's output can be written, so there notebook state is saved
-explicitly (`save_state()`); JupyterLab keeps it current automatically. Colab is the documented
-limitation (`notebook_state_design.md`, "Decision").
-open, checked restore on run).
+open, checked restore on run). Colab (2026-11-30): only the running cell's output can be written, so
+there notebook state is saved explicitly (`save_state()`); JupyterLab keeps it current automatically.
+Colab is the documented limitation (`notebook_state_design.md`, "Decision").
 
 ---
 

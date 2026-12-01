@@ -12,7 +12,9 @@ relies on them.
   session takes its view from the kernel; what the browser shows is never
   sent back as truth. Edits the kernel never received (a staged sidebar pick,
   an unsent cycleniter) are lost on reload. For visplot this is consistent
-  with "stage, then plot".
+  with "stage, then plot". (visplot's page sends the kernel a snapshot of
+  itself after each exchange, so a staged pick made *before* the page last
+  talked to the kernel does come back; one made after it does not.)
 * **Opening a notebook runs nothing.** As in Jupyter generally, outputs are
   snapshots until the user runs cells, in order. A GUI is never brought back
   to life on open: its data may depend on earlier cells that have not run.
@@ -37,10 +39,66 @@ is gone, the GUI is shuttered (unchanged).
 * **iclean first:** niter left, cycleniter, status / stop code, convergence
   data. Fixes the hazard of issue 1 (Continue after a reload resets the
   iteration budget to the niter given at `show()`).
-* **visplot:** applied selection, iteration position, layout, panel kinds and
-  axes, scaling, zoom -- through `view_state.py` units (only
-  `RasterScalingUnit` exists; `apply_view_state` is not yet GUI-ready, see
-  its docstring).
+* **visplot (done 2026-11-30):** the page as it was when it last talked to
+  the kernel. Built as a page snapshot, not `view_state.py` units: see
+  "visplot reattach, as built" below. The units are for case C, where the
+  state must mean something outside this one document.
+
+### visplot reattach, as built (2026-11-30)
+
+What the kernel holds and what only the page knows, mapped first:
+
+| Kernel holds | Only the page knows |
+|---|---|
+| selection, panel kinds/axes/quantities (from Plot) | choices staged in the sidebar, colorize checklists (sent only with Plot) |
+| each panel's scaling, color mode, alpha, current viewport | the zoom ranges and reset extents as shown |
+| layout, grid shape/color/iterate_by, sizes, theme, time labels | open sections, gear tabs and pins, sidebar open |
+| pending flags, flag filter settings | table ticks, iteration position (`__cvIterCur`, `__cvScanCur`), the grid's page |
+
+The Plot message itself is not kept; and putting widgets back by inverting
+doPlot's collector (about 250 lines, plus the live controls it does not
+read) was judged brittle. Instead the page snapshots itself:
+
+* **When:** after every exchange with the kernel -- each comm's `send` is
+  wrapped, the snapshot goes 1.5 s after the last answer, not while busy or
+  while the grid plays. So the rule for users is: the page comes back as it
+  was the last time it talked to the kernel; an edit after that is lost,
+  like anything the kernel never received.
+* **What:** each property that differs from the page as loaded, by model id
+  (values, actives, open/closed, labels, tab lists, selections; not
+  `disabled`, not figure sizes), the panels' ranges, the screen order and
+  gear-title sources, the tables' `iter_cur`, the iteration globals and the
+  grid's page and viewport. About 3 KB after a typical session (15 models).
+  `VisibilityPlotter._handle_snapshot` keeps the last one; the kernel never
+  reads it.
+* **Reattach:** the page's init script (`_PAGE_REATTACH_JS`, appended to
+  doPlot's script) asks `_handle_reattach`, which answers with the snapshot
+  and the panels as drawn now, in the shape of a Plot answer (each panel's
+  last image, labels, title, state, color controls; the tables' has-data;
+  the grid). Nothing is queried. The page sets the globals and sources, then
+  the properties (twice: one callback may set another), draws the panels
+  with `cvPlotResponse` (doPlot's answer handler, now a function of its
+  own), then the zoom, then the grid's page (once the grid is idle:
+  restoring Rows/Cols and the layout draws pages of its own;
+  `GridView.goto`).
+* **Callbacks run** while it does: what they send the kernel already has (a
+  scaling, the theme, time labels, a flag filter setting, a viewport), so
+  the answers redraw what is there. Only plotting is held off
+  (`window.__cvRestoring`, checked first thing in `doPlot`): Plot would
+  commit staged choices the user had not committed.
+* A first display gets `{"status": "none"}`. A re-run cell makes a new
+  plotter, so the old page's ids answer nothing (case C's path). Saved
+  reload and `show(redisplay=True)` both work (same model ids).
+
+Checked in JupyterLab (`examples/visplot_reattach.py`, both modes;
+`examples/visplot_reattach_grid.py`): Phase plotted, a live scaling change,
+a zoom and Over / Under come back with Panel A's image at the zoom and Plot
+green, and an unsent Y-axis edit does not; Grid on page 2 of 176, Light and
+Elapsed come back the same. Tests: `tests/manual/visplot/test_page_reattach.py`.
+
+Open: the page snapshot is also where case B's PNG will ride (BokehJS
+`LayoutDOMView.export()` on the plot area, in the same message); Colab's
+transport is still to check (`companion-colab.ipynb` Part B).
 
 ### B. Notebook opened (no session)
 
@@ -323,5 +381,7 @@ Output View sharing the comm, stray "Bokeh is not defined").
    defaults, `inp()`) and saving (the two buttons) **done 2026-11-27**.
 3. Companion-output prototype in the headless harness (verify items). **Done
    2026-11-30: all held** (see "Prototype, 2026-11-30").
-4. visplot reattach and checked restore (cases A and C); snapshot (case B).
+4. visplot reattach (case A) **done 2026-11-30**; next the snapshot image
+   for case B (captured in the page, sent with the page snapshot), then the
+   checked restore (case C).
 5. Remaining issue 2 items; single-panel entry point.

@@ -863,6 +863,15 @@ const G = {
         }
         show(p);
     },
+    goto(page, viewport) {
+        // a page put back after a reload (visplot's _PAGE_REATTACH_JS):
+        // that page, zoomed as it was; resolves once it is drawn
+        const p = Math.max(0, Math.min(+page || 0, Math.max(0, S.nPages - 1)));
+        if (Array.isArray(viewport) && viewport.length === 4) S.viewport = viewport;
+        if (p === S.page && !S.viewport) return Promise.resolve(null);
+        S.cache.clear(); S.cacheKey = '';
+        return show(p, 'restoring');
+    },
     reshape() {
         const first = S.page * S.rows * S.cols;          // keep the first cell in view
         S.wantRows = +sel_rows.value; S.wantCols = +sel_cols.value;

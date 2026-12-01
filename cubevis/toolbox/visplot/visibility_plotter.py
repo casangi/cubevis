@@ -2812,6 +2812,238 @@ const t = tabs.tabs[tabs.active];
 for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
 """
 
+# Reattach (spin-off issue 1) -------------------------------------------------
+#
+# A page loaded again while the plotter lives -- a notebook reloaded, a
+# redisplay -- renders the document as it was first shown.  This init script
+# (appended to doPlot's own script, for cvPlotResponse) puts the page back:
+#
+# * After every exchange with the kernel (any comm's send and its answer,
+#   1.5 s after the last, when nothing is busy and the grid is not playing)
+#   it sends a snapshot of the page: the widgets' values, open sections and
+#   tabs, labels -- each property that differs from the page as loaded, by
+#   model id -- plus the panels' zoom, a few sources' columns, the
+#   iteration globals and the grid's page.  VisibilityPlotter keeps the last
+#   one (_handle_snapshot).
+# * When it loads it asks for it (_handle_reattach).  A first display gets
+#   nothing back.  Otherwise it sets the iteration globals and the sources,
+#   then the properties (twice, so that one callback setting another does
+#   not win), draws the panels the kernel holds with cvPlotResponse, then
+#   sets the zoom and the grid's page.  The properties' own callbacks run:
+#   what they send the kernel it already has (a scaling, the theme, a flag
+#   filter's setting), so the answers redraw what is there.  Only plotting
+#   is held off (window.__cvRestoring, checked by doPlot): Plot commits the
+#   choices staged in the sidebar, which the user had not committed.
+#
+# Changes made after the page's last exchange with the kernel are not in the
+# snapshot (notebook_state_design.md, case A).
+_PAGE_REATTACH_JS = """
+(function () {
+const doc = ctrl.document;
+if (!doc || doc.__cvPage) return;
+const st = doc.__cvPage = {base: null, timer: null, restoring: false};
+const SNAP_ID = ids['snapshot'], REATTACH_ID = ids['reattach'];
+// The properties a snapshot holds, by model type.  Not 'disabled' (set while
+// busy), nor figure sizes (the layout code sets them), nor Range1d (only the
+// panels' ranges, below, not the grid's cells').
+const PROPS = {
+    'Select': ['value', 'visible'], 'TextInput': ['value', 'visible'],
+    'NumericInput': ['value', 'visible'], 'Spinner': ['value', 'visible'],
+    'MultiChoice': ['value', 'visible'], 'ColorPicker': ['color', 'visible'],
+    'Checkbox': ['active', 'visible'], 'CheckboxGroup': ['active', 'visible'],
+    'RadioButtonGroup': ['active', 'visible'], 'RadioGroup': ['active', 'visible'],
+    'Toggle': ['active', 'label', 'visible'], 'Button': ['label', 'visible'],
+    'Tabs': ['active', 'tabs', 'visible'], 'Column': ['visible'], 'Row': ['visible'],
+    'Div': ['text', 'visible'], 'DataTable': ['visible'], 'Spacer': ['visible'],
+    'GridPlot': ['visible'], 'Figure': ['visible'], 'Title': ['text_color'],
+    'Selection': ['indices'],
+};
+const TEXT_MAX = 20000;
+const GLOBALS = ['__cvIterCur', '__cvIterOwnTick', '__cvScanCur'];
+function propsOf(m) {
+    const t = m.type || '';
+    if (PROPS[t]) return PROPS[t];
+    if (t.endsWith('EvTextInput')) return ['value', 'visible'];
+    return null;
+}
+function enc(m, p) {
+    const v = m[p];
+    if (p === 'tabs') return (v || []).map((x) => x.id);
+    if (p === 'text' && typeof v === 'string' && v.length > TEXT_MAX) return undefined;
+    if (v != null && typeof v === 'object' && !Array.isArray(v)) return undefined;
+    return v;
+}
+function captureModels() {
+    const out = {};
+    for (const m of doc._all_models.values()) {
+        const ps = propsOf(m);
+        if (!ps) continue;
+        const r = {};
+        for (const p of ps) {
+            const v = enc(m, p);
+            if (v !== undefined) r[p] = JSON.stringify(v);
+        }
+        out[m.id] = r;
+    }
+    return out;
+}
+function plain(v) {
+    if (v == null) return v;
+    if (ArrayBuffer.isView(v)) return Array.from(v);
+    if (Array.isArray(v)) return v.map(plain);
+    return v;
+}
+function captureSources() {
+    const out = {};
+    for (const [src, cols] of (snap_sources || [])) {
+        if (!src) continue;
+        const d = {};
+        for (const c of (cols || Object.keys(src.data))) {
+            if (c in src.data) {
+                try { d[c] = JSON.parse(JSON.stringify(plain(src.data[c]))); } catch (e) {}
+            }
+        }
+        out[src.id] = d;
+    }
+    return out;
+}
+function captureRanges() {
+    const out = {};
+    for (const f of (snap_figs || [])) {
+        for (const r of [f.x_range, f.y_range]) {
+            if (r && r.reset_start !== undefined && r.start != null && r.end != null)
+                out[r.id] = {start: r.start, end: r.end,
+                             reset_start: r.reset_start, reset_end: r.reset_end};
+        }
+    }
+    return out;
+}
+function gridApi() {
+    return (typeof grid_key !== 'undefined' && window.__cvGrid) ? window.__cvGrid[grid_key] : null;
+}
+function snapshot() {
+    const cur = captureModels(), models = {};
+    for (const [id, r] of Object.entries(cur)) {
+        const b = st.base[id] || {};
+        let o = null;
+        for (const [p, s] of Object.entries(r))
+            if (b[p] !== s) { (o = o || {})[p] = JSON.parse(s); }
+        if (o) models[id] = o;
+    }
+    const globals = {};
+    for (const k of GLOBALS)
+        if (window[k] != null) globals[k] = JSON.parse(JSON.stringify(window[k]));
+    let grid = null;
+    const G = gridApi();
+    if (G) {
+        const s = G.state();
+        grid = {page: s.page || 0, viewport: s.viewport || null};
+    }
+    return {format: 'cubevis.visplot.page', version: 1, models: models,
+            sources: captureSources(), ranges: captureRanges(), globals: globals, grid: grid,
+            plot_btn: plot_btn ? plot_btn.button_type : null};
+}
+function sendSnapshot() {
+    st.timer = null;
+    if (st.restoring) return;
+    const G = gridApi();
+    if ((window.__cvBusyN || 0) > 0 || (G && G.state().playing)) { schedule(); return; }
+    let s;
+    try { s = snapshot(); } catch (e) { console.warn('[visplot] page snapshot failed:', e); return; }
+    ctrl.send(SNAP_ID, s);
+}
+function schedule() {
+    if (st.restoring) return;
+    clearTimeout(st.timer);
+    st.timer = setTimeout(sendSnapshot, 1500);
+}
+// Every exchange with the kernel schedules a snapshot: each comm's send is
+// wrapped (not the connection-state poll's, which runs while busy).
+for (const m of doc._all_models.values()) {
+    if (!(m.type || '').endsWith('.Comm') || m === snap_skip_comm || m.__cvSnapWrapped) continue;
+    const orig = m.send.bind(m);
+    m.__cvSnapWrapped = true;
+    m.send = function (mid, msg, cb) {
+        if (mid === SNAP_ID || mid === REATTACH_ID) return orig(mid, msg, cb);
+        if (!cb) { const r = orig(mid, msg); schedule(); return r; }
+        return orig(mid, msg, function (resp) {
+            try { return cb(resp); } finally { schedule(); }
+        });
+    };
+}
+function applyModels(models) {
+    for (const [id, props] of Object.entries(models || {})) {
+        const m = doc.get_model_by_id(id);
+        if (!m) continue;
+        const v = {};
+        for (const [p, val] of Object.entries(props)) {
+            if (p === 'tabs') v.tabs = (val || []).map((i) => doc.get_model_by_id(i)).filter((x) => x);
+            else v[p] = val;
+        }
+        try { m.setv(v); } catch (e) { console.warn('[visplot] restoring', m.type, Object.keys(v), e); }
+    }
+}
+function applyRanges(ranges) {
+    for (const [id, r] of Object.entries(ranges || {})) {
+        const m = doc.get_model_by_id(id);
+        if (!m) continue;
+        try {
+            m.setv({reset_start: r.reset_start, reset_end: r.reset_end});
+            m.setv({start: r.start, end: r.end});
+        } catch (e) { console.warn('[visplot] restoring a range', e); }
+    }
+}
+function finish(s) {
+    setTimeout(function () {
+        if (plot_btn && s.plot_btn) plot_btn.button_type = s.plot_btn;
+        st.restoring = false;
+        window.__cvRestoring = false;
+    }, 100);
+}
+function restore(r) {
+    const s = r.snapshot;
+    if (!s || s.format !== 'cubevis.visplot.page') return;
+    st.restoring = true;
+    window.__cvRestoring = true;
+    try {
+        for (const [k, v] of Object.entries(s.globals || {})) window[k] = v;
+        for (const [id, d] of Object.entries(s.sources || {})) {
+            const src = doc.get_model_by_id(id);
+            if (src) src.data = Object.assign({}, src.data, d);
+        }
+        applyModels(s.models);
+        applyModels(s.models);
+    } catch (e) { console.warn('[visplot] restoring the page failed:', e); }
+    // The grid's page last: the properties' callbacks (the Layout buttons,
+    // Rows / Cols) draw pages of their own, so it waits for them to finish.
+    function gridPage(G, n) {
+        const busy = G.state().loading || (window.__cvBusyN || 0) > 0;
+        if (busy && n < 100) { setTimeout(function () { gridPage(G, n + 1); }, 200); return; }
+        Promise.resolve(G.goto(s.grid.page, s.grid.viewport))
+            .catch(function (e) { console.warn('[visplot] grid page', e); })
+            .finally(function () { finish(s); });
+    }
+    const done = function () {
+        let later = false;
+        try {
+            applyRanges(s.ranges);
+            const G = gridApi();
+            if (G && r.grid && s.grid && (s.grid.page || s.grid.viewport)) {
+                later = true;
+                setTimeout(function () { gridPage(G, 0); }, 300);
+            }
+        } finally { if (!later) finish(s); }
+    };
+    try { cvPlotResponse(r, true, done, {restore: true}); }
+    catch (e) { console.warn('[visplot] redrawing the panels failed:', e); done(); }
+}
+st.base = captureModels();
+ctrl.send(REATTACH_ID, {}, function (r) {
+    if (r && r.status === 'ok' && r.snapshot) restore(r);
+});
+})();
+"""
+
 # Grid layout (gridplot G2) -------------------------------------------------
 #
 # window.__cvGridLayout(on): show the grid instead of the plot area (or the
@@ -4510,6 +4742,9 @@ class VisibilityPlotter:
         self._comm_mgr.reconnect_timeout = None
 
         self._result_future = None
+        # The page as it last talked to the kernel (_handle_snapshot): put
+        # back when the page is loaded again while this plotter lives.
+        self._page_snapshot = None
 
         self._pipe = {"control": None}
         self._pipe["control"] = self._comm_mgr.open(
@@ -4527,6 +4762,8 @@ class VisibilityPlotter:
             "summary": str(uuid4()),
             "rows": str(uuid4()),
             "save_prefs": str(uuid4()),
+            "snapshot": str(uuid4()),
+            "reattach": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once
         # the plotter is closed (_while_open); Done and the theme do not
@@ -4544,6 +4781,11 @@ class VisibilityPlotter:
                                        guard(self._handle_rows))
         # "Save my defaults…" (issue 6): reads no data, so not guarded
         self._pipe["control"].register(self._ids["save_prefs"], self._handle_save_prefs)
+        # A reloaded page comes back as it was (spin-off issue 1): the page
+        # sends what it shows after each exchange (no data read), and asks
+        # for it, with the panels as drawn now, when it loads (reads data).
+        self._pipe["control"].register(self._ids["snapshot"], self._handle_snapshot)
+        self._pipe["control"].register(self._ids["reattach"], guard(self._handle_reattach))
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
         # export) on their own pipe WITHOUT queue squashing: a squashing
@@ -5063,6 +5305,25 @@ class VisibilityPlotter:
         '''The page's question while a call waits (``_install_connection_status``).'''
         return {"text": self._connection_text()}
 
+    def _install_page_reattach(self) -> None:
+        '''The page's snapshot and reattach (``_PAGE_REATTACH_JS``): an init
+        script, after every other, with doPlot's own script for
+        ``cvPlotResponse``.  The sources a snapshot carries: the screen
+        order, the gear tabs' saved titles (whole) and the tables' current
+        iteration row (``iter_cur``, iteration_subset.py).'''
+        figs = []
+        for sl in self._slots:
+            figs += [sl.raster.figure, sl.scatter.figure]
+        sources = [[self._display_order_source, None]]
+        sources += [[src, None] for src in self._panel_title_state.values()]
+        sources += [[src, ["iter_cur"]] for src in (self._spw_source, self._antenna_source,
+                                                     self._baseline_source)]
+        args = dict(self._plot_js_args, snap_figs=figs, snap_sources=sources,
+                    snap_skip_comm=self._pipe.get("conn"))
+        self._app_context.add_init_script(
+            code=self._do_plot_js + _PAGE_REATTACH_JS, args=args,
+            description="page reattach")
+
     def _install_connection_status(self) -> None:
         '''For a remote session: every 2 s while the busy chip is up, ask
         ``_handle_conn_state`` and put its answer in the chip.  Nothing for
@@ -5256,6 +5517,7 @@ for (const dt of other.tools) {
         self._install_connection_status()
         self._install_no_autofill()
         self._install_text_input_view_guard()
+        self._install_page_reattach()
 
     # ====================================================================== #
     # Stage 1b.5 — slot lookup + Stage 1b compatibility properties           #
@@ -6146,6 +6408,95 @@ for (const dt of other.tools) {
                 log.debug("time labels: panel state failed", exc_info=True)
                 out.append(None)
         return {"status": "ok", "mode": self._time_labels, "panels": out}
+
+    # ------------------------------------------------------------------ #
+    # Reattach: a page loaded again while this plotter lives             #
+    # ------------------------------------------------------------------ #
+    #
+    # A reloaded notebook page (or a redisplay) renders the Bokeh document
+    # as it was first shown: widgets as built, panels with their first
+    # images.  The kernel keeps the plot, but not what the page showed
+    # around it (staged choices, open sections and tabs, zoom, iteration
+    # position), so the page sends that here after each exchange with the
+    # kernel -- _PAGE_REATTACH_JS takes it from the page's own models,
+    # as what changed since the page was built, keyed by model id -- and
+    # asks for it back when it loads.  The kernel does not read it: it is
+    # only meaningful to a page rendering this same document, where the
+    # model ids are the same.  Edits made after the page's last exchange
+    # are lost, as anything the kernel never received is
+    # (notebook_state_design.md, case A).
+
+    _PAGE_SNAPSHOT_FORMAT = "cubevis.visplot.page"
+
+    async def _handle_snapshot(self, msg, context=None):
+        """Keep the page's latest snapshot (``_PAGE_REATTACH_JS``)."""
+        if not isinstance(msg, dict) or msg.get("format") != self._PAGE_SNAPSHOT_FORMAT:
+            return {"status": "ignored"}
+        self._page_snapshot = msg
+        return {"status": "ok"}
+
+    async def _handle_reattach(self, msg, context=None):
+        """A page has loaded: the snapshot it last sent, and the panels as
+        they are drawn now, in the shape of a Plot answer (``panels``,
+        ``status_text``, the tables' ``*_has_data``, ``grid``) so that the
+        page draws them with the Plot answer's own code.  Nothing is
+        queried: each panel's current image is the one it last drew.
+        ``{"status": "none"}`` when no page has sent a snapshot yet (a
+        first display)."""
+        snap = self._page_snapshot
+        if not snap:
+            return {"status": "none"}
+        try:
+            panels = {}
+            for slot in self._slots:
+                entry = await self._reattach_panel(slot)
+                if entry is not None:
+                    panels[slot.id] = entry
+            resp = {"status": "ok", "snapshot": snap, "panels": panels,
+                    "status_text": self._status_text()}
+            bl_has, ant_has = await asyncio.to_thread(self._rows_with_data)
+            resp["bl_has_data"], resp["ant_has_data"] = bl_has, ant_has
+            resp["scan_has_data"] = await asyncio.to_thread(self._scans_with_data)
+            if self._grid_on and self._grid_source is not None:
+                labels = await asyncio.to_thread(self._grid_source.labels)
+                resp["grid"] = {"n_cells": len(labels), "iterate_by": self._iterate_by}
+                resp["panels_stale"] = True
+            return resp
+        except Exception as exc:
+            log.warning("reattach failed", exc_info=True)
+            return {"status": "error", "message": f"reattach failed: {exc}"}
+
+    async def _reattach_panel(self, slot) -> Optional[dict]:
+        """One slot's entry of the reattach answer: its shown kind's image
+        as last drawn, with the extent it covers, labels, title, state and
+        color controls (the keys of a Plot answer's ``panels[id]``).
+        ``None`` when it has drawn nothing."""
+        panel = slot.active
+        async with panel._render_lock:
+            d = panel._image_source.data
+            images = list(d.get("image") or [])
+            if not images or images[0] is None:
+                return None
+            try:
+                x0, y0 = float(d["x"][0]), float(d["y"][0])
+                x1, y1 = x0 + float(d["dw"][0]), y0 + float(d["dh"][0])
+            except (KeyError, IndexError, TypeError, ValueError):
+                return None
+            spec = panel._panel_spec()
+            entry = {
+                "kind":    slot.kind,
+                "image":   images[0],
+                "x0": x0, "x1": x1, "y0": y0, "y1": y1,
+                "x_label": spec.axis_label("x"),
+                "y_label": spec.axis_label("y"),
+                "title":   panel._effective_title(),
+                "state":   panel._state_data(),
+            }
+            entry["cmap"] = self._cmap_states(panel)
+            entry["colorbar_html"] = await asyncio.to_thread(panel._update_colorbar)
+            if slot.kind == "scatter":
+                entry["legend_html"] = panel._legend_content.text
+        return entry
 
     async def _handle_save_prefs(self, msg, context=None):
         """"Save my defaults…" (issue 6): *msg* has ``source``
@@ -10853,6 +11204,10 @@ function cvSetPanelTab(w, vals) {
 }
 
 function doPlot(reload) {
+    // A page putting back what it showed before a reload (_PAGE_REATTACH_JS)
+    // sets widgets whose callbacks may plot (Iterate by in Grid, a preset):
+    // nothing is plotted while it does -- the kernel already holds the plot.
+    if (window.__cvRestoring) return;
     // Group 3 piece 3 / Chunk 1 (added 2026-07-31): request/response are
     // now per-slot (panels: {id: {...}}) instead of flat raster_y/
     // raster_x/scatter_x/scatter_y globals. See decision 9's "Group 3
@@ -11128,7 +11483,17 @@ function doPlot(reload) {
         // Row height / column width as shown (2026-10-13), for the
         // reproducing call and the status line.
         sizes:       window.__cvSizeSpec ? window.__cvSizeSpec() : null,
-    }, function(resp) {
+    }, function(resp) { cvPlotResponse(resp, _quiet, _done); });
+}
+
+// What a Plot answer does to the page, as a function of its own so that a
+// reloaded page can draw the kernel's current panels the same way
+// (_PAGE_REATTACH_JS, spin-off issue 1).  _quiet: no busy cursor.  _done:
+// called once the answer is painted (with whether a grid page was drawn).
+// opts.restore: putting a page back -- the gear tabs and the Plot button's
+// state are the page's own (restored from its snapshot), not a Plot's.
+function cvPlotResponse(resp, _quiet, _done, opts) {
+        const _restoring = !!(opts && opts.restore);
         // Release the busy state only after this response's own updates
         // have been PAINTED (two animation frames after this callback),
         // and bridge the pan/zoom re-render debounce: the new ranges and
@@ -11592,7 +11957,7 @@ function doPlot(reload) {
         // matters so the *next* gear click starts from "nothing open"
         // again rather than instantly re-revealing whatever was open last
         // round.
-        if (resp.status === 'ok') {
+        if (resp.status === 'ok' && !_restoring) {
             // Everything set is now drawn: Plot back to green (2026-10-18).
             // After this handler, so values it sets do not count.
             setTimeout(function() { if (typeof window !== 'undefined' && window.__cvPlotPending) window.__cvPlotPending(false); }, 0);
@@ -11692,7 +12057,6 @@ function doPlot(reload) {
                               : null;
             switchToTab(failed_tab, gear_tabs, sidebar, toggle_btn);
         }
-    });
 }
 """
         _rows_cb = CustomJS(

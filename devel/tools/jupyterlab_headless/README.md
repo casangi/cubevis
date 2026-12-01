@@ -58,6 +58,16 @@ script run in the page before anything else, for tracing).
   while a cycle runs (a notebook that slows `arun_cycle`): the page shows the
   cycle's settings and progress with the buttons disabled, and its result
   when it ends.
+- visplot the same way (2026-11-30): after a reload the page showed its first
+  view (Amplitude, Side by Side, full extent) whatever had been plotted.
+  **Fixed on `44-visplot-in-notebooks`:** the page sends the kernel a
+  snapshot of itself after each exchange and gets it back, with the panels
+  as drawn now, when it loads.  `examples/visplot_reattach.py` (`MODE=saved`
+  or `unsaved`, the latter through `vp.show(redisplay=True)`): Phase plotted,
+  sqrt scaling, a zoom and Over / Under come back, Plot green, and a Y-axis
+  edit made after the last exchange does not.
+  `examples/visplot_reattach_grid.py`: Grid on page 2 of 176, Light theme and
+  Elapsed time labels come back.
 - A reloaded notebook page that sent before its comm was found (the bridge
   can take a while, JC-3) took that for a lost connection: the CommMgr closed
   the comm and retried a **WebSocket**, which a notebook page has no address

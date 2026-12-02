@@ -84,7 +84,7 @@ function cvIterScrollTo(src, row) {
                 }
                 if (v._child_views) for (const c of v._child_views.values()) visit(c);
             };
-            for (const e of Object.values(Bokeh.index)) visit(e.model_view || e);
+            for (const e of (Bokeh.index.roots || Object.values(Bokeh.index))) visit(e.model_view || e);
         } catch (e) { console.warn('[visplot] scrolling to the current row failed:', e); }
     }, 0);
 }

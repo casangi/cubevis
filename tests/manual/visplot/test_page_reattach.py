@@ -200,3 +200,107 @@ def test_showable_shows_the_companion_first(monkeypatch):
     s.set_companion(lambda: None)
     s._display_companion()
     assert len(shown) == 1
+
+
+# ---------------------------------------------------------------------------
+# A notebook cell run again (case C): the saved view, checked, put back
+# ---------------------------------------------------------------------------
+
+def test_call_signature_compares_across_kernels():
+    from cubevis.toolbox.visplot.visibility_plotter import _call_signature
+    a = _call_signature({"self": object(), "ms": "x.ms", "gaps": (1, 2), "f": lambda: 0,
+                         "d": {"k": [1.5, None]}})
+    b = _call_signature({"self": object(), "ms": "x.ms", "gaps": [1, 2], "f": lambda: 1,
+                         "d": {"k": [1.5, None]}})
+    assert a == b and "self" not in a and a["f"] == "<function>"
+    import json
+    assert json.loads(json.dumps(a)) == a            # survives the notebook
+
+
+def test_companion_state_holds_what_a_run_again_checks(vp):
+    st = vp._companion_state()
+    assert st["call"] == vp._call_args and st["call"]["ms"] == vp._ms_path
+    assert st["data"]["path"] and st["data"]["antennas"] and st["data"]["spws"]
+    assert "page" in st
+
+
+def _saved(vp, **over):
+    state = dict(vp._companion_state(), page=dict(SNAP, version=2, structure="x"), **over)
+    return {"output_type": "display_data",
+            "data": {vp.COMPANION_MIME: state, "image/png": "OLD="}}
+
+
+def _find(vp, monkeypatch, outputs, req="r1"):
+    import cubevis.toolbox.visplot.visibility_plotter as M
+    monkeypatch.setattr(M, "_saved_cell_outputs", lambda: outputs)
+    monkeypatch.setattr(type(vp), "_SHOWN_BY_REQUEST", {})
+
+    class _K:
+        def get_parent(self):
+            return {"header": {"msg_id": req}}
+
+    class _IP:
+        kernel = _K()
+    import IPython
+    monkeypatch.setattr(IPython, "get_ipython", lambda: _IP())
+    monkeypatch.setattr(vp, "_companion_png", None)
+    return vp._find_saved_view()
+
+
+def test_the_saved_view_is_found_and_its_picture_shown(vp, monkeypatch):
+    page = _find(vp, monkeypatch, [{"output_type": "stream"}, _saved(vp)])
+    assert page["structure"] == "x"
+    assert vp._companion_png == "OLD="                # shown until a new one comes
+
+
+def test_not_restored_when_the_call_or_the_ms_changed(vp, monkeypatch, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    call = dict(vp._call_args, theme="light")
+    assert _find(vp, monkeypatch, [_saved(vp, call=call)]) is None
+    assert "the call has changed" in caplog.text
+    data = dict(vp._companion_state()["data"], antennas=["X"])
+    assert _find(vp, monkeypatch, [_saved(vp, data=data)]) is None
+    assert "the MS has changed" in caplog.text
+    assert vp._companion_png is None
+
+
+def test_nothing_saved_nothing_restored(vp, monkeypatch):
+    assert _find(vp, monkeypatch, None) is None
+    assert _find(vp, monkeypatch, [{"output_type": "stream"}]) is None
+
+
+def test_the_nth_visplot_of_a_cell_gets_the_nth_saved_view(vp, monkeypatch):
+    first = _saved(vp)
+    second = _saved(vp)
+    second["data"][vp.COMPANION_MIME]["page"] = dict(SNAP, version=2, structure="second")
+    import cubevis.toolbox.visplot.visibility_plotter as M
+    monkeypatch.setattr(M, "_saved_cell_outputs", lambda: [first, second])
+    shown = {}
+    monkeypatch.setattr(type(vp), "_SHOWN_BY_REQUEST", shown)
+
+    class _IP:
+        class kernel:
+            @staticmethod
+            def get_parent():
+                return {"header": {"msg_id": "same-run"}}
+    import IPython
+    monkeypatch.setattr(IPython, "get_ipython", lambda: _IP())
+    assert vp._find_saved_view()["structure"] == "x"
+    assert vp._find_saved_view()["structure"] == "second"
+    assert vp._find_saved_view() is None              # a third: none saved
+
+
+def test_reattach_offers_the_saved_view_once(vp, monkeypatch):
+    monkeypatch.setattr(vp, "_page_snapshot", None)
+    monkeypatch.setattr(vp, "_saved_view", {"structure": "x"})
+    r = _run(vp._handle_reattach({}))
+    assert r["status"] == "restore" and r["saved"] == {"structure": "x"}
+    assert _run(vp._handle_reattach({}))["status"] == "none"
+
+
+def test_the_page_reports_a_mismatch(vp, caplog):
+    import logging
+    caplog.set_level(logging.INFO)
+    assert _run(vp._handle_reattach({"restored": "structure"}))["status"] == "ok"
+    assert "different visplot version" in caplog.text

@@ -78,6 +78,11 @@ script run in the page before anything else, for tracing).
   after a Plot), hidden; saved with all four mime types; hidden after a
   reload; shown after a kernel restart and a page reload (the kernel is
   restarted through the server's API: the menu command waits on a dialog).
+- visplot restored when its cell is run again (2026-12-01, case C).
+  `examples/visplot_rerun.py`: Phase plotted, Over / Under, a zoom, a staged
+  Y axis and a later log scaling; saved, kernel restarted, cell run: all of
+  it back (Plot orange for the staged Y axis).  With `theme='light'` added to
+  the call: the first view, and the cell says the call changed.
 - A reloaded notebook page that sent before its comm was found (the bridge
   can take a while, JC-3) took that for a lost connection: the CommMgr closed
   the comm and retried a **WebSocket**, which a notebook page has no address

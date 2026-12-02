@@ -47,7 +47,13 @@ side. Design and the kernel/page state map: `notebook_state_design.md`, "visplot
 GUI; each page snapshot carries a PNG of the plots (taken in the page from the drawn figures), which
 the kernel puts in the companion. The GUI hides it while it runs; a notebook saved and opened without
 the plotter shows the plots as last seen. `examples/visplot_companion.py` checks it. Not in Colab
-(`save_state()` there, to do). Next: the checked restore when the cell is run again (case C).
+(`save_state()` there, to do).
+
+**visplot restored when its cell is run again (2026-12-01, case C):** the companion also saves the
+call, the MS's identity and the page snapshot (now keyed by each model's place in the document, plus
+the snapshot as of the last Plot). Running the cell again in a new kernel with the same call and MS
+plots what the last Plot sent and puts back the rest (staged choices, zoom, the grid's page); a
+changed call, MS or visplot version starts fresh and says why. `examples/visplot_rerun.py`.
 
 Design agreed 2026-11-25: `devel/notes/drs/review/notebook_state_design.md` (reattach, snapshot on
 open, checked restore on run). Colab (2026-11-30): only the running cell's output can be written, so

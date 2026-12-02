@@ -1461,6 +1461,73 @@ def _data_correlations(meta) -> list:
     return out
 
 
+# --------------------------------------------------------------------------
+# A notebook cell run again (notebook_state_design.md, case C)
+# --------------------------------------------------------------------------
+
+def _plain(value):
+    """``value`` as JSON can hold it, for comparing two calls: numbers,
+    strings, None and lists/dicts of them as they are; anything else (a
+    callable, a backend object) as ``<TypeName>``, so that two calls with
+    such an argument compare equal however its repr differs."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    return f"<{type(value).__name__}>"
+
+
+def _call_signature(arguments: dict) -> dict:
+    """A VisibilityPlotter call's arguments (its ``locals()`` on entry),
+    comparable across kernels."""
+    return {k: _plain(v) for k, v in sorted(arguments.items())
+            if k not in ("self", "__class__")}
+
+
+def _ms_fingerprint(path, meta) -> dict:
+    """What identifies the data a saved view was of: the MS's path and its
+    fields, spectral windows (with channel counts) and antennas -- not its
+    modification time, which committing flags changes."""
+    import os
+    def names(items, attr):
+        return [str(getattr(x, attr, x)) for x in (items or ())]
+    return {
+        "path": os.path.realpath(str(path)) if path else None,
+        "fields": names(getattr(meta, "fields", ()), "name"),
+        "spws": [[str(getattr(s, "spw_id", "")), int(getattr(s, "n_channels", 0) or 0)]
+                 for s in (getattr(meta, "spws", ()) or ())],
+        "antennas": names(getattr(meta, "antennas", ()), "name"),
+    }
+
+
+def _saved_cell_outputs():
+    """The outputs this cell had when its notebook was last saved, in
+    JupyterLab (the notebook file is ``__session__``, the cell is the
+    running request's ``cellId``); ``None`` where that cannot be known (not
+    a notebook, Colab, a notebook not saved yet, the cell new since)."""
+    import json, os
+    try:
+        from IPython import get_ipython
+        ip = get_ipython()
+        kernel = getattr(ip, "kernel", None)
+        if ip is None or kernel is None:
+            return None
+        cell_id = (kernel.get_parent() or {}).get("metadata", {}).get("cellId")
+        path = ip.user_ns.get("__session__") or os.environ.get("JPY_SESSION_NAME")
+        if not cell_id or not path or not os.path.isfile(path):
+            return None
+        with open(path, encoding="utf-8") as f:
+            nb = json.load(f)
+        for cell in nb.get("cells", ()):
+            if cell.get("id") == cell_id:
+                return cell.get("outputs", [])
+    except Exception:
+        log.debug("reading the saved notebook failed", exc_info=True)
+    return None
+
+
 def _parse_field_names(field_str: str,
                        meta: ObservationMetadata) -> Optional[list]:
     """Field names a ``field=`` string selects, or ``None`` for all.
@@ -2848,8 +2915,23 @@ _PAGE_REATTACH_JS = """
 (function () {
 const doc = ctrl.document;
 if (!doc || doc.__cvPage) return;
-const st = doc.__cvPage = {base: null, timer: null, restoring: false, png: false};
+const st = doc.__cvPage = {base: null, timer: null, restoring: false, png: false,
+                           pending: null, committed: null};
 const SNAP_ID = ids['snapshot'], REATTACH_ID = ids['reattach'];
+// Models are named by their place in the document, not by id: the same call
+// builds the same document in the same order, so a snapshot also fits the
+// page of a cell run again (new ids, case C) -- when the structure (the
+// models' types in order) is the same, which the snapshot carries.
+const ORDER = Array.from(doc._all_models.values());
+const INDEX = new Map(ORDER.map((m, i) => [m.id, i]));
+const STRUCTURE = (function () {
+    let h = 0x811c9dc5;                       // FNV-1a over the types
+    const t = ORDER.map((m) => m.type).join('|');
+    for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return ORDER.length + ':' + h.toString(16);
+})();
+function modelAt(k) { return ORDER[+k] || null; }
+function keyOf(m) { const i = m ? INDEX.get(m.id) : undefined; return i === undefined ? null : String(i); }
 // The properties a snapshot holds, by model type.  Not 'disabled' (set while
 // busy), nor figure sizes (the layout code sets them), nor Range1d (only the
 // panels' ranges, below, not the grid's cells').
@@ -2875,23 +2957,23 @@ function propsOf(m) {
 }
 function enc(m, p) {
     const v = m[p];
-    if (p === 'tabs') return (v || []).map((x) => x.id);
+    if (p === 'tabs') return (v || []).map(keyOf);
     if (p === 'text' && typeof v === 'string' && v.length > TEXT_MAX) return undefined;
     if (v != null && typeof v === 'object' && !Array.isArray(v)) return undefined;
     return v;
 }
 function captureModels() {
     const out = {};
-    for (const m of doc._all_models.values()) {
+    ORDER.forEach(function (m, i) {
         const ps = propsOf(m);
-        if (!ps) continue;
+        if (!ps) return;
         const r = {};
         for (const p of ps) {
             const v = enc(m, p);
             if (v !== undefined) r[p] = JSON.stringify(v);
         }
-        out[m.id] = r;
-    }
+        out[i] = r;
+    });
     return out;
 }
 function plain(v) {
@@ -2910,7 +2992,8 @@ function captureSources() {
                 try { d[c] = JSON.parse(JSON.stringify(plain(src.data[c]))); } catch (e) {}
             }
         }
-        out[src.id] = d;
+        const k = keyOf(src);
+        if (k !== null) out[k] = d;
     }
     return out;
 }
@@ -2918,8 +3001,8 @@ function captureRanges() {
     const out = {};
     for (const f of (snap_figs || [])) {
         for (const r of [f.x_range, f.y_range]) {
-            if (r && r.reset_start !== undefined && r.start != null && r.end != null)
-                out[r.id] = {start: r.start, end: r.end,
+            if (r && r.reset_start !== undefined && r.start != null && r.end != null && keyOf(r) !== null)
+                out[keyOf(r)] = {start: r.start, end: r.end,
                              reset_start: r.reset_start, reset_end: r.reset_end};
         }
     }
@@ -2928,26 +3011,37 @@ function captureRanges() {
 function gridApi() {
     return (typeof grid_key !== 'undefined' && window.__cvGrid) ? window.__cvGrid[grid_key] : null;
 }
-function snapshot() {
+// What differs from the page as loaded: properties, sources, globals.
+function pageParts() {
     const cur = captureModels(), models = {};
-    for (const [id, r] of Object.entries(cur)) {
-        const b = st.base[id] || {};
+    for (const [k, r] of Object.entries(cur)) {
+        const b = st.base[k] || {};
         let o = null;
         for (const [p, s] of Object.entries(r))
             if (b[p] !== s) { (o = o || {})[p] = JSON.parse(s); }
-        if (o) models[id] = o;
+        if (o) models[k] = o;
     }
     const globals = {};
     for (const k of GLOBALS)
         if (window[k] != null) globals[k] = JSON.parse(JSON.stringify(window[k]));
+    return {models: models, sources: captureSources(), globals: globals};
+}
+// The page as each Plot sends it (doPlot: commitPending), kept once its
+// answer is drawn (cvPlotResponse: commitDone): what a cell run again plots
+// before it puts back the rest (case C).
+st.commitPending = function () { if (!st.restoring) st.pending = pageParts(); };
+st.commitDone = function () { if (st.pending) { st.committed = st.pending; st.pending = null; } };
+function snapshot() {
+    const parts = pageParts();
     let grid = null;
     const G = gridApi();
     if (G) {
         const s = G.state();
         grid = {page: s.page || 0, viewport: s.viewport || null};
     }
-    const out = {format: 'cubevis.visplot.page', version: 1, models: models,
-            sources: captureSources(), ranges: captureRanges(), globals: globals, grid: grid,
+    const out = {format: 'cubevis.visplot.page', version: 2, structure: STRUCTURE,
+            models: parts.models, sources: parts.sources, ranges: captureRanges(),
+            globals: parts.globals, grid: grid, committed: st.committed,
             plot_btn: plot_btn ? plot_btn.button_type : null};
     if (st.png) {
         try { const png = capturePng(); if (png) out.png = png; }
@@ -2970,7 +3064,7 @@ function viewOf(model) {
         for (const c of (v.child_views || [])) { const r = find(c); if (r) return r; }
         return null;
     };
-    for (const root of Object.values(idx)) { const r = find(root); if (r) return r; }
+    for (const root of (idx.roots || Object.values(idx))) { const r = find(root); if (r) return r; }
     return null;
 }
 function capturePng() {
@@ -3050,11 +3144,11 @@ for (const m of doc._all_models.values()) {
 }
 function applyModels(models) {
     for (const [id, props] of Object.entries(models || {})) {
-        const m = doc.get_model_by_id(id);
+        const m = modelAt(id);
         if (!m) continue;
         const v = {};
         for (const [p, val] of Object.entries(props)) {
-            if (p === 'tabs') v.tabs = (val || []).map((i) => doc.get_model_by_id(i)).filter((x) => x);
+            if (p === 'tabs') v.tabs = (val || []).map(modelAt).filter((x) => x);
             else v[p] = val;
         }
         try { m.setv(v); } catch (e) { console.warn('[visplot] restoring', m.type, Object.keys(v), e); }
@@ -3062,7 +3156,7 @@ function applyModels(models) {
 }
 function applyRanges(ranges) {
     for (const [id, r] of Object.entries(ranges || {})) {
-        const m = doc.get_model_by_id(id);
+        const m = modelAt(id);
         if (!m) continue;
         try {
             m.setv({reset_start: r.reset_start, reset_end: r.reset_end});
@@ -3077,20 +3171,23 @@ function finish(s) {
         window.__cvRestoring = false;
     }, 100);
 }
-function restore(r) {
-    const s = r.snapshot;
-    if (!s || s.format !== 'cubevis.visplot.page') return;
-    st.restoring = true;
-    window.__cvRestoring = true;
+// Globals, then sources, then properties (twice: a callback may set another).
+function applyParts(s) {
     try {
         for (const [k, v] of Object.entries(s.globals || {})) window[k] = v;
         for (const [id, d] of Object.entries(s.sources || {})) {
-            const src = doc.get_model_by_id(id);
+            const src = modelAt(id);
             if (src) src.data = Object.assign({}, src.data, d);
         }
         applyModels(s.models);
         applyModels(s.models);
     } catch (e) { console.warn('[visplot] restoring the page failed:', e); }
+}
+function fits(s) {
+    return s && s.format === 'cubevis.visplot.page' && s.version === 2 && s.structure === STRUCTURE;
+}
+// Ranges, then the grid's page, then done (finish).
+function afterPanels(s, hasGrid) {
     // The grid's page last: the properties' callbacks (the Layout buttons,
     // Rows / Cols) draw pages of their own, so it waits for them to finish.
     function gridPage(G, n) {
@@ -3100,26 +3197,62 @@ function restore(r) {
             .catch(function (e) { console.warn('[visplot] grid page', e); })
             .finally(function () { finish(s); });
     }
-    const done = function () {
-        let later = false;
-        try {
-            applyRanges(s.ranges);
-            const G = gridApi();
-            if (G && r.grid && s.grid && (s.grid.page || s.grid.viewport)) {
-                later = true;
-                setTimeout(function () { gridPage(G, 0); }, 300);
-            }
-        } finally { if (!later) finish(s); }
+    let later = false;
+    try {
+        applyRanges(s.ranges);
+        const G = gridApi();
+        if (G && hasGrid && s.grid && (s.grid.page || s.grid.viewport)) {
+            later = true;
+            setTimeout(function () { gridPage(G, 0); }, 300);
+        }
+    } finally { if (!later) finish(s); }
+}
+// A page loaded again while its plotter lives (case A): the kernel has the
+// plot, so it is drawn from the kernel's answer, not plotted.
+function restore(r) {
+    const s = r.snapshot;
+    if (!fits(s)) return;
+    st.restoring = true;
+    window.__cvRestoring = true;
+    st.committed = s.committed || null;       // carried on to later snapshots
+    applyParts(s);
+    try { cvPlotResponse(r, true, function () { afterPanels(s, !!r.grid); }, {restore: true}); }
+    catch (e) { console.warn('[visplot] redrawing the panels failed:', e); afterPanels(s, !!r.grid); }
+}
+// A cell run again (case C): a new plotter, nothing plotted.  The page as
+// the last Plot sent it is set and plotted, then the page as it last was
+// (choices staged since, live changes, zoom, the grid's page) is put back.
+function restoreSaved(s) {
+    if (!fits(s)) {
+        ctrl.send(REATTACH_ID, {restored: s && s.structure !== STRUCTURE ? 'structure' : 'format'});
+        return;
+    }
+    st.restoring = true;
+    window.__cvRestoring = true;
+    st.committed = s.committed || null;
+    const rest = function () {
+        window.__cvRestoring = true;
+        applyParts(s);
+        afterPanels(s, true);
+        ctrl.send(REATTACH_ID, {restored: 'ok'});
     };
-    try { cvPlotResponse(r, true, done, {restore: true}); }
-    catch (e) { console.warn('[visplot] redrawing the panels failed:', e); done(); }
+    if (!s.committed) { rest(); return; }
+    applyParts(s.committed);
+    // plot what the last Plot sent: doPlot's own path, told when it is drawn
+    window.__cvRestoring = false;
+    window.__cvPlotSent = false;
+    window.__cvPlayStepDone = function () { setTimeout(rest, 300); };
+    try { doPlot(false); } catch (e) { console.warn('[visplot] plotting the saved view failed:', e); }
+    if (!window.__cvPlotSent) { window.__cvPlayStepDone = null; rest(); }
+    else window.__cvRestoring = true;
 }
 st.base = captureModels();
 ctrl.send(REATTACH_ID, {}, function (r) {
-    if (!r || (r.status !== 'ok' && r.status !== 'none')) return;   // no plotter
+    if (!r || !['ok', 'none', 'restore'].includes(r.status)) return;   // no plotter
     hideCompanion();
     st.png = !!r.companion;
     if (r.status === 'ok' && r.snapshot) restore(r);
+    else if (r.status === 'restore' && r.saved) restoreSaved(r.saved);
     else if (st.png) schedule();        // a first display: a first picture
 });
 })();
@@ -3957,6 +4090,10 @@ class VisibilityPlotter:
 
         See ``_resolve_config``, ``_build_panels`` and ``_build_gui``.
         """
+        # The call as made, before anything resolves it: a notebook cell run
+        # again restores its saved view only when it is called the same way
+        # (_saved_view, notebook_state_design.md case C).
+        self._call_args = _call_signature(dict(locals()))
         # Preferences first (prefs.py, issue 6 of issue35_spinoffs.md): an
         # argument left at None takes the preference, else the built-in
         # default, before anything below validates or uses it.  The task
@@ -4833,6 +4970,9 @@ class VisibilityPlotter:
         self._companion_on = False
         self._companion_png = None
         self._companion_saved = None
+        # A notebook cell run again: the view its companion saved, to put
+        # back when the page first asks (_find_saved_view, case C)
+        self._saved_view = None
 
         self._pipe = {"control": None}
         self._pipe["control"] = self._comm_mgr.open(
@@ -5822,6 +5962,7 @@ for (const dt of other.tools) {
         from cubevis.utils import is_colab
         self._companion_on = not is_colab()
         if self._companion_on:
+            self._saved_view = self._find_saved_view()
             self._showable.set_companion(
                 lambda: (self._companion_bundle(), self._companion_key))
         return self._showable
@@ -6530,9 +6671,11 @@ for (const dt of other.tools) {
         if not isinstance(msg, dict) or msg.get("format") != self._PAGE_SNAPSHOT_FORMAT:
             return {"status": "ignored"}
         png = msg.pop("png", None)
+        changed = msg != self._page_snapshot
         self._page_snapshot = msg
-        if png and self._companion_on:
-            self._update_companion(png)
+        # the companion follows the picture, and the page's state with it
+        if self._companion_on and (changed or (png and png != self._companion_png)):
+            self._update_companion(png or self._companion_png)
         return {"status": "ok"}
 
     # ------------------------------------------------------------------ #
@@ -6555,7 +6698,11 @@ for (const dt of other.tools) {
         a later run restores from -- case C -- goes here too.)"""
         return {"app": "visplot", "version": 1, "key": self._companion_key,
                 "ms": str(self._ms_path) if self._ms_path is not None else None,
-                "saved": self._companion_saved}
+                "saved": self._companion_saved,
+                # what a run of this cell again checks and restores (case C)
+                "call": self._call_args,
+                "data": _ms_fingerprint(self._ms_path, self._meta),
+                "page": self._page_snapshot}
 
     def _companion_bundle(self) -> dict:
         """The companion output's mime bundle: the state JSON, and -- once
@@ -6586,7 +6733,7 @@ for (const dt of other.tools) {
     def _update_companion(self, png: str) -> None:
         """A new picture from the page: replace the companion output's
         contents (``update_display``: what JupyterLab saves next)."""
-        if not isinstance(png, str) or len(png) > self._COMPANION_PNG_MAX or png == self._companion_png:
+        if not isinstance(png, str) or len(png) > self._COMPANION_PNG_MAX:
             return
         import datetime
         self._companion_png = png
@@ -6597,6 +6744,52 @@ for (const dt of other.tools) {
         except Exception:
             log.warning("the companion output was not updated", exc_info=True)
 
+    # visplots shown so far by each running request (cell), to match the
+    # Nth one with the Nth companion its cell saved
+    _SHOWN_BY_REQUEST: dict = {}
+
+    def _find_saved_view(self) -> Optional[dict]:
+        """A cell run again (case C): the page snapshot its saved notebook
+        holds for this visplot -- the Nth visplot companion of this cell
+        for the Nth visplot this run shows -- when the call and the data are
+        the same; ``None`` otherwise (saying why when there was one).  The
+        saved picture is shown meanwhile."""
+        outputs = _saved_cell_outputs()
+        if not outputs:
+            return None
+        try:
+            from IPython import get_ipython
+            req = get_ipython().kernel.get_parent()["header"]["msg_id"]
+        except Exception:
+            req = None
+        shown = self._SHOWN_BY_REQUEST
+        if req not in shown:
+            shown.clear()                       # one request at a time
+            shown[req] = 0
+        nth = shown[req]
+        shown[req] += 1
+        saved = [o for o in outputs
+                 if (o.get("data", {}).get(self.COMPANION_MIME) or {}).get("app") == "visplot"]
+        if nth >= len(saved):
+            return None
+        data = saved[nth]["data"]
+        state = data[self.COMPANION_MIME]
+        page = state.get("page")
+        if not page or state.get("version") != 1:
+            return None
+        if state.get("call") != self._call_args:
+            log.info("visplot: the saved view was not restored: the call has changed")
+            return None
+        if state.get("data") != _ms_fingerprint(self._ms_path, self._meta):
+            log.info("visplot: the saved view was not restored: the MS has changed")
+            return None
+        # its picture shows until this page sends one
+        png = data.get("image/png")
+        if isinstance(png, str):
+            self._companion_png = png
+            self._companion_saved = state.get("saved")
+        return page
+
     async def _handle_reattach(self, msg, context=None):
         """A page has loaded: the snapshot it last sent, and the panels as
         they are drawn now, in the shape of a Plot answer (``panels``,
@@ -6605,8 +6798,18 @@ for (const dt of other.tools) {
         queried: each panel's current image is the one it last drew.
         ``{"status": "none"}`` when no page has sent a snapshot yet (a
         first display)."""
+        if isinstance(msg, dict) and msg.get("restored"):
+            # the page's word on a saved view it was given (case C)
+            how = msg.get("restored")
+            if how != "ok":
+                log.info("visplot: the saved view was not restored: %s",
+                         {"structure": "it was saved by a different visplot version"}.get(how, how))
+            return {"status": "ok"}
         snap = self._page_snapshot
         if not snap:
+            saved, self._saved_view = self._saved_view, None
+            if saved is not None:
+                return {"status": "restore", "saved": saved, "companion": self._companion_on}
             return {"status": "none", "companion": self._companion_on}
         try:
             panels = {}
@@ -10330,7 +10533,7 @@ if (!window.__cvInstallSelectViewGuard) {
                     return null;
                 };
                 const roots0 = (window.Bokeh && Bokeh.index)
-                    ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                     : [];
                 let cbg = null;
                 for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
@@ -10370,7 +10573,7 @@ if (!window.__cvInstallSelectViewGuard) {
                 return null;
             }
             const roots = (window.Bokeh && Bokeh.index)
-                ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                 : [];
             if (!window.__cvSelectViewGuarded) {
                 let found = null;
@@ -11144,7 +11347,7 @@ if (!window.__cvInstallSelectViewGuard) {
                     return null;
                 };
                 const roots0 = (window.Bokeh && Bokeh.index)
-                    ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                     : [];
                 let cbg = null;
                 for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
@@ -11177,7 +11380,7 @@ if (!window.__cvInstallSelectViewGuard) {
                 return null;
             }
             const roots = (window.Bokeh && Bokeh.index)
-                ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                 : [];
             if (!window.__cvSelectViewGuarded) {
                 let found = null;
@@ -11607,6 +11810,8 @@ function doPlot(reload) {
     const _quiet = !!window.__cvQuietPlot, _done = window.__cvPlayStepDone || null;
     window.__cvQuietPlot = false; window.__cvPlayStepDone = null; window.__cvPlotSent = true;
     if (!_quiet) cvSetBusy(true);
+    // the page as this Plot sends it, for a notebook cell run again (case C)
+    try { const P = ctrl.document && ctrl.document.__cvPage; if (P) P.commitPending(); } catch (e) {}
 
     ctrl.send(ids['plot'], {
         field:       field_sel.value,
@@ -12120,6 +12325,7 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
         // again rather than instantly re-revealing whatever was open last
         // round.
         if (resp.status === 'ok' && !_restoring) {
+            try { const P = ctrl.document && ctrl.document.__cvPage; if (P) P.commitDone(); } catch (e) {}
             // Everything set is now drawn: Plot back to green (2026-10-18).
             // After this handler, so values it sets do not count.
             setTimeout(function() { if (typeof window !== 'undefined' && window.__cvPlotPending) window.__cvPlotPending(false); }, 0);

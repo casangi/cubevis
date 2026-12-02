@@ -169,6 +169,57 @@ says why. Override: `show(state="auto" | "fresh" | <envelope>)`; an envelope
 argument is also "state as code" (a button / `capture_view_state()` gives a
 literal to paste into the cell).
 
+### visplot restore on a re-run, as built (2026-12-01)
+
+Decided 2026-12-01 (Darrell): **option B**, the page snapshot reused, not
+semantic `view_state.py` units (option A: a reverse mapping for every
+control, too much for a second-tier use); **no restore when anything in the
+call changed**; a matching re-run **plots automatically**, back to about the
+view the picture shows.
+
+* **Snapshot keys are places, not ids.** The page names each model by its
+  index in the document; the same call builds the same document in the same
+  order (checked: two runs, and two different MSes, give the same model
+  sequence). The snapshot carries the document's `structure` (model count
+  and a hash of the types in order); a page applies one only when its own
+  structure is the same. Reattach (case A) uses the same keys.
+* **Two snapshots in one.** `committed`: the page as the last Plot sent it
+  (taken in `doPlot`, kept when its answer is drawn); the rest: the page as
+  it last talked to the kernel, as for reattach.
+* **What the companion's JSON holds:** `call` (the constructor's arguments
+  as given, `_call_signature`: plain values, other objects as
+  `<TypeName>`), `data` (`_ms_fingerprint`: the MS's real path, field
+  names, SPW ids with channel counts, antenna names -- not its modification
+  time, which committing flags changes) and `page` (the snapshot). It is
+  rewritten whenever the snapshot or the picture changes.
+* **On a re-run** (`show()` -> `_find_saved_view`): the saved notebook
+  (`__session__`) is read, this cell (`cellId`) found, and the Nth visplot
+  companion taken for the Nth visplot this run shows. When `call` and
+  `data` match, its picture shows at once and its page is offered to the
+  page's first request (`_handle_reattach`: `status: "restore"`). The page
+  checks the structure, sets `committed` and plots it (doPlot's own path,
+  told when it is drawn), then sets the rest -- staged choices (Plot stays
+  orange), later live changes, zoom, the grid's page -- and says so
+  (`{"restored": "ok"}`).
+* **Not restored, and the cell says why** (an INFO line): "the call has
+  changed", "the MS has changed", "it was saved by a different visplot
+  version" (structure). Nothing saved: nothing said.
+* Not restored at all: pending (uncommitted) flags -- they lived in the old
+  kernel; Colab (no companion there yet).
+
+Checked in JupyterLab (`examples/visplot_rerun.py`): Phase plotted, Over /
+Under, a zoom, the raster Y axis staged and a log scaling sent after it;
+saved, kernel restarted, page reloaded, cell run: Phase plotted, the layout,
+the zoom, log, and the Y axis staged with Plot orange. Then `theme='light'`
+added to the call and run: the first view, and "the saved view was not
+restored: the call has changed". Tests: `test_page_reattach.py` (case C).
+
+Found on the way: on a page that had rendered more than one document (a
+cell run again), `Object.values(Bokeh.index)` throws in Bokeh 3.10
+("ownKeys ... duplicate entries"); the help marks warned. Every such
+listing now uses `Bokeh.index.roots` (help_text.py, iteration_subset.py,
+visibility_plot.py, visibility_plotter.py).
+
 ## Where the notebook state is kept: a companion output
 
 `show()` emits a second display, with its own `display_id`, carrying
@@ -427,6 +478,6 @@ Output View sharing the comm, stray "Bokeh is not defined").
 3. Companion-output prototype in the headless harness (verify items). **Done
    2026-11-30: all held** (see "Prototype, 2026-11-30").
 4. visplot reattach (case A) and snapshot (case B) **done 2026-11-30**;
-   next the checked restore (case C): the companion's state JSON grows the
-   kernel-side state (`view_state.py` units) and `show()` reads it back.
+   restore on a re-run (case C) **done 2026-12-01** (the page snapshot, by
+   place; see "visplot restore on a re-run, as built").
 5. Remaining issue 2 items; single-panel entry point.

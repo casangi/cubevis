@@ -205,7 +205,12 @@ window.__cvHelpCue = window.__cvHelpCue || function(div) {
                 if (v.model === div) { view = v; return; }
                 if (v._child_views) for (const c of v._child_views.values()) visit(c);
             };
-            for (const e of Object.values(Bokeh.index)) visit(e.model_view || e);
+            // Bokeh 3.10's index finds a model's view itself; listing its
+            // entries (Object.values) throws ("ownKeys ... duplicate
+            // entries") once two root views share a model id -- seen when a
+            // notebook cell is run again (2026-12-01); .roots does not.
+            if (typeof Bokeh.index.find_one === 'function') view = Bokeh.index.find_one(div);
+            else for (const e of (Bokeh.index.roots || Object.values(Bokeh.index))) visit(e.model_view || e);
             if (!view || !view.el || !view.shadow_el) return;
             for (const old of view.shadow_el.querySelectorAll('.cv-info')) old.remove();
             if (!label || !div.visible) return;

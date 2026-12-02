@@ -186,7 +186,7 @@ window.__cvSetBusy = window.__cvSetBusy || function(on) {
         let where = 'left:0;top:0;width:100vw;height:100vh;';
         try {
             const roots = (window.Bokeh && Bokeh.index)
-                ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                 : [];
             let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
             for (let i = 0; i < roots.length; i++) {

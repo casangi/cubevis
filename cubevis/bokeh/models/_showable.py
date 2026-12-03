@@ -73,12 +73,21 @@ class Showable(LayoutDOM,BokehInit):
                 f"display mode. Either file or notebook, but not both."
             )
 
-        # For notebook display, fixed sizing is required. This selects between the
-        # fixed, notebook dimensions and the default browser dimensions based on
-        # the Bokeh output that has been selected.
-        if 'notebook' in active_modes and self._display_config['notebook']['mode'] == 'fixed':
+        # A notebook output has no height of its own, so a notebook GUI needs
+        # a fixed height; its width is either fixed ('fixed') or the cell's
+        # ('stretch_width', 2026-12-02: a fixed 1200 px is wider than a
+        # default JupyterLab output, ~1170 px at a 1600 px window, and the
+        # right of the GUI was cut off).  This selects between the notebook
+        # dimensions and the default browser dimensions based on the Bokeh
+        # output that has been selected.
+        nb_mode = self._display_config['notebook']['mode']
+        if 'notebook' in active_modes and nb_mode == 'fixed':
             self.sizing_mode = None
             self.width = self._display_config['notebook']['width']
+            self.height = self._display_config['notebook']['height']
+        elif 'notebook' in active_modes and nb_mode == 'stretch_width':
+            self.sizing_mode = 'stretch_width'
+            self.width = None
             self.height = self._display_config['notebook']['height']
         else:
             self.sizing_mode = self._display_config['browser']['mode']
@@ -108,6 +117,10 @@ class Showable(LayoutDOM,BokehInit):
                   display_context=None,
                   **kwargs ):
         logger.debug(f"\tShowable::__init__(ui_element={type(ui_element).__name__ if ui_element else None}, {kwargs}): {id(self)}")
+        # notebook_sizing: 'fixed' (notebook_width x notebook_height) or
+        # 'stretch_width' (the cell's width, notebook_height high).
+        if notebook_sizing not in ('fixed', 'stretch_width'):
+            raise ValueError(f"notebook_sizing must be 'fixed' or 'stretch_width', not {notebook_sizing!r}")
 
         self._backend_started = False
         self._display_context = display_context

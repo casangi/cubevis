@@ -125,3 +125,18 @@ script run in the page before anything else, for tracing).
   both ways while live; after save and reload with the kernel alive the widget
   shows its value at creation (stale); reopened without a kernel, "model not
   found". Findings in `notebook_state_design.md`, "Other tools".
+- **visplot in a cell (2026-12-02, spin-off issue 2)**, `examples/cell_display.py`
+  (`VW=` the window width) then `examples/cell_display_open.py`: the GUI was a
+  fixed 1200 px, wider than the output (~1170 px at 1600 px), and the toolbar's
+  right end was cut off; it now takes the cell's width (nothing clipped at
+  1280 or 1600 px).  The bridge widget's saved `text/plain` was its repr
+  (`<...CommBridge object at 0x...>`, shown where the widget cannot be);
+  now empty.  Opened with no plotter, the notebook showed the picture and
+  the greyed-out GUI below it; now only the picture.
+- **Output View (2026-12-02)**, `examples/output_view.py`: a view opened after
+  the cell ran works; a page load that restores the notebook and the view
+  together runs the BokehJS loader twice (once it never finished) and only
+  the view's copy gets replies.  Not fixed yet (spin-off issue 2).
+- On a machine with no display, `visplot(...)`/`iclean(...)` tasks now refuse
+  to open a tab; set `BROWSER` (as `visplot_headless/live.sh` does) for the
+  harness's task examples.

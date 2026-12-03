@@ -146,10 +146,21 @@ hidden; with the kernel restarted and the page reloaded (cell not run) it
 shows, above the stale GUI. Grid: the picture is the grid's page as shown.
 Tests: `test_page_reattach.py` (companion part).
 
-Known so far: the stale GUI still renders below the picture when the
-notebook is trusted and BokehJS loads (its bridge widget says "model not
-found"); a hidden companion leaves a few pixels of empty output; each update
-marks the notebook changed (JupyterLab's autosave then writes it).
+Known so far: a hidden companion leaves a few pixels of empty output; each
+update marks the notebook changed (JupyterLab's autosave then writes it).
+
+**Stale GUI hidden (2026-12-02).** The stale GUI used to render below the
+picture, greyed out by its CommMgr ("No active session -- re-run the cell to
+restart"). Now the page script (`hideStaleGui`, `_PAGE_REATTACH_JS`) hides the
+GUI's output when the Showable is disabled and the companion is there with a
+picture and showing -- no page has hidden it, so none talks to a plotter. The
+picture and its "run the cell" caption stand in for the GUI. Without a picture
+(Colab, an older notebook) the disabled GUI stays. JupyterLab still shows the
+bridge widget's "Error displaying widget: model not found" line (20 px) above
+the picture; front ends without widgets showed its `text/plain`, the bridge's
+repr, which is now empty. Checked with the harness (`visplot_companion.py`
+unchanged; a saved notebook opened with a fresh kernel shows only the
+picture). Tests: `test_notebook_cell_display.py`.
 
 ### C. Cell run in a new kernel (checked restore)
 
@@ -480,4 +491,8 @@ Output View sharing the comm, stray "Bokeh is not defined").
 4. visplot reattach (case A) and snapshot (case B) **done 2026-11-30**;
    restore on a re-run (case C) **done 2026-12-01** (the page snapshot, by
    place; see "visplot restore on a re-run, as built").
-5. Remaining issue 2 items; single-panel entry point.
+5. Remaining issue 2 items; single-panel entry point. **2026-12-02:**
+   toolbar width (the cell's width), the bridge's repr and the stale GUI
+   under the picture done, with a guard for a task tab nobody can see; the
+   Output View items (shared comm, BokehJS loaded twice) remain
+   (`issue35_spinoffs.md` §2).

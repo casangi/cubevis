@@ -2,7 +2,9 @@
 # 2026-11-25 that tab could not reach the kernel (its CommMgr chose Jupyter
 # comms) and the first request -- stepping to the first Antenna -- never
 # returned.  Needs a notebook whose cell 0 replaces webbrowser.open with one
-# that records the URL into _opened, runs visplot(ms=...) and prints
+# that records the URL into _opened (and, on a machine with no display, sets
+# os.environ['BROWSER'] = 'true': the task refuses to open a tab there,
+# 2026-12-02), runs visplot(ms=...) and prints
 # "OPENED <urls>"; cell 1 (optional) shows a VisibilityPlotter made with the
 # default transport in a tab, which is now refused.
 import re

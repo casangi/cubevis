@@ -1422,6 +1422,13 @@ class CommsTransport(TransportBase):
             _esm = esm
             target_id = traitlets.Unicode("").tag(sync=True)
 
+            # The widget's display carries repr() as its text/plain, which
+            # is what a front end without the widget shows: GitHub, nbviewer,
+            # or a saved notebook opened again showed "<...CommBridge object
+            # at 0x...>" (2026-11-30).  The bridge has nothing to say there.
+            def __repr__(self):
+                return ""
+
         self._bridge = CommBridge(target_id=self._comm_mgr_id)
 
         # Register the JS->Python comm target. Python opens the reply channel

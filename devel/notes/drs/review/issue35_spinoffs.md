@@ -76,15 +76,40 @@ Found in the 2026-11-24/25 notebook checks (`devel/tools/jupyterlab_headless`):
   Both layers' `notebook()` call it, and the harness notebook (`make_notebook.py`) now uses it:
   `from cubevis import visplot; vp = visplot.notebook(ms=...); vp.show()`. Tests:
   `test_notebook_layer.py`.
-- The top toolbar row is wider than a default notebook output and is cut off on the right.
+- ~~The top toolbar row is wider than a default notebook output and is cut off on the right.~~
+  **Done 2026-12-02:** `Showable` gives a notebook GUI a fixed 1200 x 800 box, wider than JupyterLab's
+  output (~1170 px at a 1600 px window). It now takes `notebook_sizing='stretch_width'` (the cell's
+  width, `notebook_height` high) and visplot uses it: the toolbar wraps (three rows at 1280 px) and
+  nothing is clipped. iclean keeps `'fixed'`.
 - When the cell output and an Output View of it render at the same moment (JupyterLab restoring a
   workspace with the view open), both copies share one kernel comm; the copy that does not hold
-  `comm.onMsg` gets no replies (review JC-1, "found, not fixed").
+  `comm.onMsg` gets no replies (review JC-1, "found, not fixed"). **Reproduced 2026-12-02:** a view
+  opened after the cell ran works (both copies answered); after a page load that restores both, both
+  CommMgrs say `running` and only the Output View's gets replies. TypeScript (`comm_mgr.ts` /
+  `low_level_transport.ts`): a comm per view, or the copy without replies shows itself defunct (the
+  second-tab policy). Next batch, with the item below.
 - Occasional stray "Bokeh is not defined" when a restored output's script runs before BokehJS
-  (`_showable._wait_for_bokehjs` fixed the common case).
-- Stray output (seen 2026-11-30): the cell that calls `iclean.notebook(...)` ends with the repr
+  (`_showable._wait_for_bokehjs` fixed the common case). **2026-12-02:** seen in the same restore --
+  the saved BokehJS loader runs once per copy at the same moment; in one of two runs `Bokeh` was still
+  undefined after 20 s ("Loading BokehJS ..."), in the other it loaded and Bokeh's `_bokeh_is_loading`
+  counter ended at -5 (two loads counting down one counter). Goes with the Output View item.
+- ~~Stray output (seen 2026-11-30): the cell that calls `iclean.notebook(...)` ends with the repr
   `<cubevis.bokeh.transport._low_level_transport.CommsTransport._display_bridge.<locals>.CommBridge
-  object at 0x...>` -- something returns the bridge where Jupyter prints it.
+  object at 0x...>` -- something returns the bridge where Jupyter prints it.~~ **Done 2026-12-02:**
+  nothing returned it: it is the `text/plain` of the bridge widget's own display, which a front end
+  without the widget shows (a saved notebook, GitHub, nbviewer; JupyterLab shows "Error displaying
+  widget: model not found" instead). `CommBridge.__repr__` is now empty.
+- **Done 2026-12-02:** a saved notebook opened with no plotter showed the companion's picture and,
+  below it, the whole GUI greyed out ("No active session"). The page now hides the GUI when its
+  picture stands in for it (`notebook_state_design.md`, case B).
+- **Guard, 2026-12-02:** the `visplot(...)`/`iclean(...)` task's tab is a local file talking to
+  127.0.0.1, so it needs a browser on the kernel's machine. On JupyterHub, or Linux with no display
+  (ssh without X), nothing opened and the task waited for ever (no wall-clock timeouts, issue #35).
+  `BokehAppContext.show` now raises with the alternatives (`cubevis.utils._browser.
+  tab_unreachable_reason`): `JUPYTERHUB_API_URL`/`JUPYTERHUB_SERVICE_PREFIX` set, or Linux with neither
+  `DISPLAY` nor `WAYLAND_DISPLAY` (`BROWSER` set overrides), or `webbrowser.open` returning False (its
+  result was ignored). Real tab support on a hub (HTTP through `jupyter-server-proxy`, the tab opened
+  from the cell) would be its own issue. Tests: `test_tab_transport.py`.
 - In a kernel, a long synchronous render holds the kernel: TW Hya's initial scatter (102 M samples,
   ~10.5 GB with 4.7 GB free) took 10.7 s. See issue 3.
 
@@ -171,6 +196,14 @@ verbatim into the task layers.
 ## 7. visplot: open another MS in a new tab
 
 **Labels:** visplot, enhancement
+
+> **Filed as #49 (2026-12-02)**, scheduled separately from the notebook work; the issue is now the
+> record. Refined there: "Open MS..." is offered only when visplot owns its window (the
+> `visplot(...)` task, including from a notebook cell and in cubevis remote sessions, where B reuses
+> A's kernel with a new execution context), and hidden when the GUI is embedded in a cell output
+> (`visplot.notebook(...)`: open B in a new cell). The task's tab needs the GUI's Python on the
+> browser's machine; on JupyterHub, remote servers or Binder it cannot show a tab (a guard on
+> `44-visplot-in-notebooks`; real support is a separate issue). The text below is the original note.
 
 Users have asked to open another MS after starting with one. Changing the MS in place is a rebuild
 of everything the GUI offers (tables, panels, grid, flags with their pending edits, caches), and with

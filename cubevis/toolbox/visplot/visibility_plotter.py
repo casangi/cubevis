@@ -3246,6 +3246,32 @@ function restoreSaved(s) {
     if (!window.__cvPlotSent) { window.__cvPlayStepDone = null; rest(); }
     else window.__cvRestoring = true;
 }
+// A saved notebook opened with no plotter (case B): the page's CommMgr finds
+// no backend and disables the GUI ("No active session"), which then sat dead
+// under the companion's picture.  When the picture is there and showing (no
+// page has hidden it, so none talks to a plotter), the GUI's output is
+// hidden and the picture, with its "run the cell" caption, stands in for it.
+// Without a picture (Colab, an older notebook) the disabled GUI stays.
+function hideStaleGui() {
+    if (typeof snap_key !== 'string' || !snap_key) return;
+    const snap = document.querySelector('.cv-snap-' + snap_key);
+    if (!snap || !snap.querySelector('img') || getComputedStyle(snap).display === 'none') return;
+    const roots = (doc.all_roots ?? doc.roots()) || [];
+    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
+    if (!sh) return;
+    const v = (window.Bokeh && Bokeh.index.roots || []).find((rv) => rv.model === sh);
+    if (!v) return;
+    const box = v.el.closest('.jp-OutputArea-child, .output_area') || v.el;
+    box.style.display = 'none';
+}
+(function () {
+    const roots = (doc.all_roots ?? doc.roots()) || [];
+    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
+    if (!sh) return;
+    const check = function () { if (sh.disabled) setTimeout(hideStaleGui, 0); };
+    sh.properties.disabled.change.connect(check);
+    check();
+})();
 st.base = captureModels();
 ctrl.send(REATTACH_ID, {}, function (r) {
     if (!r || !['ok', 'none', 'restore'].includes(r.status)) return;   // no plotter
@@ -5955,8 +5981,11 @@ for (const dt of other.tools) {
                 raise RuntimeError("VisibilityPlotter has not been launched yet")
             return future_holder[0]
 
+        # The cell's width: the toolbar wraps and the panels follow
+        # (a fixed 1200 px was cut off on the right, 2026-12-02).
         self._showable = Showable(
             app_context, startup, get_future,
+            notebook_sizing="stretch_width",
             name="visibility-plotter-jpy",
         )
         from cubevis.utils import is_colab

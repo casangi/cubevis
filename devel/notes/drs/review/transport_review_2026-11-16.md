@@ -450,6 +450,10 @@ After either, a late reply for a forgotten request logs `Received response for u
 > or sent straight away). `CommMgr.send` now queues behind held messages; squash mode never drops a
 > held replay. Test: `test_reask.py::test_a_send_while_the_page_is_away_goes_after_the_replay`.
 >
+> **Fixed 2026-12-03 (branch `44-visplot-in-notebooks`):** the bridge renders once in that restore
+> and both copies took its one comm; the bridge's slot now has `claim()`, which gives each later
+> CommMgr a comm of its own (`issue35_spinoffs.md` §2, `test_bridge_claim.py`). The original note:
+>
 > **Found, not fixed (outside JC-1, before this branch; an edge case):** when the visplot cell output and
 > an **Output View** of it render at the same moment -- JupyterLab restoring a workspace that had the
 > view open -- both copies take the page's one bridge entry (`window["cubevis_"+id]`), so one kernel

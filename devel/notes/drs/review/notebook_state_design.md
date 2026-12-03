@@ -493,6 +493,7 @@ Output View sharing the comm, stray "Bokeh is not defined").
    place; see "visplot restore on a re-run, as built").
 5. Remaining issue 2 items; single-panel entry point. **2026-12-02:**
    toolbar width (the cell's width), the bridge's repr and the stale GUI
-   under the picture done, with a guard for a task tab nobody can see; the
-   Output View items (shared comm, BokehJS loaded twice) remain
+   under the picture done, with a guard for a task tab nobody can see.
+   **2026-12-03:** an Output View restored with the notebook gets its own
+   comm (`claim()`); Bokeh's double load left as it is. Issue 2 is done
    (`issue35_spinoffs.md` §2).

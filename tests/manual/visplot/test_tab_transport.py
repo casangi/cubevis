@@ -141,3 +141,15 @@ def test_tab_show_opens_when_a_browser_reaches(monkeypatch):
     from bokeh.models import Div
     BokehAppContext(ui=Div(text="tab"), title="guard test").show()
     assert len(opened) == 1 and opened[0].startswith("file://")
+
+
+def test_have_firefox_without_any_browser(monkeypatch):
+    # webbrowser.get() raises where no browser can be found; the iclean GUI
+    # asks have_firefox() while it is built, so a task on a machine with no
+    # display failed there before show() could say why (2026-12-03).
+    import webbrowser
+    from cubevis.utils._browser import have_firefox
+    def none():
+        raise webbrowser.Error("could not locate runnable browser")
+    monkeypatch.setattr(webbrowser, "get", none)
+    assert have_firefox() is False

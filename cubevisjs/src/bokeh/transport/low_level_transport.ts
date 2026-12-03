@@ -719,7 +719,18 @@ export class CommsTransport implements TransportBase {
      */
     private async retrieveComm(): Promise<any> {
         const target_id = this.comm_mgr.comm_mgr_id
-        let cachedComm = window["cubevis_" + target_id]?.comm
+        // A comm of this CommMgr's own: the bridge's claim() hands its comm
+        // to the first CommMgr and a new comm to each later one.  Two copies
+        // of the GUI rendered from one bridge render (the cell output and an
+        // Output View restored together) shared the comm, and comm.onMsg held
+        // only the last copy's handler (2026-12-03).  A bridge without
+        // claim() (older) gives its one comm to all, as before.
+        const take = (): any => {
+            const slot = window["cubevis_" + target_id]
+            if (!slot?.comm) return undefined
+            return typeof slot.claim === "function" ? slot.claim() : slot.comm
+        }
+        let cachedComm = take()
         // The bridge sets window["cubevis_"+id] from an ESM imported
         // asynchronously; this model can initialise first.  Wait for it a
         // while before giving up (JC-3) -- until 2026-11-24 it was looked for
@@ -727,7 +738,7 @@ export class CommsTransport implements TransportBase {
         const colabHere = typeof google !== "undefined" && google?.colab?.kernel?.comms
         for (let waited = 0; !cachedComm && !colabHere && waited < 5000; waited += 100) {
             await new Promise(resolve => setTimeout(resolve, 100))
-            cachedComm = window["cubevis_" + target_id]?.comm
+            cachedComm = take()
         }
         console.debug(`retrieveComm: target_id=${target_id} found=${!!cachedComm}`)
 

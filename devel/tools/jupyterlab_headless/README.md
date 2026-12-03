@@ -136,7 +136,17 @@ script run in the page before anything else, for tracing).
 - **Output View (2026-12-02)**, `examples/output_view.py`: a view opened after
   the cell ran works; a page load that restores the notebook and the view
   together runs the BokehJS loader twice (once it never finished) and only
-  the view's copy gets replies.  Not fixed yet (spin-off issue 2).
+  the view's copy gets replies.  **2026-12-03:** the bridge rendered once and
+  both copies took its comm; with `claim()` (needs the rebuilt bundle, or
+  `BUNDLE=` a build) each copy has its own and step C's Plot is answered in
+  both.  The double load is Bokeh's own loader; left as it is.
+- **iclean in this sandbox (2026-12-03):** `have_network()` fails here (the
+  Google probe is not reachable), so iclean asks for its scripts as `file://`
+  URLs, which the page may not load.  Cell 0 of an iclean notebook needs
+  `import cubevis.bokeh.state._initialize as _i; _i.have_network = lambda: True`
+  (`drive.py` serves the CDN URLs).  With the calplot `sim.ms`, use
+  `cell='10arcsec'` (at 4 arcsec the PSF fit fails); `reload_state.py` then
+  passes (its "niter below 345" was for another MS).
 - On a machine with no display, `visplot(...)`/`iclean(...)` tasks now refuse
   to open a tab; set `BROWSER` (as `visplot_headless/live.sh` does) for the
   harness's task examples.

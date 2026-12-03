@@ -3,8 +3,14 @@ import sys
 import webbrowser
 
 def have_firefox( ):
-    """Check if any variant of Firefox will be used."""
-    browser = webbrowser.get()
+    """Check if any variant of Firefox will be used.  ``False`` when no
+    browser can be found: ``webbrowser.get()`` raised there, so an iclean
+    task on a machine with no display failed while building its GUI, before
+    ``BokehAppContext.show`` could say why (2026-12-03)."""
+    try:
+        browser = webbrowser.get()
+    except webbrowser.Error:
+        return False
     firefox_indicators = ['firefox', 'mozilla']
     return any(indicator in browser.name.lower() for indicator in firefox_indicators)
 

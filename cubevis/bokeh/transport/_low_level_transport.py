@@ -1139,9 +1139,23 @@ class CommsTransport(TransportBase):
                     el.style.cssText = "display:block;height:0;overflow:hidden;margin:0;padding:0";
                 }
 
-                function attachComm(comm) {
+                // claim(): the comm for one page CommMgr.  The first claim
+                // takes this render's comm; later ones get a comm of their own
+                // (newComm), so two copies of the GUI rendered from one bridge
+                // render (the cell output and an Output View restored together,
+                // 2026-12-03) do not share one comm, where comm.onMsg holds
+                // only the last copy's handler and the other got no replies.
+                // `comm` stays for bundles that do not claim (they share it).
+                function attachComm(comm, newComm) {
 
-                    window["cubevis_" + targetId] = { comm, dbg_el: isDebug ? el : null };
+                    let claimed = false;
+                    window["cubevis_" + targetId] = {
+                        comm, dbg_el: isDebug ? el : null,
+                        claim: () => {
+                            if (!claimed) { claimed = true; return comm; }
+                            return newComm ? newComm() : comm;
+                        }
+                    };
 
                     if (isDebug) {
                         el.innerHTML = `<div style="padding:5px;background:#ccf;border:1px solid #2196f3">` +
@@ -1160,10 +1174,13 @@ class CommsTransport(TransportBase):
                     const kernel = model.widget_manager && model.widget_manager.kernel;
                     if (!kernel || typeof kernel.createComm !== "function") return false;
 
-                    const comm = kernel.createComm(targetId);
-                    comm.onMsg = null;   // set by app/notebook code to receive Python->JS
-                    comm.open({ status: "connected" });
-                    attachComm(comm);
+                    const newComm = () => {
+                        const comm = kernel.createComm(targetId);
+                        comm.onMsg = null;   // set by app/notebook code to receive Python->JS
+                        comm.open({ status: "connected" });
+                        return comm;
+                    };
+                    attachComm(newComm(), newComm);
                     return true;
                 }
 

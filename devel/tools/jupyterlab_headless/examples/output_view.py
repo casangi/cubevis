@@ -3,7 +3,9 @@
 # both page CommMgrs get replies.  B: the notebook saved and loaded again
 # without ?reset, so JupyterLab restores the notebook and the view at the
 # same moment: the BokehJS loader runs twice (one run never finished
-# loading), and only one copy gets replies (both say 'running').
+# loading), and only one copy gets replies (both say 'running').  Fixed
+# 2026-12-03: each copy claims its own comm from the bridge (claim()); C
+# presses Plot in each restored copy and waits for its reply.
 # Issue 2: Output View sharing the comm.  (a) a view opened later; (b) a page
 # load that restores the notebook and its Output View at the same moment.
 run_cell(0, timeout=180000)
@@ -52,3 +54,25 @@ views("B restored")
 pg.screenshot(path=out + "_B.png")
 errs = [c for c in console if "PAGEERROR" in c or c.startswith("error")]
 print("STEP page errors:", len(errs), [e[:160] for e in errs[:8]])
+
+# C: Plot in each restored copy, one after the other; each must be answered
+# (its CommMgr's pending map empties) and redraw its own figures.
+for i in range(pg.evaluate("() => Bokeh.documents.filter(d => [...d._all_models.values()].some(m => m.type.endsWith('Showable'))).length")):
+    r = pg.evaluate("""(i) => new Promise(resolve => {
+      const docs = Bokeh.documents.filter(d => [...d._all_models.values()].some(m => m.type.endsWith('Showable')));
+      const d = docs[i]; let imgs = 0;
+      for (const m of d._all_models.values()) if (m.data && m.data.image) m.change.connect(() => imgs++);
+      const mgr = (window.__cvCommMgrs || []).find(m => m.document === d);
+      const btn = [...d._all_models.values()].find(m => m.label !== undefined && String(m.label).startsWith('Plot')
+                                                       && m.js_event_callbacks['button_click']);
+      for (const cb of btn.js_event_callbacks['button_click']) cb.execute(btn);
+      const t0 = Date.now();
+      const tick = () => {
+        if (mgr.pending.size === 0 && Date.now() - t0 > 1000) resolve({answered: true, imgs, s: (Date.now() - t0) / 1000});
+        else if (Date.now() - t0 > 30000) resolve({answered: false, pending: mgr.pending.size, imgs});
+        else setTimeout(tick, 250);
+      };
+      setTimeout(tick, 250);
+    })""", i)
+    print(f"STEP C Plot in copy {i}:", r)
+

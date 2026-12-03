@@ -81,18 +81,24 @@ Found in the 2026-11-24/25 notebook checks (`devel/tools/jupyterlab_headless`):
   output (~1170 px at a 1600 px window). It now takes `notebook_sizing='stretch_width'` (the cell's
   width, `notebook_height` high) and visplot uses it: the toolbar wraps (three rows at 1280 px) and
   nothing is clipped. iclean keeps `'fixed'`.
-- When the cell output and an Output View of it render at the same moment (JupyterLab restoring a
+- ~~When the cell output and an Output View of it render at the same moment (JupyterLab restoring a
   workspace with the view open), both copies share one kernel comm; the copy that does not hold
-  `comm.onMsg` gets no replies (review JC-1, "found, not fixed"). **Reproduced 2026-12-02:** a view
-  opened after the cell ran works (both copies answered); after a page load that restores both, both
-  CommMgrs say `running` and only the Output View's gets replies. TypeScript (`comm_mgr.ts` /
-  `low_level_transport.ts`): a comm per view, or the copy without replies shows itself defunct (the
-  second-tab policy). Next batch, with the item below.
-- Occasional stray "Bokeh is not defined" when a restored output's script runs before BokehJS
-  (`_showable._wait_for_bokehjs` fixed the common case). **2026-12-02:** seen in the same restore --
-  the saved BokehJS loader runs once per copy at the same moment; in one of two runs `Bokeh` was still
-  undefined after 20 s ("Loading BokehJS ..."), in the other it loaded and Bokeh's `_bokeh_is_loading`
-  counter ended at -5 (two loads counting down one counter). Goes with the Output View item.
+  `comm.onMsg` gets no replies (review JC-1, "found, not fixed").~~ **Done 2026-12-03.** In that
+  restore the bridge widget renders *once* (one cubevis comm in the kernel) and both GUI copies took
+  its comm from `window["cubevis_"+id]`; a view opened later works because the bridge renders again
+  and opens a second comm. The bridge's slot now has `claim()` (first claim: the bridge's comm; later
+  ones: a new comm on the same kernel connection) and `CommsTransport.retrieveComm` claims, falling
+  back to `comm` for an older bridge -- an old bundle with the new bridge behaves as before. Colab's
+  path hands out its one comm. Python unchanged (several comms per transport, replies on the
+  request's comm). Harness `examples/output_view.py`: after the restore both copies hold their own
+  comm and a Plot in each is answered and redraws; tests `test_bridge_claim.py`. Bundle rebuild.
+  Closing an Output View leaves its comm open on the Python side, as a later-opened view already did.
+- ~~Occasional stray "Bokeh is not defined" when a restored output's script runs before BokehJS.~~
+  **Closed 2026-12-03, no change:** in the same restore Bokeh's notebook loader runs once per copy;
+  it is generated with `force = true`, so the second copy resets the shared loading state and injects
+  the five scripts again (the counter ends at -5). Wasteful, but in five of six restores BokehJS
+  loaded in about 3 s and both GUIs ran; the one failure (still loading after 20 s, right after a
+  fresh JupyterLab start) did not come back. Avoiding it would mean replacing Bokeh's loader.
 - ~~Stray output (seen 2026-11-30): the cell that calls `iclean.notebook(...)` ends with the repr
   `<cubevis.bokeh.transport._low_level_transport.CommsTransport._display_bridge.<locals>.CommBridge
   object at 0x...>` -- something returns the bridge where Jupyter prints it.~~ **Done 2026-12-02:**

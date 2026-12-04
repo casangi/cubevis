@@ -29,9 +29,15 @@
 from __future__ import absolute_import
 from uuid import uuid4
 from cubevis import exe
+{#- entry: the method whose signature the layer copies (sync_layers YAML
+    template vars; default __init__).  vispanel takes VisibilityPlotter.panel
+    (2026-12-03): the layer calls <class>.<entry>(...) instead of the class. #}
+{%- set _entry = entry | default('__init__') %}
+{%- set _m = methods[_entry] %}
+{%- set _ctor = class_name ~ ('' if _entry == '__init__' else '.' ~ _entry) %}
 {%- set _typing_names = ['Any', 'Callable', 'ClassVar', 'Dict', 'Final', 'Generic', 'List', 'Literal', 'Optional', 'Protocol', 'Sequence', 'Set', 'Tuple', 'Type', 'TypeVar', 'Union'] %}
 {%- set _ns = namespace(needed=[]) %}
-{%- for arg in methods['__init__'].args %}
+{%- for arg in _m.args %}
 {%- for tname in _typing_names %}
 {%- if tname in arg.type and tname not in _ns.needed %}
 {%- set _ns.needed = _ns.needed + [tname] %}
@@ -55,21 +61,21 @@ from {{ app_module }} import {{ class_name }}
 # Parameter validator
 # ---------------------------------------------------------------------------
 # Checks each user-supplied argument against the type annotation from
-# {{ class_name }}.__init__ and raises ValueError for obviously wrong types.
+# {{ class_name }}.{{ _entry }} and raises ValueError for obviously wrong types.
 # The check is intentionally permissive: None is accepted for any Optional[X]
 # or X | None parameter; complex/unknown annotation strings pass through
 # unchecked.  This catches gross misuse (e.g. passing an int where a str is
 # required) before the task is dispatched.
 
 def _validate_params(
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
         {{ arg.name }},
 {%- endfor %}
 ):
     import re as _re
 
     _type_map = {
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
 {%- if arg.validator_override %}
         '{{ arg.name }}': '{{ arg.validator_override }}',   # override
 {%- else %}
@@ -139,17 +145,17 @@ def _validate_params(
                     f"got {type(value).__name__} ({value!r})"
                 )
 
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
     _check('{{ arg.name }}', {{ arg.name }}, _type_map['{{ arg.name }}'])
 {%- endfor %}
 
 
 def _{{ _obj }}_t(
-        {{ methods['__init__'].arguments | strip_self | strip_layer | wrap_args(8) }},
+        {{ _m.arguments | strip_self | strip_layer | wrap_args(8) }},
 ):
-    _app = {{ class_name }}(
+    _app = {{ _ctor }}(
         # user-supplied arguments
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
         {{ arg.name }} = {{ arg.name }},
 {%- endfor %}
 {%- if layer_values %}
@@ -180,16 +186,16 @@ def _{{ _obj }}_t(
 
 class _{{ _obj }}:
     r"""
-    {{ docstring | strip_quotes }}
+    {{ (docstring if _entry == "__init__" else _m.docstring) | strip_quotes }}
     """
     _info_group_ = """{{ info_group }}"""
     _info_desc_  = """{{ info_desc }}"""
 
     def __call__(
             self,
-            {{ methods['__init__'].arguments | strip_self | strip_layer | wrap_args(12) }},
-    ){% if _nb %} -> {{ class_name }}{% else %} {{ methods['__init__'].returntype }}{% endif %}:
-{%- set _ds = methods['__init__'].docstring | strip_quotes | trim %}
+            {{ _m.arguments | strip_self | strip_layer | wrap_args(12) }},
+    ){% if _nb %} -> {{ class_name }}{% else %} {{ _m.returntype }}{% endif %}:
+{%- set _ds = _m.docstring | strip_quotes | trim %}
 {%- if _ds %}
         """{{ _ds }}"""
 {%- endif %}
@@ -200,14 +206,14 @@ class _{{ _obj }}:
         _start_log, _end_log, _except_log = _task_logging()
 
         _validate_params(
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
             {{ arg.name }} = {{ arg.name }},
 {%- endfor %}
         )
         _logging_state_ = _start_log(
             '{{ _obj }}',
             [
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
                 '{{ arg.name }}=' + repr({{ arg.name }}),
 {%- endfor %}
             ],
@@ -215,7 +221,7 @@ class _{{ _obj }}:
         task_result = None
         try:
             task_result = _{{ _obj }}_t(
-{%- for arg in methods['__init__'].args if not arg.is_self and not arg.is_star and not arg.is_layer %}
+{%- for arg in _m.args if not arg.is_self and not arg.is_star and not arg.is_layer %}
                 {{ arg.name }} = {{ arg.name }},
 {%- endfor %}
             )

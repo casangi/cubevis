@@ -4,7 +4,8 @@ kernel -- but record the page URL instead of opening a browser.
     python serve.py ms=<path> [VisibilityPlotter key=value ...]
 
 Values "True"/"False" become booleans; everything else is passed as a
-string, as the task's string arguments are.  `live.sh` runs this with
+string, as the task's string arguments are.  APP=panel serves one panel
+(``VisibilityPlotter.panel``, the vispanel task) instead of the app.  `live.sh` runs this with
 BROWSER pointing at `record_url.sh`, which writes the URL to url.txt.
 
 CVDEBUG=<logger>[,<logger>...] sets those loggers to DEBUG, e.g.
@@ -54,7 +55,12 @@ if _block > 0:
         _time.sleep(_block)
         return await _orig_plot_b(self, msg, context=context)
     VisibilityPlotter._handle_plot = _block_plot
-app = VisibilityPlotter(headless=False, enable_flagging=True, **kw)
+# APP=panel (2026-12-03): one panel, as the vispanel task builds it
+# (VisibilityPlotter.panel; no flagging).
+if os.environ.get("APP") == "panel":
+    app = VisibilityPlotter.panel(headless=False, **kw)
+else:
+    app = VisibilityPlotter(headless=False, enable_flagging=True, **kw)
 ctx = exe.Context(exe.Mode.SYNC)
 ui, task = app(ctx, uuid4())
 ui.show()

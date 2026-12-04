@@ -4,7 +4,8 @@
 
 The cell is what users are told to write (``visplot.notebook(...)``, the
 generated notebook layer); ENTRY=class makes it construct VisibilityPlotter
-directly instead.
+directly instead; ENTRY=vispanel writes ``vispanel.notebook(...)`` (one
+panel), with VPKW as its further arguments.
 """
 import os, sys
 import nbformat as nbf
@@ -24,6 +25,12 @@ nb.cells = [nbf.v4.new_code_cell(
     + ("from cubevis.toolbox.visplot import VisibilityPlotter\n"
        f"vp = VisibilityPlotter(ms={ms!r})\n"
        if os.environ.get("ENTRY") == "class" else
+       # ENTRY=vispanel (2026-12-03): one panel; VPKW adds its arguments,
+       # e.g. VPKW="kind='scatter', scatter_x='uvdist'"
+       "from cubevis import vispanel\n"
+       f"vp = vispanel.notebook(ms={ms!r}"
+       + (", " + os.environ["VPKW"] if os.environ.get("VPKW") else "") + ")\n"
+       if os.environ.get("ENTRY") == "vispanel" else
        "from cubevis import visplot\n"
        f"vp = visplot.notebook(ms={ms!r})\n")
     + "vp.show()")]

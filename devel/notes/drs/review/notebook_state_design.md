@@ -481,6 +481,40 @@ a notebook. Open: a separate entry point, or a minimal-chrome mode of
 list: `visplot.notebook()` via a `visplot_notebook` layer, toolbar width,
 Output View sharing the comm, stray "Bokeh is not defined").
 
+**Decided and built (2026-12-03, step 1-2 of 4): `vispanel`.** A panel mode
+of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
+
+* **Entry and layers.** `VisibilityPlotter.panel(...)` (classmethod) carries
+  the panel's signature -- about 45 of visplot's arguments, same names and
+  defaults (`test_vispanel.py` pins that), plus `height` (one panel's
+  `row_height`); none of layout/grid/iteration/flagging. It returns a
+  `_VisibilityPanel`, a subclass whose `_panel_mode = True`, so `__init__`
+  and visplot's layers are unchanged. `sync_layers` gained `entry:` (the
+  method a layer copies and calls); three layers are generated from
+  `panel`: `vispanel(...)` (a tab), `vispanel.notebook(...)`, the casashell
+  `vispanel` with `inp()`. `from cubevis import vispanel` works as visplot.
+  The two-panel presets (spectrum, timeseries) are refused.
+* **Build.** Phases 1-2c as the app; `_build_panel_view()` replaces
+  `_build_gui()`: slot A's active panel's own `layout` (figure, cursor
+  readout, legend, colorbar filled once) and a one-line status (file and
+  selection; `_status_text` drops "Layout" in panel mode). Pan/zoom and
+  hover go over the panel's own comm. Flagging off (visplot's until users
+  ask). The notebook box is the cell's width and the panel's height
+  (`_panel_view_height`). In a tab: the same, on the dark page.
+* **Export.** `plotfile=` is visplot's headless path unchanged (direct, no
+  Bokeh). `p.export(path)` draws the panel as the browser last showed it:
+  `VisibilityPlot._handle_rerender` records `_last_viewport` (the browser's
+  ranges never reach Python otherwise), `rerender()`/`update_axes()` clear
+  it, and `_export_png(viewports=...)` passes it to `render_result`.
+* **Not yet.** Step 3: the companion (the picture saved with the notebook)
+  is off in panel mode (`_companion_on`), to come from the panel's own PNG
+  export, kernel side. Step 4: the gear's one-panel tab (it already holds
+  X/Y, quantity, colormap, averaging, gaps) with an Apply of its own. The
+  colorbar is filled at build only.
+* **Checked** with the harnesses: JupyterLab (`ENTRY=vispanel`): renders,
+  fits the cell, re-renders on zoom, `export()` after a zoom draws the
+  zoomed range; tab (`APP=panel`): renders, no page errors.
+
 ## Order
 
 1. iclean reattach: niter etc. on reconnect (case A, iclean). **Done 2026-11-25.**

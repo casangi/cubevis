@@ -3580,6 +3580,10 @@ def parse_exprange(value) -> object:
     return sorted(pages)
 
 
+# Panel mode's status line (vispanel), px.
+_PANEL_STATUS_HEIGHT = 22
+
+
 class VisibilityPlotter:
     """Combined raster + scatter visibility inspection and flagging tool.
 
@@ -4024,6 +4028,10 @@ class VisibilityPlotter:
     back to ``self``.
     """
 
+    # Panel mode (VisibilityPlotter.panel, the vispanel task, 2026-12-03):
+    # True in _VisibilityPanel, which builds one panel and none of the app.
+    _panel_mode = False
+
     def __init__(
         self,
         *,
@@ -4252,7 +4260,10 @@ class VisibilityPlotter:
         with self._closing_on_error():
             self._build_panels()
         self._style_panel_figures()
-        self._build_gui()
+        if self._panel_mode:
+            self._build_panel_view()
+        else:
+            self._build_gui()
 
     # ------------------------------------------------------------------ #
     # Resource lifecycle                                                   #
@@ -5690,6 +5701,64 @@ class VisibilityPlotter:
                 "poor until you do.", exc,
             )
 
+    def _build_panel_view(self) -> None:
+        """Phase 3 in panel mode (``panel()``, the vispanel task, 2026-12-03):
+        slot A's active panel and nothing around it.
+
+        The panel's own ``layout`` is the figure and its info column (cursor
+        readout, legend, colorbar); pan/zoom re-render and hover go over the
+        panel's own comm handlers, so none of ``_build_gui`` is needed -- no
+        sidebar, toolbar, gear, status bar, flag callbacks or page
+        snapshot.  The colorbar is filled once here (``colorbar_html`` is
+        on demand: a raster's costs a histogram of the aggregation).  The
+        control pipe's handlers (``_build_comm``) stay registered; nothing
+        on this page sends to them.
+        """
+        panel = self._panel_view_panel()
+        try:
+            panel._update_colorbar()            # fills the info column's Div
+        except Exception:                                   # noqa: BLE001
+            log.debug("panel view: colorbar failed", exc_info=True)
+        if self._theme == "dark":
+            # a browser tab's page around the panel (a notebook keeps its own)
+            self._app_context.add_init_script(
+                code="document.body.style.background = '#181825';"
+                     "document.documentElement.style.background = '#181825';",
+                description="dark page background",
+            )
+        # One status line under the panel: the file and what was read
+        # (the app's status bar; the figure's title names the axes).
+        self._status_div = Div(
+            text=self._status_text(), sizing_mode="stretch_width",
+            height=_PANEL_STATUS_HEIGHT,
+            styles={"font-size": "11px", "padding": "2px 8px",
+                    "color": "var(--cv-info-fg, #cdd6f4)" if self._theme == "dark" else "#444",
+                    "white-space": "nowrap", "overflow": "hidden",
+                    "text-overflow": "ellipsis"},
+        )
+        self._app_context.ui = column(panel.layout, self._status_div,
+                                      sizing_mode="stretch_width")
+
+    def _panel_view_height(self) -> int:
+        """Panel mode's notebook box: the figure's height and its info
+        column's items as built (cursor readout; legend and colorbar when
+        shown), with the column's gaps (``info_panel.ITEM_HEIGHTS``)."""
+        from .info_panel import ITEM_HEIGHTS
+        panel = self._panel_view_panel()
+        fig = getattr(panel, "figure", None)
+        h = (int(getattr(fig, "height", None) or 500) + ITEM_HEIGHTS["cursor"]
+             + _PANEL_STATUS_HEIGHT)
+        for name, div in (("legend", getattr(panel, "_legend_content", None)),
+                          ("colorbar", getattr(panel, "_colorbar_content", None))):
+            if div is not None and div.visible:
+                h += ITEM_HEIGHTS[name]
+        return h + 24
+
+    def _panel_view_panel(self):
+        """The one panel object panel mode shows: slot A's, of its kind."""
+        slot = self._slots[0]
+        return slot.raster if slot.kind == "raster" else slot.scatter
+
     def _build_gui(self) -> None:
         """Phase 3 (GUI only): toolbar sync, flag callbacks, layout."""
         # ------------------------------------------------------------------ #
@@ -5949,6 +6018,106 @@ for (const dt of other.tools) {
     # Public entry point                                                       #
     # ====================================================================== #
 
+    @classmethod
+    def panel(
+        cls,
+        *,
+        vis:              Optional[str] = None,
+        ms:               Optional[str] = None,
+        ps:               Optional[str] = None,
+        backend:          str           = "auto",
+        remote_endpoint:  Optional[str] = None,
+        kernel_name:      Optional[str] = None,
+        field:            str           = "",
+        spw:              str           = "",
+        antenna:          str           = "",
+        scan:             str           = "",
+        timerange:        str           = "",
+        uvrange:          str           = "",
+        correlation:      str           = "",
+        datacolumn:       str           = "data",
+        autocorr:         str           = "exclude",
+        kind:             Optional[str] = None,
+        preset:           Optional[str] = None,
+        raster_y:         Optional[str] = None,
+        raster_x:         Optional[str] = None,
+        raster_qty:       Optional[str] = None,
+        raster_corr:      str           = "auto",
+        scatter_x:        Optional[str] = None,
+        scatter_y:        Optional[str] = None,
+        averaging:        str           = "vector",
+        baseline_order:   str           = "number",
+        baseline_combine: str           = "mean",
+        detrend:          bool          = True,
+        stat_time_window                = "auto",
+        stat_chan_window                = "off",
+        scatter_avg_time                = "off",
+        scatter_avg_chan                = "off",
+        time_gaps:        Optional[str] = None,
+        freq_gaps:        Optional[str] = None,
+        time_labels:      Optional[str] = None,
+        time_range:       tuple[float, float] | list[float] | None = None,
+        freq_range:       tuple[float, float] | list[float] | None = None,
+        uvdist_range:     tuple[float, float] | list[float] | None = None,
+        height:           int | None    = None,
+        theme:            Optional[str] = None,
+        raster_cmap:      Optional[str] = None,
+        scatter_cmap:     Optional[str] = None,
+        headless:         bool          = False,
+        transport:        str           = "auto",
+        plotfile:         Optional[str] = None,
+        frame_cache_mb:   Optional[float] = None,
+        prefs:            str | dict | bool | None = None,
+    ) -> "VisibilityPlotter":
+        """One raster or scatter plot panel of visibility data.
+
+        The panel of ``visplot`` on its own: a figure with its colorbar and
+        a status line, panning, zooming and hover, and the panel's settings
+        (axes, quantity, scaling, averaging).  Which data is read
+        (``field``, ``spw``, ``antenna``, ...) is given here; to read other
+        data, call it again (in a notebook, run the cell again).  No
+        sidebar, iteration, grid, or flagging: that is ``visplot``.
+
+        ``kind`` picks a raster or a scatter panel; a ``preset`` with one
+        panel (``"vplot"``, ``"waterfall"``, ...) gives its axes.
+        ``height`` is the panel's height in pixels (its width is the
+        cell's, or the browser tab's).  ``plotfile`` writes a PNG with no
+        GUI.  The other arguments are ``visplot``'s.
+
+        Used by the ``vispanel`` task layers (``sync_layers``: this method
+        is their ``entry``).  Returns a ``VisibilityPlotter`` in panel mode.
+        """
+        if preset in _PAIR_PRESETS:
+            raise ValueError(
+                f"preset={preset!r} shows two panels (use "
+                f"visplot(preset={preset!r}) for them); one-panel presets: "
+                + ", ".join(sorted(_PRESETS)))
+        if height is not None and (isinstance(height, bool) or not isinstance(height, int)
+                                   or height <= 0):
+            raise ValueError(f"height must be a positive number of pixels, not {height!r}")
+        return _VisibilityPanel(
+            vis=vis, ms=ms, ps=ps, backend=backend,
+            remote_endpoint=remote_endpoint, kernel_name=kernel_name,
+            field=field, spw=spw, antenna=antenna, scan=scan,
+            timerange=timerange, uvrange=uvrange, correlation=correlation,
+            datacolumn=datacolumn, autocorr=autocorr,
+            kind=kind, preset=preset,
+            raster_y=raster_y, raster_x=raster_x, raster_qty=raster_qty,
+            raster_corr=raster_corr, scatter_x=scatter_x, scatter_y=scatter_y,
+            averaging=averaging, baseline_order=baseline_order,
+            baseline_combine=baseline_combine, detrend=detrend,
+            stat_time_window=stat_time_window, stat_chan_window=stat_chan_window,
+            scatter_avg_time=scatter_avg_time, scatter_avg_chan=scatter_avg_chan,
+            time_gaps=time_gaps, freq_gaps=freq_gaps, time_labels=time_labels,
+            time_range=time_range, freq_range=freq_range, uvdist_range=uvdist_range,
+            row_height=height, theme=theme,
+            raster_cmap=raster_cmap, scatter_cmap=scatter_cmap,
+            headless=headless, transport=transport, plotfile=plotfile,
+            frame_cache_mb=frame_cache_mb, prefs=prefs,
+            # one panel, no flagging (flagging is visplot's, 2026-12-03)
+            layout="one", pin_layout=True, enable_flagging=False,
+        )
+
     def show(self, redisplay: bool = False) -> "Showable":
         """Display the plotter in a Jupyter notebook cell.
 
@@ -5982,14 +6151,21 @@ for (const dt of other.tools) {
             return future_holder[0]
 
         # The cell's width: the toolbar wraps and the panels follow
-        # (a fixed 1200 px was cut off on the right, 2026-12-02).
+        # (a fixed 1200 px was cut off on the right, 2026-12-02).  Panel
+        # mode: as high as the panel (figure and its info column).
+        _nb_height = {}
+        if self._panel_mode:
+            _nb_height = {"notebook_height": self._panel_view_height()}
         self._showable = Showable(
             app_context, startup, get_future,
             notebook_sizing="stretch_width",
-            name="visibility-plotter-jpy",
+            name="visibility-panel-jpy" if self._panel_mode else "visibility-plotter-jpy",
+            **_nb_height,
         )
         from cubevis.utils import is_colab
-        self._companion_on = not is_colab()
+        # The companion (picture and state saved with the notebook) needs the
+        # app's page snapshot; panel mode has none yet (2026-12-03).
+        self._companion_on = not is_colab() and not self._panel_mode
         if self._companion_on:
             self._saved_view = self._find_saved_view()
             self._showable.set_companion(
@@ -6077,7 +6253,8 @@ for (const dt of other.tools) {
         )
 
     def _export_png(self, *, plotfile=None, nrows=None, ncols=None,
-                    theme=None, dpi=100, layout=None, selection=None, exprange=None):
+                    theme=None, dpi=100, layout=None, selection=None, exprange=None,
+                    viewports=None):
         """Render the current configuration to a PNG; return its path.
 
         Re-queries only when *selection* actually changes something --
@@ -6126,7 +6303,10 @@ for (const dt of other.tools) {
             # the cached aggregations.
             self.set_theme(theme)
 
-        rendered = [p.render_result() for p in panels]
+        # viewports: one (x0, x1, y0, y1) or None per panel (vispanel's
+        # export(): the view the browser last drew); None: full extent.
+        vps = list(viewports or ()) + [None] * len(panels)
+        rendered = [p.render_result(vp) for p, vp in zip(panels, vps)]
 
         path = (str(plotfile or "").strip()
                 or (getattr(self, "_plotfile", None) or "")
@@ -8392,8 +8572,11 @@ cvApplySelectionText(
                 vw_note += (f"<br><span style='color:#f38ba8'>⚠ Panel {slot.id}: "
                             f"{_html.escape(err)}</span>"
                             + _helptext.marker("vp-memory-guard"))
+        # Panel mode (vispanel, 2026-12-03): no layout to name; one line.
+        head = (f"<b>{fname}</b>  |  " if self._panel_mode
+                else f"<b>{fname}</b>  |  Layout: {layout_label}<br>")
         return (
-            f"<b>{fname}</b>  |  Layout: {layout_label}<br>"
+            head +
             f"{field}  |  {spw}  |  {antenna}{narrowed}  |  Col: {col}{flag_note}"
             f"{vw_note}"
         )
@@ -14027,3 +14210,26 @@ if (x != null && !isNaN(x)) {
             styles={"overflow": "hidden", "background": "#181825"},
         )
         return self._status_col
+
+
+class _VisibilityPanel(VisibilityPlotter):
+    """A ``VisibilityPlotter`` in panel mode (``VisibilityPlotter.panel``,
+    the ``vispanel`` task): one panel and none of the app around it.  A
+    subclass rather than an ``__init__`` argument, so ``visplot``'s
+    signature -- and the layers generated from it -- stay as they are."""
+    _panel_mode = True
+
+    def export(self, plotfile: Optional[str] = None, *, theme: Optional[str] = None,
+               dpi: int = 100) -> str:
+        """Write the panel as a PNG (matplotlib; no browser needed) and
+        return its path.
+
+        What is drawn is the panel as last rendered: after pan/zoom in the
+        browser, the view it was re-rendered at.  ``plotfile`` defaults to
+        a name made from the data and the panel; ``theme`` (``"dark"`` /
+        ``"light"``) re-shades without reading the data again.
+        """
+        panel = self._panel_view_panel()
+        return self._export_png(plotfile=plotfile, theme=theme, dpi=dpi,
+                                viewports=[getattr(panel, "_last_viewport", None)])
+

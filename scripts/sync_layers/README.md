@@ -156,6 +156,20 @@ Two `vars` change what the casatask template renders (2026-12-01):
   output -- the notebook layer uses the notebook's transport (`'auto'`)
   where the task forces `'websocket'`.
 
+One more changes what both templates read (2026-12-03):
+
+* `entry: <method>` names the method whose signature, docstring and
+  arguments the layer copies (default `__init__`), and the layer calls
+  `<Class>.<method>(...)` instead of `<Class>(...)`.  The method must be
+  listed under the source's `methods`.  `vispanel` uses
+  `entry: panel` (`VisibilityPlotter.panel`, a classmethod returning a
+  `VisibilityPlotter` in panel mode): one source class, two tasks, each
+  with its own signature.  Its short parameter descriptions still come from
+  the class docstring by name; the generated class docstring is the entry
+  method's.  Give `layer_values` with such an entry when the source's
+  `layer_args` name arguments the method does not take (vispanel's leave out
+  `enable_flagging`).
+
 ---
 
 ## Template variables

@@ -24,10 +24,13 @@ sources:
       kernel_name: 'Remote kernel to run data access/rendering on (cubevis.remote).'
       time_gaps:   'Gaps on a Time axis (between scans): shown, or closed (removed).'
       freq_gaps:   'Gaps on a frequency axis (between spectral windows): shown, or closed (removed).'
+      height:      "The panel's height in pixels (vispanel)."
     methods:
       - __init__
       - __call__
       - show
+      # vispanel's entry (2026-12-03): one panel of visplot on its own
+      - panel
 
 templates:
   - input:  templates/casatask_layer.py.j2
@@ -67,6 +70,52 @@ templates:
       prefs_module: cubevis.toolbox.visplot.prefs
       info_group: visualization, information,editing, manipulation
       info_desc:  A plotter/interactive flagger for visibility data
+
+  # vispanel (2026-12-03): one raster or scatter panel on its own.  `entry`
+  # names the method whose signature the layer copies and calls
+  # (VisibilityPlotter.panel; default __init__).  layer_values are given here
+  # because the source's include enable_flagging, which panel() does not
+  # take (it builds the panel without flagging).
+  - input:  templates/casatask_layer.py.j2
+    output: cubevis/private/casatasks/vispanel.py
+    vars:
+      task_name:  vispanel
+      entry:      panel
+      app_module: cubevis.toolbox.visplot.visibility_plotter
+      info_group: visualization, information
+      info_desc:  One raster or scatter plot panel of visibility data
+      layer_values:
+        remote_endpoint: None
+        headless: False
+        transport: "'websocket'"
+
+  - input:  templates/casatask_layer.py.j2
+    output: cubevis/private/casatasks/vispanel_notebook.py
+    vars:
+      task_name:  vispanel
+      entry:      panel
+      notebook:   true
+      app_module: cubevis.toolbox.visplot.visibility_plotter
+      info_group: visualization, information
+      info_desc:  One raster or scatter plot panel of visibility data, in a notebook cell
+      layer_values:
+        remote_endpoint: None
+        headless: False
+        transport: "'auto'"
+
+  - input:  templates/casashell_layer.py.j2
+    output: cubevis/private/casashell/vispanel.py
+    vars:
+      task_name:  vispanel
+      entry:      panel
+      app_module: cubevis.toolbox.visplot.visibility_plotter
+      prefs_module: cubevis.toolbox.visplot.prefs
+      info_group: visualization, information
+      info_desc:  One raster or scatter plot panel of visibility data
+      layer_values:
+        remote_endpoint: None
+        headless: False
+        transport: "'websocket'"
 
 # Tasks that the published documentation includes text from (the task-doc and
 # task-params directives, docs/source/extensions/pydoc_include.py) but whose

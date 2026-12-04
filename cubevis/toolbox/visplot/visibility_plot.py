@@ -789,6 +789,11 @@ class VisibilityPlot(Model):
         self._info_div: Optional[Div] = None
         self._legend_content: Optional[Div] = None
         self._colorbar_content: Optional[Div] = None
+        # The viewport (x0, x1, y0, y1) of the last pan/zoom re-render the
+        # browser asked for, i.e. what it shows; None at full extent.
+        # vispanel's export() draws this (2026-12-03): with no Bokeh server
+        # the browser's ranges never reach Python otherwise.
+        self._last_viewport: Optional[tuple] = None
         self._info_column = None
         self._layout   = None
 
@@ -1083,6 +1088,7 @@ class VisibilityPlot(Model):
         title : str | None
             New figure title.  ``None`` keeps or auto-generates.
         """
+        self._last_viewport = None        # a new render is drawn at full extent
         changed = False
         if y_dim is not None and y_dim != self._y_dim:
             self._y_dim = y_dim;  changed = True
@@ -1125,11 +1131,13 @@ class VisibilityPlot(Model):
         No args
             Full re-render with the existing selection.
         """
+        self._last_viewport = None        # a new render is drawn at full extent
         if new_selection is not None:
             self._render(new_selection)
         elif x_range is not None or y_range is not None:
             xr = x_range or self._x_range
             yr = y_range or self._y_range
+            self._last_viewport = (xr[0], xr[1], yr[0], yr[1])
             resp = self._do_viewport_rerender(xr[0], xr[1], yr[0], yr[1])
             self._image_source.data = {
                 "image": [resp["image"]],
@@ -1805,6 +1813,7 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         x1 = float(message["x1"])
         y0 = float(message["y0"])
         y1 = float(message["y1"])
+        self._last_viewport = (x0, x1, y0, y1)
         if self._flag_stale and getattr(self, "_selection", None) is not None:
             # Pending flags changed since this panel's data were read: re-read
             # at full extent (rebuilding cached aggregates/references under

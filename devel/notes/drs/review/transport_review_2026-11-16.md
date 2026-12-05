@@ -797,3 +797,31 @@ cannot be cancelled or pinged; the only stop is killing the process.
 Tests worth adding alongside (all can run without a browser, against `CommMgr` with a fake websocket):
 connect-then-drop before `initialize`; garbage first frame; second connection while the first is healthy;
 replayed request id while the original is still running; reply sent across a reconnect.
+
+## 9. Added after the review: a tab whose Python has ended (2026-12-04)
+
+Not in the review: a task's tab (visplot, vispanel, iclean, gridplot) left open after its Python
+finished kept reconnecting with backoff, paused after 10 attempts, and resumed on focus -- with no
+sign on the page that anything was wrong. A clean end and a dropped connection looked the same.
+
+- **Python says so.** `WebSocketTransport.end_session()` sends `__ended__` and closes with
+  `ENDED_CLOSE_CODE` (4003), as `supersede()`/`__refused__` do. `CommMgr.shutdown()` calls it before
+  closing; an atexit hook (`CommMgr._watch_exit`, `_tell_page_at_exit`) calls it when the process ends
+  -- a kernel shut down or restarted never reaches `shutdown()` -- on the WebSocket server's loop:
+  handed over if it runs in another thread, run on it if it has stopped in this one (an exiting
+  kernel), at most 1.5 s. Its server's own close (websockets `Server.close`: Done, Ctrl-C, the task
+  returning) sends 1001, which the page takes the same way unless the page itself is leaving
+  (`pageLeaving`, set on pagehide).
+- **The page.** `onEnded()` stops reconnecting, `AppState.STOPPED`, and shows "Session ended" with
+  "Keep viewing" (which leaves a thin strip, so the plots can still be read). In a notebook output it
+  shutters the GUI instead (a full-window notice would cover the notebook); comms get no `__ended__`.
+- **No word (a crash, `kill -9`).** After `LOST_STRIP_AFTER` (3) failed reconnects, about 7 s, a thin
+  strip says "Lost connection to Python; retrying"; at the 10-attempt pause, "Python isn't answering;
+  the session may have ended". It keeps retrying and never claims the session ended: a laptop waking
+  from sleep looks the same until its Python answers (the no-timeout rule, #35). A tab's socket is
+  always to 127.0.0.1, so a remote session's link going away is not this.
+- **Checked:** `visplot_headless/examples/tab_end.py` (SIGINT: notice in < 3 s via 1001; SIGKILL:
+  strip at ~7 s, still retrying); `jupyterlab_headless/examples/task_tab_kernel_end.py` (a `vispanel`
+  task from a cell, kernel shut down / restarted: notice in < 2 s, via `__ended__` 4003 from the
+  atexit hook). Tests: `tests/manual/visplot/test_session_end.py`.
+

@@ -113,6 +113,10 @@ export namespace CommMgr {
 
 export interface CommMgr extends CommMgr.Attrs {}
 
+// Failed reconnects in a row before a tab says it lost its Python
+// (showLostStrip, 2026-12-04): about 7 s with the backoff (1, 2, 4 s).
+const LOST_STRIP_AFTER = 3
+
 /**
  * Communications Manager - Bokeh Model
  * 
@@ -384,6 +388,7 @@ export class CommMgr extends Model {
             // Reset reconnect counter on successful connection
             this.reconnectAttempts = 0
             this.reconnectDelay = 1000
+            this.hideStrip()
 
             console.debug("WebSocket connected successfully")
 
@@ -564,7 +569,16 @@ export class CommMgr extends Model {
                 `will retry when the tab regains focus or the network returns`
             )
             this.state = AppState.ERROR
+            this.showLostStrip(
+                "Python isn't answering; the session may have ended. " +
+                "This tab tries again when it is focused.")
             return
+        }
+        // A few attempts in a row have failed: say so, without claiming the
+        // session ended -- a laptop waking from sleep looks the same until
+        // its Python answers (2026-12-04).
+        if (this.reconnectAttempts >= LOST_STRIP_AFTER) {
+            this.showLostStrip("Lost connection to Python; retrying\u2026")
         }
 
         // Clear any existing timer
@@ -702,6 +716,114 @@ export class CommMgr extends Model {
             "The session this page belongs to is no longer running. What it " +
             "shows stays as it was; run the task again for a new session."
         )
+    }
+
+    /**
+     * Python ended the session (2026-12-04): an `__ended__` message, close
+     * code ENDED_CLOSE_CODE, or 1001 ("going away", sent when its server
+     * shuts down -- a Done, Ctrl-C, or the task returning).  A tab left
+     * open after its Python finished used to keep reconnecting with no sign
+     * that anything was wrong.  Stop reconnecting and say so; "Keep
+     * viewing" leaves a thin strip, so what the page shows can still be
+     * read.  In a notebook output the GUI is shuttered as when no kernel
+     * answers, not veiled: a full-window notice would cover the notebook.
+     */
+    onEnded(why: string = ""): void {
+        if (this.state === AppState.STOPPED || this.superseded) {
+            return
+        }
+        console.log(`CommMgr: Python ended the session${why ? " (" + why + ")" : ""}`)
+        this.shouldReconnect = false
+        if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+        }
+        this.state = AppState.STOPPED
+        this.hideStrip()
+        if (this.inNotebook()) {
+            this.disableShowable("Session ended \u2014 run the cell again to restart")
+            return
+        }
+        this.showNotice(
+            "Session ended",
+            "Python has finished this session. What the page shows stays as " +
+            "it was but no longer updates; run the task again for a new session.",
+            {
+                label: "Keep viewing",
+                title: "Close this notice; the page stays as it is",
+                onClick: () => {
+                    this.hideSupersededNotice()
+                    this.showStrip("Session ended; this page no longer updates.")
+                },
+            }
+        )
+    }
+
+    /** This page is a notebook output (JupyterLab, classic, an Output View). */
+    private inNotebook(): boolean {
+        if (this.activeTransportType === 'jupyter' || this.activeTransportType === 'colab') {
+            return true
+        }
+        return typeof document !== "undefined" &&
+            document.querySelector(".jp-OutputArea, .output_area, .jp-LinkedOutputView") !== null
+    }
+
+    private disableShowable(message: string): void {
+        const roots = this.document?.all_roots ?? this.document?.roots() ?? []
+        for (const root of roots) {
+            if ((root as any).type === "cubevis.bokeh.models._showable.Showable") {
+                (root as any).disabled_message = message;
+                (root as any).disabled = true
+                return
+            }
+        }
+    }
+
+    /** The soft notice of a lost connection: tab pages only. */
+    private showLostStrip(text: string): void {
+        if (this.activeTransportType !== 'websocket' || this.inNotebook()) {
+            return
+        }
+        this.showStrip(text)
+    }
+
+    private stripId(): string {
+        return `cv-strip-${this.comm_mgr_id}`
+    }
+
+    /**
+     * A thin notice at the top of the window that blocks nothing: the lost
+     * connection while it retries, or "Session ended" once the full notice
+     * is dismissed.  Shown again with new text, it is updated in place.
+     */
+    private showStrip(text: string): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        let strip = document.getElementById(this.stripId())
+        if (!strip) {
+            strip = document.createElement("div")
+            strip.id = this.stripId()
+            strip.className = "cv-strip"
+            strip.setAttribute("role", "status")
+            strip.style.cssText = [
+                "position:fixed", "top:6px", "left:50%", "transform:translateX(-50%)",
+                "z-index:2147482000", "padding:4px 12px", "border-radius:6px",
+                "background:#45475a", "color:#f9e2af", "border:1px solid #585b70",
+                "font:12px system-ui,-apple-system,'Segoe UI',sans-serif",
+                "box-shadow:0 2px 8px rgba(0,0,0,0.35)", "pointer-events:none",
+            ].join(";")
+            document.body.append(strip)
+        }
+        strip.textContent = text
+    }
+
+    private hideStrip(): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        const strip = document.getElementById(this.stripId())
+        if (strip) strip.remove()
     }
 
     private supersededNoticeId(): string {

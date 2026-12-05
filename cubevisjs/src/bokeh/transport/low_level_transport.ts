@@ -101,6 +101,13 @@ export const SUPERSEDED_CLOSE_CODE = 4001
 // REFUSED_CLOSE_CODE in cubevis/bokeh/transport/_low_level_transport.py.
 // Python sends `__refused__` first; either one stops this page reconnecting.
 export const REFUSED_CLOSE_CODE = 4002
+// Python ended the session (2026-12-04): ENDED_CLOSE_CODE in
+// cubevis/bokeh/transport/_low_level_transport.py, after an `__ended__`
+// message.  1001 (going away) is what its server sends every open socket
+// when it shuts down (websockets' Server.close: a Done, Ctrl-C, the task
+// returning), so it means the same when Python sends it.
+export const ENDED_CLOSE_CODE = 4003
+const GOING_AWAY = 1001
 
 export class WebSocketTransport implements TransportBase {
     private websocket?: WebSocket
@@ -136,6 +143,9 @@ export class WebSocketTransport implements TransportBase {
     liveness: number = 0
     private runResolve?: () => void
     private wakeListenersAttached: boolean = false
+    // Set on pagehide: a 1001 then is this page leaving, not Python
+    // ending the session (onclose, 2026-12-04).
+    private pageLeaving: boolean = false
 
     constructor(
         private comm_mgr: CommMgr,
@@ -381,6 +391,7 @@ export class WebSocketTransport implements TransportBase {
     }
 
     private sendGoodbye = (): void => {
+        this.pageLeaving = true
         if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
             return
         }
@@ -533,6 +544,12 @@ export class WebSocketTransport implements TransportBase {
                             this.comm_mgr.onSuperseded()
                             return
                         }
+                        // Python ended the session; the close that follows
+                        // (ENDED_CLOSE_CODE) says the same.
+                        if (data && data.type === "__ended__") {
+                            this.comm_mgr.onEnded(String(data.reason ?? ''))
+                            return
+                        }
 
                         // Any inbound traffic at all proves the socket is alive,
                         // so an outstanding pong deadline can be stood down.
@@ -561,6 +578,9 @@ export class WebSocketTransport implements TransportBase {
                     this.comm_mgr.onSuperseded()
                 } else if (event.code === REFUSED_CLOSE_CODE) {
                     this.comm_mgr.onRefused(event.reason)
+                } else if (event.code === ENDED_CLOSE_CODE ||
+                           (event.code === GOING_AWAY && !this.pageLeaving)) {
+                    this.comm_mgr.onEnded(event.reason || (event.code === GOING_AWAY ? "server closed" : ""))
                 }
                 this.finishRun()
             }

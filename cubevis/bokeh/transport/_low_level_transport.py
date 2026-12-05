@@ -103,6 +103,10 @@ class TransportNotConnectedError(RuntimeError):
 # cubevisjs/src/bokeh/transport/low_level_transport.ts.  Such a page stops
 # reconnecting.  4001 is SUPERSEDED_CLOSE_CODE (_comm_mgr.py).
 REFUSED_CLOSE_CODE = 4002
+# The session ended (2026-12-04): Python sends `__ended__` and closes with
+# this code, so a tab left open stops reconnecting and says so
+# (comm_mgr.ts onEnded).  ENDED_CLOSE_CODE in low_level_transport.ts.
+ENDED_CLOSE_CODE = 4003
 
 
 class HandshakeRefused(Exception):
@@ -581,6 +585,30 @@ class WebSocketTransport(TransportBase):
                 logger.debug(f"Closed WebSocket for {self._comm_mgr_id}")
             except Exception as e:
                 logger.error(f"Error closing WebSocket: {e}")
+            finally:
+                self._connected = False
+                self._initialized = False
+        self._closed = True
+
+    async def end_session(self, reason: str = "") -> None:
+        """Tell the page the session has ended, then close with
+        ENDED_CLOSE_CODE: it stops reconnecting and says so instead of
+        retrying for ever (2026-12-04).  The notice goes first, as a
+        message, for the same reason as supersede(): a close code alone can
+        be lost.  Pages before 2026-12-04 ignore both and retry."""
+        from ...utils import serialize
+        if self._closed:
+            return
+        self._should_run = False
+        if self.websocket and self._connected:
+            try:
+                await self.websocket.send(serialize({'type': '__ended__', 'reason': reason}))
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Could not send __ended__: {e}")
+            try:
+                await self.websocket.close(code=ENDED_CLOSE_CODE, reason="session ended")
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Error closing ended WebSocket: {e}")
             finally:
                 self._connected = False
                 self._initialized = False

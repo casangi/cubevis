@@ -61,6 +61,11 @@ if os.environ.get("APP") == "panel":
     app = VisibilityPlotter.panel(headless=False, **kw)
 else:
     app = VisibilityPlotter(headless=False, enable_flagging=True, **kw)
+# live.sh starts this in the background, where a non-interactive shell
+# makes SIGINT ignored: put Python's own handler back, so a test can send
+# the Ctrl-C a user would (an orphaned tab, 2026-12-04).
+import signal
+signal.signal(signal.SIGINT, signal.default_int_handler)
 ctx = exe.Context(exe.Mode.SYNC)
 ui, task = app(ctx, uuid4())
 ui.show()

@@ -45,6 +45,11 @@ def find_palette( name ):
         return None
     return getattr( __palettes, __palette_map[name] )
 
+def raw_palette_name( name ):
+    '''the Bokeh palette name for a pretty name (what a color mapper takes),
+    or None for a name that is not one of the available palettes'''
+    return __palette_map.get( name ) if name else None
+
 @static_vars( raw=None, pretty=None )
 def default_palette( raw=False ):
     '''returns the full name (raw or pretty version)'''

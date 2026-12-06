@@ -195,12 +195,15 @@ class InteractiveCleanUI:
         self.__result_from_gui = None
         self.__history = None                   ### the imager's history, kept at the end (_finish_session)
 
-    def __init__( self, session, user_args, transport='auto' ):
+    def __init__( self, session, user_args, transport='auto', prefs=None ):
         '''``session`` is the imaging layer (``cubevis.imaging.ImagingSession``):
         the imager and the images of each field.  A gclean-like object is
         accepted too and wrapped in a ``LocalImagingSession``.  ``transport`` is
         the ``CommMgr`` transport: 'websocket' for a browser tab, 'auto' for a
-        notebook cell (where the GUI is shown decides, not where Python runs).'''
+        notebook cell (where the GUI is shown decides, not where Python runs).
+        ``prefs``: the preferences to use, as visplot's ``prefs=`` -- None (the
+        user file, then ``$CUBEVIS_PREFS``), a path, a dict or False (built-in
+        defaults only); iclean's are the ``iclean`` group (2026-12-06).'''
 
         ###
         ### With Bokeh 3.2.2, the spectrum and convergence plots extend beyond the edge of the
@@ -216,6 +219,15 @@ class InteractiveCleanUI:
         ### page, which a saved notebook shows where the GUI was.  Off until
         ### InteractiveCleanNotebook turns it on (enable_companion).
         ###
+        ###
+        ### Preferences (2026-12-06): visplot's file and layers (cubevis.toolbox.visplot.prefs),
+        ### the "iclean" group -- the image colormap and channel vs mask statistics.  Read
+        ### where the GUI is built (a remote kernel supplies none of its own).
+        ###
+        from cubevis.toolbox.visplot import prefs as _prefs
+        self._prefs = _prefs.load_prefs( prefs, quiet=True )
+        for problem in self._prefs.problems:
+            logger.warning( f"iclean {problem}" )
         self._companion_subject = user_args.get( 'imagename' )       ### its caption: "iclean of <imagename>"
         self._companion_key = "iclean-" + uuid4( ).hex[:12]
         self._companion_on = False
@@ -406,6 +418,8 @@ class InteractiveCleanUI:
             ### Only the first image should initialize the initial convergence state
             ###
             imdetails['gui']['cube'] = CubeMask( self._clean['session'].cube( imid ), mask=imdetails['path']['mask'],
+                                                 palette=self._prefs.get( 'iclean', 'palette' ),
+                                                 statistics=self._prefs.get( 'iclean', 'statistics' ),
                                                  init_script=CustomJS( args=dict( initial_convergence_state=self._init_values["convergence_state"],
                                                                                   clean_ctrl=self._control['iteration'],
                                                                                   name=imid ),
@@ -760,6 +774,12 @@ class InteractiveCleanUI:
         ###
         self._clean_ids['companion'] = str(uuid4( ))
         self._clean['converge']['pipe'].register( self._clean_ids['companion'], self._handle_companion )
+        ###
+        ### "Save my defaults..." (preferences, 2026-12-06): on the convergence pipe too, so a
+        ### save is not held behind a running cycle
+        ###
+        self._clean_ids['save_prefs'] = str(uuid4( ))
+        self._clean['converge']['pipe'].register( self._clean_ids['save_prefs'], self._handle_save_prefs )
 
         ###
         ### The single SHARED help button will be supplied by the first CubeMask...
@@ -1196,7 +1216,39 @@ class InteractiveCleanUI:
     def _create_colormap_adjust( self, imdetails ):
         palette = imdetails['gui']['cube'].palette( reuse=self._cube_palette )
         return column( row( Div(text="<div><b>Colormap:</b></div>",margin=(5,2,5,25)), palette ),
-                       imdetails['gui']['cube'].colormap_adjust( ), sizing_mode='stretch_both' )
+                       imdetails['gui']['cube'].colormap_adjust( ),
+                       self._create_save_prefs( imdetails ), sizing_mode='stretch_both' )
+
+    def _create_save_prefs( self, imdetails ):
+        '''"Save my defaults..." (preferences, 2026-12-06): the colormap and the statistics
+        mode this field shows become the defaults -- in the file in use, or the one typed in
+        *Save to* -- as visplot's button does; only what differs from the layer below is
+        written.'''
+        cube = imdetails['gui']['cube']
+        stats = cube._statistics_mask                 ### None without a mask: not saved
+        result = Div( text="", styles={ 'font-size': '11px', 'white-space': 'normal' }, margin=(2,5,2,25) )
+        ### fixed widths: a stretched field pushed Save past the tab's right edge
+        path_input = TextInput( title="Save to", value=str( self._prefs.save_path or self._prefs.user_path ),
+                                width=290, margin=(0,5,0,25) )
+        go = Button( label="Save", button_type="success", width=60, align='end' )
+        save_row = row( path_input, go, visible=False )
+        open_btn = Button( label="Save my defaults\u2026", button_type="light", width=150, margin=(5,5,2,25) )
+        open_btn.js_on_click( CustomJS( args=dict( save_row=save_row, result=result ),
+                                        code="save_row.visible = !save_row.visible; result.text = ''" ) )
+        go.js_on_click( CustomJS( args=dict( conv_pipe=self._clean['converge']['pipe'],
+                                             save_id=self._clean_ids['save_prefs'],
+                                             palette=cube._palette, stats=stats,
+                                             path_input=path_input, result=result ),
+                                  code='''const msg = { palette: palette ? palette.label : null,
+                                                        path: path_input.value }
+                                          if ( stats ) msg.statistics = stats.label === 'Mask Statistics' ? 'mask' : 'channel'
+                                          result.text = 'Saving\u2026'
+                                          conv_pipe.send( save_id, msg, ( r ) => {
+                                              const ok = r && r.status === 'ok'
+                                              result.text = ( ok ? '\u2713 ' : '\u26a0 ' ) + ( ( r && r.message ) || 'no answer' )
+                                              if ( ok && r.path ) path_input.value = r.path
+                                          } )''' ) )
+        return column( open_btn, save_row, result, sizing_mode='stretch_width' )
 
 
     def _create_control_image_tab( self, imid, imdetails ):
@@ -1492,6 +1544,38 @@ class InteractiveCleanUI:
             self._companion_saved = _companion.stamp( )
             _companion.update_companion( self._companion_bundle( ), self._companion_key )
         return { 'status': 'ok', 'companion': self._companion_on }
+
+    def _handle_save_prefs( self, msg, context=None ):
+        '''"Save my defaults..." (2026-12-06): *msg* has ``palette`` (the colormap menu's
+        name), ``statistics`` (``'channel'`` / ``'mask'``, absent without a mask) and ``path``
+        (empty: the file in use).  Writes the ``iclean`` group only, only what differs from
+        the layer below (``prefs.save_prefs``); says what was written and where, or why not.'''
+        from pathlib import Path
+        from cubevis.toolbox.visplot import prefs as _prefs
+        from cubevis.bokeh.state import default_palette
+        msg = msg if isinstance( msg, dict ) else { }
+        values = { }
+        palette = msg.get( 'palette' )
+        if palette:
+            ### the default colormap is "no choice": later defaults still reach it
+            values['palette'] = None if palette == default_palette( ) else palette
+        if msg.get( 'statistics' ) in _prefs.ICLEAN_STATISTICS:
+            values['statistics'] = msg['statistics']
+        path = msg.get( 'path' ) or self._prefs.save_path or self._prefs.user_path or _prefs.user_prefs_path( )
+        path = Path( path ).expanduser( )
+        try:
+            _prefs.save_prefs( path, { 'iclean': values }, groups=( 'iclean', ),
+                               baseline=_prefs.baseline_for( path, self._prefs.user_path ) )
+        except ( _prefs.PrefError, OSError ) as exc:
+            logger.warning( "iclean: saving preferences failed", exc_info=True )
+            return { 'status': 'error', 'message': f"Not saved: {exc}" }
+        self._prefs.save_path = path
+        message = f"Saved the colormap{' and the statistics mode' if 'statistics' in values else ''} as defaults in {path}"
+        user = self._prefs.user_path
+        if user is None or path.resolve( ) != Path( user ).resolve( ):
+            ### only the user file is read without being named (no hidden functionality)
+            message += f"; to use it, give prefs='{path}' or set CUBEVIS_PREFS"
+        return { 'status': 'ok', 'path': str( path ), 'message': message }
 
     def session_state( self ):
         '''What a page connecting to this session needs to bring its controls up to

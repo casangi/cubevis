@@ -564,6 +564,40 @@ explicit arguments.
   "user file" is the server's `~/.config/cubevis`; the companion covers
   per-notebook settings.
 
+### iclean's preferences, as built (2026-12-06)
+
+Decided with Darrell: the image **colormap** and **channel vs mask
+statistics** ("Channel Statistics" / "Mask Statistics", per region or per
+image plane). Not the control tab: starting elsewhere would move away from
+the iteration controls; nothing the call sets.
+
+* **One file:** an `iclean` group in visplot's `prefs.py` (`GROUPS`;
+  `palette`, null = the default Plasma, checked against iclean's colormap
+  menu; `statistics`, `channel` / `mask`). It has to be a known group:
+  `save_prefs` rewrites only known groups, so a visplot save would have
+  dropped an unknown one. Same layers (user file < `prefs=` /
+  `$CUBEVIS_PREFS` < nothing explicit: iclean has no arguments for these).
+  Problems are logged as "iclean ..." (`load_prefs(quiet=True)`).
+* **Applied when built:** `CubeMask(palette=, statistics=)` -- the image's
+  color mapper and the colormap menu's label start with the palette;
+  with `statistics='mask'` and a mask, `statistics_config(use_mask=True)`
+  before the first statistics and the menu says Mask Statistics.
+* **`prefs=`** on `InteractiveClean` (the `_app.mustache` template) and on
+  the task wrappers (`iclean`, `iclean.notebook`, casashell's `iclean`;
+  their mustache templates), passed through like `kernel_name`; read where
+  the GUI is built, so a remote kernel supplies none of its own.
+* **Save my defaults...** at the foot of each field's Colormap tab: the
+  colormap and statistics mode the page shows, to the file in use (the
+  *Save to* field starts there) or another; on the convergence pipe, so a
+  running cycle does not hold it; only what differs from the layer below
+  (the default colormap is written as "no choice"); the iclean group only
+  (visplot's groups in the same file are kept). The reply says where, and
+  how to use a file other than the user file.
+* Checked: `jupyterlab_headless/examples/iclean_prefs.py` (a `prefs=` file
+  with Viridis and mask: the image starts in Viridis, Mask Statistics;
+  Save to another file writes the iclean group); tests
+  `tests/manual/iclean-imaging/test_iclean_prefs.py`.
+
 ## visplot in notebooks: single panels
 
 The notebook idiom for visplot is a single configured panel: the cell's code
@@ -680,4 +714,5 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
    also replaces any GUI whose kernel restarts or shuts down **done
    2026-12-06** ("iclean snapshot, as built"); next its preferences (the palette; channel vs mask statistics
    -- Darrell, 2026-12-06: not the tabs, which would move away from the
-   iteration controls), then restore on a re-run (case C), scope to confirm.
+   iteration controls) **done 2026-12-06** ("iclean's preferences, as
+   built"); then restore on a re-run (case C), scope to confirm.

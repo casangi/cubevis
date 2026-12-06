@@ -59,7 +59,7 @@ from ..utils import pack_arrays, find_ws_address, set_attributes, resource_manag
 from ..bokeh import BokehInit
 from ..bokeh.models import EvTextInput, SharedDict
 from ..bokeh.tools import CBResetTool
-from ..bokeh.state import available_palettes, find_palette, default_palette
+from ..bokeh.state import available_palettes, find_palette, default_palette, raw_palette_name
 from ..bokeh.annotations import EvPolyAnnotation
 from bokeh.layouts import row, column
 from bokeh.models.dom import HTML
@@ -76,7 +76,7 @@ class CubeMask:
     '''Class which provides a common implementation of Bokeh widget behavior for
     interactive clean and make mask'''
 
-    def __init__( self, image, mask=None, init_script=None ):
+    def __init__( self, image, mask=None, init_script=None, palette=None, statistics=None ):
         '''Create a cube masking GUI which includes the 2-D raster cube plane display
         along with these optional components:
 
@@ -100,6 +100,13 @@ class CubeMask:
             If provided, the ``abort`` function will be called in the case of an error.
         init_script: CustomJS script
             Script to run upon initialization of Cube
+        palette: str or None
+            the colormap the image starts with, by the name the colormap menu shows
+            (``available_palettes``); None or an unknown name: the default (2026-12-06,
+            iclean's preferences)
+        statistics: str or None
+            ``'mask'``: the statistics start as those of the masked region (Mask
+            Statistics) when there is a mask; otherwise those of the whole channel
         '''
         self._comm_mgr = BokehInit.get_app_context( ).comm_mgr
         # Shared with the ImagePipe this Cube owns (self._pipe['image'],
@@ -196,6 +203,10 @@ class CubeMask:
         self._spectrum = None                                  # figure displaying spectrum along the frequency axis
         self._statistics = None                                # statistics data table
         self._statistics_mask = None                           # button to switch from channel statistics to mask statistics
+        ### display defaults (iclean's preferences, 2026-12-06): the colormap the image starts
+        ### with (a name the colormap menu shows) and whether the statistics start as the mask's
+        self._initial_palette = palette if raw_palette_name( palette ) else default_palette( )
+        self._initial_stats_mask = statistics == 'mask'
         self._statistics_use_mask = False                      # whether statistics calculations will be based on the masked
                                                                # area or the whole channel
         self._palette = None                                   # palette selection
@@ -488,7 +499,7 @@ class CubeMask:
             shape = self._pipe['image'].shape
             self._chan_image = self._image.image( image="img", x=0, y=0,
                                dw=shape[0], dh=shape[1],
-                               palette=default_palette( True ), level="image",
+                               palette=raw_palette_name( self._initial_palette ), level="image",
                                source=self._image_source )
             if self._mask_path is not None and self._pipe['image'].have_mask( ):
                 ##
@@ -664,6 +675,10 @@ class CubeMask:
         image cube display
         '''
         if self._statistics is None:
+            if self._initial_stats_mask and self._mask_path:
+                ### the preference: the masked region's statistics from the start
+                self._statistics_use_mask = True
+                self._pipe['image'].statistics_config( use_mask=True )
             image_stats = self._pipe['image'].statistics( [0,0] )
             self._statistics_source = ColumnDataSource( { 'labels': list(image_stats.keys( )),
                                                           'values': list(image_stats.values( )) } )
@@ -692,7 +707,8 @@ class CubeMask:
                         return dict( result='NOP', update={ } )
 
                 self._pipe['control'].register( self._ids['config-statistics'], config_statistics )
-                self._statistics_mask = Dropdown( label="Channel Statistics", button_type='light', margin=(5,0,-1,0),
+                self._statistics_mask = Dropdown( label="Mask Statistics" if self._statistics_use_mask else "Channel Statistics",
+                                                  button_type='light', margin=(5,0,-1,0),
                                                   menu=[ 'Channel Statistics', 'Mask Statistics' ],
                                                   css_classes=['cg-btn-selector'] )
 
@@ -724,7 +740,7 @@ class CubeMask:
             if reuse:
                 self._palette = reuse.child
             else:
-                self._palette = set_attributes( Dropdown( label=default_palette( ), button_type='light', margin=(-1, 0, 0, 0),
+                self._palette = set_attributes( Dropdown( label=self._initial_palette, button_type='light', margin=(-1, 0, 0, 0),
                                                           sizing_mode='scale_height', menu=available_palettes( ) ), **kw )
 
             self._palette.js_on_click( CustomJS( args=dict( image=self._chan_image,

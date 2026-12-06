@@ -1,5 +1,6 @@
-"""User preferences for visplot: how the tool looks and behaves, never what
-data it shows or how they are computed.
+"""User preferences for visplot (and, in its own group, interactive clean):
+how the tool looks and behaves, never what data it shows or how they are
+computed.
 
 Design: ``devel/notes/drs/review/notebook_state_design.md`` (section
 "Preferences") and spin-off issue 6 of ``issue35_spinoffs.md``
@@ -23,6 +24,13 @@ Three groups:
     scatter-only settings are named by kind (``raster_cmap``), not kept
     in groups of their own: a panel can switch kind, and most settings
     mean the same for both.
+
+``iclean``
+    Interactive clean (2026-12-06): the image colormap and whether the
+    statistics are of the whole channel or of the masked region.  Not the
+    control tab (it would move away from the iteration controls), nor
+    anything the call sets.  Same file and layers; iclean reads this
+    module (it is standard library only).
 
 Layers, lowest first: built-in defaults < the user file
 (:func:`user_prefs_path`, ``~/.config/cubevis/prefs.json``) < an override
@@ -79,7 +87,7 @@ ENV = "CUBEVIS_PREFS"
 #: ``$CUBEVIS_PREFS`` / ``prefs=`` value that means "built-in defaults only"
 NONE_VALUES = ("none", "off", "false", "0")
 
-GROUPS = ("app", "grid", "panel")
+GROUPS = ("app", "grid", "panel", "iclean")
 
 # Vocabularies.  Copies of the plotter's own (which live in modules that
 # import Bokeh / numpy); tests/manual/visplot/test_prefs.py pins each to
@@ -93,6 +101,7 @@ GRID_SPEEDS = (0.5, 1, 2, 4, 8)                   # gridplot.grid_view.SPEEDS
 TIME_LABELS = ("utc", "elapsed")
 GAPS = ("shown", "closed")                        # raster_grid.normalize_time_gaps
 FLAG_DISPLAY_MODES = ("hide", "color")            # flag_controls.DISPLAY_MODES
+ICLEAN_STATISTICS = ("channel", "mask")           # CubeMask: Channel / Mask Statistics
 
 _HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _NAME = re.compile(r"^[a-zA-Z]+$")
@@ -156,6 +165,24 @@ def _cmap(role):
     return check
 
 
+def _iclean_palette(v):
+    """An image colormap by the name iclean's Colormap menu shows it, or
+    None (the default, Plasma)."""
+    if v is None:
+        return None
+    if not isinstance(v, str):
+        raise PrefError("must be a colormap name or null")
+    try:
+        from cubevis.bokeh.state import available_palettes
+        names = list(available_palettes())
+    except Exception:                       # pragma: no cover - Bokeh is there with iclean
+        return v
+    if v not in names:
+        raise PrefError(f"must be one of iclean's colormaps ({', '.join(names[:6])}, ...) "
+                        "or null (the default)")
+    return v
+
+
 @dataclass(frozen=True)
 class Pref:
     """One preference: its built-in default, its check, and the
@@ -195,6 +222,13 @@ PREFS: Dict[str, Dict[str, Pref]] = {
         "flag_show_flagged":  Pref(False, _bool, "show data already flagged", "flag_show_flagged"),
         "flag_flagged_color": Pref("#7f849c", _color, "color of data already flagged", "flag_flagged_color"),
         "gear_pin":           Pref(False, _bool, "the gear tab's Pin starts ticked"),
+    },
+    # interactive clean (2026-12-06): how its image is shown, never what is
+    # cleaned -- the iteration and automask values come from the call
+    "iclean": {
+        "palette":    Pref(None, _iclean_palette, "the image colormap (null: the default, Plasma)"),
+        "statistics": Pref("channel", _choice(ICLEAN_STATISTICS),
+                           "statistics of the whole channel or of the masked region"),
     },
 }
 

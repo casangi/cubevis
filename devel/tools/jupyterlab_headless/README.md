@@ -180,3 +180,7 @@ script run in the page before anything else, for tracing).
 - **`vp.close()` (2026-12-06)**, `examples/visplot_close.py`: parks the GUI (the
   picture in its place); Plot then close at once checks the pending picture is
   sent first.
+- **iclean's preferences (2026-12-06)**, `examples/iclean_prefs.py`: write
+  `{"iclean": {"palette": "Viridis", "statistics": "mask"}}` to `$PREFS`
+  (default `/tmp/iclean_prefs_test.json`) and add `prefs='...'` to `ICKW`; the GUI
+  starts with them, and Save my defaults... writes `$PREFS.saved.json`.

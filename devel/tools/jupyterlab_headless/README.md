@@ -164,3 +164,9 @@ script run in the page before anything else, for tracing).
   `specmode='cube'` for a channel slider).  Checks the picture arrives and is
   hidden while the GUI runs, follows a channel change and a cycle, is saved,
   stays hidden after a reload and shows (the GUI hidden) after a kernel restart.
+- **iclean's Stop (2026-12-06)**, `examples/iclean_stop.py` (`ENTRY=iclean`, a
+  cube): Stop shows the companion's picture in the GUI's place; the walkthrough
+  accepts Stop's `confirm()` (`pg.on("dialog", ...)`: Playwright otherwise
+  dismisses it and iclean never stops).  `VPKW` / `ICKW` with
+  `kernel_name='python3'` run the companion walkthroughs with a second local
+  kernel as the remote one.

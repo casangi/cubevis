@@ -5,7 +5,8 @@
 The cell is what users are told to write (``visplot.notebook(...)``, the
 generated notebook layer); ENTRY=class makes it construct VisibilityPlotter
 directly instead; ENTRY=vispanel writes ``vispanel.notebook(...)`` (one
-panel), with VPKW as its further arguments; ENTRY=iclean writes
+panel); VPKW adds further arguments (visplot's or vispanel's, e.g.
+VPKW="kernel_name='python3'"); ENTRY=iclean writes
 ``iclean.notebook(vis=$MS, ...)`` (images ``ic.*`` beside the MS, removed
 first; ICKW replaces the default arguments after ``vis``).
 """
@@ -42,7 +43,8 @@ nb.cells = [nbf.v4.new_code_cell(
                                  "mask='circle[[64pix,64pix],20pix]'") + ")\n"
        if os.environ.get("ENTRY") == "iclean" else
        "from cubevis import visplot\n"
-       f"vp = visplot.notebook(ms={ms!r})\n")
+       f"vp = visplot.notebook(ms={ms!r}"
+       + (", " + os.environ["VPKW"] if os.environ.get("VPKW") else "") + ")\n")
     + "vp.show()")]
 nb.metadata["kernelspec"] = {"name": "python3", "display_name": "Python 3", "language": "python"}
 nbf.write(nb, os.path.join(d, "t.ipynb"))

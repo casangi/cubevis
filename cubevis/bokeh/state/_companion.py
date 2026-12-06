@@ -9,7 +9,10 @@ iclean (2026-12-06; until then all of it was in visplot's
 ``image/png`` and as captioned HTML.  While a page of the app talks to its
 kernel, a style rule hides it (``COMPANION_PAGE_JS``: ``hideCompanion``);
 opened without the app (no kernel, a new one, GitHub, nbviewer), the picture
-is what shows, and the dead GUI under it is hidden (``hideStaleGui``).
+is what shows, and the dead GUI under it is hidden (``hideStaleGui``); when
+the session ends under a page that was using it (iclean's Stop, the kernel
+gone), the picture takes the GUI's place the same way
+(``showCompanionInstead``, 2026-12-06).
 
 Page side: ``CAPTURE_PNG_JS`` takes the picture -- the visible figures of a
 shown area, each exported by BokehJS, composited at their places.
@@ -129,11 +132,29 @@ function hideStaleGui() {
     const box = v.el.closest('.jp-OutputArea-child, .output_area') || v.el;
     box.style.display = 'none';
 }
+// The session ends under a page that was talking to it (2026-12-06: iclean's
+// Stop, a plotter closed, its kernel gone): rather than the GUI greyed out
+// under "Interaction Complete", the companion's picture stands in for it,
+// as in a saved notebook opened later.  Without a picture the shutter stays.
+function showCompanionInstead() {
+    if (typeof snap_key !== 'string' || !snap_key) return;
+    const snap = document.querySelector('.cv-snap-' + snap_key);
+    if (!snap || !snap.querySelector('img')) return;
+    const rule = document.getElementById('cv-hide-' + snap_key);
+    if (rule) rule.remove();
+    hideStaleGui();
+}
 (function () {
     const roots = (doc.all_roots ?? doc.roots()) || [];
     const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
     if (!sh) return;
-    const check = function () { if (sh.disabled) setTimeout(hideStaleGui, 0); };
+    const check = function () {
+        if (!sh.disabled) return;
+        // hideCompanion's rule is there: this page talked to the session
+        const talked = typeof snap_key === 'string' && snap_key &&
+                       document.getElementById('cv-hide-' + snap_key);
+        setTimeout(talked ? showCompanionInstead : hideStaleGui, 0);
+    };
     sh.properties.disabled.change.connect(check);
     check();
 })();

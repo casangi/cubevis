@@ -194,6 +194,38 @@ errors. `reload_state.py` (iclean reattach) unchanged; visplot's and
 vispanel's companion runs unchanged. Tests:
 `tests/manual/iclean-imaging/test_companion.py`.
 
+**Stop shows the picture (2026-12-06, Darrell).** Stop used to leave the
+GUI greyed out under "Interaction Complete ✓"; now the cell shows what a
+saved notebook opened later shows. Stop's click starts an asynchronous
+chain (the cube's done, its answer disabling the Showable, then the clean
+`stop`), so a second click callback on Stop takes the last picture in the
+same click (`stop_btn.__cvFinalPicture`, on the convergence pipe; a
+cancelled "Are you sure?" sends a harmless extra picture). In the shared
+page rules, when the Showable is disabled under a page that talked to the
+session (`hideCompanion`'s style rule is there) `showCompanionInstead`
+removes that rule and hides the GUI's output; a page that never talked
+(no kernel) hides the stale GUI as before (`hideStaleGui`); with no
+picture the shutter stays. Checked: `jupyterlab_headless/examples/
+iclean_stop.py` (a channel change, then Stop inside the 1.5 s: the GUI's
+output hidden, the picture shown, the saved picture the one taken at
+Stop).
+
+**Not reached yet (visplot / vispanel):** the rule is shared, but a
+visplot page in a cell is never told that its session ended --
+`vp.close()` and a kernel restart both leave the GUI enabled (checked
+2026-12-06; the CommMgr notices only on the page's next request). When it
+is told, the picture will take the GUI's place as for iclean.
+
+**`kernel_name=` (2026-12-06).** The companion lives where the GUI does
+(the notebook's kernel), so a remote imager or reader changes nothing:
+checked with `kernel_name='python3'` (a second local kernel as the
+"remote"): `visplot_companion.py`, `vispanel_companion.py` (the panel's
+kernel-side picture draws through the remote reader), `iclean_companion.py`
+and `visplot_rerun.py` (the fingerprint comes from the remote metadata)
+all pass. `_ms_fingerprint` normalises the path with the notebook host's
+`realpath`; for a path only the remote host has, that is a plain
+normalisation, the same on every run.
+
 ### C. Cell run in a new kernel (checked restore)
 
 `show()` looks for saved state for this output and applies it:
@@ -613,7 +645,7 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
    (`issue35_spinoffs.md` §2).
 6. vispanel, steps 1-4 **done 2026-12-03/06** (see "visplot in notebooks:
    single panels").
-7. iclean: companion (case B) **done 2026-12-06** ("iclean snapshot, as
-   built"); next its preferences (the palette; channel vs mask statistics
+7. iclean: companion (case B) and Stop showing its picture **done
+   2026-12-06** ("iclean snapshot, as built"); next its preferences (the palette; channel vs mask statistics
    -- Darrell, 2026-12-06: not the tabs, which would move away from the
    iteration controls), then restore on a re-run (case C), scope to confirm.

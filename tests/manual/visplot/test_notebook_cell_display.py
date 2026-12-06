@@ -90,7 +90,7 @@ def _stale_js():
 
 
 def _page(snap: str, disabled_at: str) -> dict:
-    """Run hideStaleGui's code on a fake page.  snap: 'picture', 'empty'
+    """Run hideStaleGui's (and showCompanionInstead's) code on a fake page.  snap: 'picture', 'empty'
     (a companion with no picture yet), 'hidden' (a page that talks to a
     plotter hid it), 'none'; disabled_at: 'load', 'later' or 'never'."""
     js = textwrap.dedent("""
@@ -100,7 +100,11 @@ def _page(snap: str, disabled_at: str) -> dict:
         const snapEl = SNAP === 'none' ? null : {
             querySelector: (s) => SNAP === 'empty' ? null : {},
             display: SNAP === 'hidden' ? 'none' : 'block'};
-        globalThis.document = {querySelector: (s) => s === '.cv-snap-k1' ? snapEl : null};
+        // hideCompanion's rule: there when this page talked to the session
+        // ('hidden'); removing it shows the picture (2026-12-06)
+        const rule = SNAP === 'hidden' ? {remove: () => { snapEl.display = 'block'; }} : null;
+        globalThis.document = {querySelector: (s) => s === '.cv-snap-k1' ? snapEl : null,
+                               getElementById: (id) => id === 'cv-hide-k1' ? rule : null};
         globalThis.getComputedStyle = (el) => ({display: el.display});
         let cb = null;
         const sh = {type: 'cubevis.bokeh.models._showable.Showable', disabled: %(at_load)s,
@@ -132,7 +136,10 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node
     ("picture", "never", False),   # a live GUI
     ("empty", "load", False),      # no picture to stand in: keep the shutter
     ("none", "load", False),       # Colab / an older notebook: no companion
-    ("hidden", "load", False),     # a page talked to a plotter: it hid the picture
+    # a page that talked to the session (hid the picture) -- 2026-12-06: when
+    # the session ends under it, the picture takes the GUI's place
+    ("hidden", "never", False),    # still running: the GUI stays, the picture hidden
+    ("hidden", "later", True),     # ended (iclean's Stop): the picture instead
 ])
 def test_hide_stale_gui(snap, disabled_at, hidden):
     assert _page(snap, disabled_at) == {"hidden": hidden}

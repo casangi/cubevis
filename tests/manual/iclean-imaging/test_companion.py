@@ -101,3 +101,30 @@ def test_shared_parts():
     assert V._saved_cell_outputs is C.saved_cell_outputs
     assert V._COMPANION_PAGE_JS is C.COMPANION_PAGE_JS
     assert C.CAPTURE_PNG_JS in V._PAGE_REATTACH_JS and 'capturePng(snap_areas)' in V._PAGE_REATTACH_JS
+
+
+def test_stop_takes_a_last_picture(monkeypatch):
+    '''Stop (2026-12-06): a second click callback on Stop calls the page
+    script's last picture, in the same click as the shutdown it starts'''
+    from cubevis.toolbox.iclean import _ui as U
+    assert 'stop_btn.__cvFinalPicture = function ()' in U._COMPANION_SCRIPT_JS
+    ic, ui = make_ui('local', monkeypatch, imagename='comp-stop')
+    try:
+        stop = ui._control['iteration']['stop']
+        codes = [cb.code for cb in stop.js_event_callbacks.get('button_click', [])]
+        assert any('cb_obj.origin.__cvFinalPicture' in c for c in codes)
+        assert len(codes) >= 2                       # iclean's own, and the picture
+    finally:
+        close(ic)
+
+
+def test_the_picture_takes_the_place_of_an_ended_gui():
+    '''a page that talked to the session (hideCompanion's rule is there)
+    shows the picture when the GUI is disabled; one that never did (a saved
+    notebook, no kernel) hides the stale GUI as before'''
+    js = C.COMPANION_PAGE_JS
+    assert 'function showCompanionInstead()' in js
+    assert "setTimeout(talked ? showCompanionInstead : hideStaleGui, 0);" in js
+    body = js.split('function showCompanionInstead()', 1)[1].split('\n}\n', 1)[0]
+    assert "if (!snap || !snap.querySelector('img')) return;" in body   # no picture: the shutter stays
+    assert 'rule.remove();' in body and 'hideStaleGui();' in body

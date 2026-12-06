@@ -113,6 +113,19 @@ for (const m of doc._all_models.values()) {
     };
 }
 image_tabs.properties.active.change.connect(schedule);
+// Stop (2026-12-06): the last picture, taken as Stop is pressed -- its click
+// starts the cube's shutdown, whose answer disables the GUI; the companion's
+// page rules then show this picture in the GUI's place.  Called from Stop's
+// own click callback (InteractiveCleanUI._build_bokeh).
+stop_btn.__cvFinalPicture = function () {
+    if (!on) return;
+    clearTimeout(timer);
+    timer = null;
+    let png = null;
+    try { png = capturePng([shownArea()]); }
+    catch (e) { console.warn('[iclean] last picture of the GUI failed:', e); }
+    if (png) conv_pipe.send(companion_id, {png: png});
+};
 conv_pipe.send(companion_id, {}, function (r) {
     if (!r || r.status !== 'ok') return;           // no kernel
     hideCompanion();
@@ -1128,9 +1141,13 @@ class InteractiveCleanUI:
                                                           ctrl_pipe=self._pipe['control'],
                                                           companion_id=self._clean_ids['companion'],
                                                           image_tabs=image_tabs,
+                                                          stop_btn=self._control['iteration']['stop'],
                                                           snap_key=self._companion_key ),
                                                code=_COMPANION_SCRIPT_JS,
                                                description="interactive clean companion" )
+        ### Stop: the companion's last picture, in the same click as the shutdown it starts
+        self._control['iteration']['stop'].js_on_click( CustomJS( code='''const f = cb_obj.origin.__cvFinalPicture
+                                                                         if ( f ) f( )''' ) )
 
         self._app_context.ui = column( row( help_button,
                                             self._log_button,

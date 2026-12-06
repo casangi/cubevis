@@ -151,3 +151,8 @@ script run in the page before anything else, for tracing).
 - On a machine with no display, `visplot(...)`/`iclean(...)` tasks now refuse
   to open a tab; set `BROWSER` (as `visplot_headless/live.sh` does) for the
   harness's task examples.
+- **vispanel's gear (2026-12-05)**, `examples/vispanel_gear.py` (`ENTRY=vispanel`
+  notebook): opens ⚙, Applies Phase, an axes conflict (refused in the page),
+  Scatter, then Save my defaults with Time gaps closed (to `OUT_prefs.json`).
+  Reports the image/point updates, the status line, which kind is shown and
+  whether the companion's picture followed each Apply.

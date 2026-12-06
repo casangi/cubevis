@@ -62,7 +62,7 @@ def _find_module(name: str) -> pathlib.Path:
     raise RuntimeError(f"could not locate {name}")
 
 
-def _module_level_str(path: pathlib.Path, name: str) -> str:
+def _module_level_str(path: pathlib.Path, name: str, known: dict = None) -> str:
     """A plain ``NAME = "..."`` (or ``f"..."``, or a concatenation of
     those) at module level in the given file, as its runtime string
     value. Used to resolve constants like _CV_SET_BUSY_JS that
@@ -74,7 +74,7 @@ def _module_level_str(path: pathlib.Path, name: str) -> str:
         if (isinstance(node, ast.Assign)
                 and any(isinstance(t, ast.Name) and t.id == name
                         for t in node.targets)):
-            return _eval_str_expr(node.value, {})
+            return _eval_str_expr(node.value, known or {})
     raise RuntimeError(f"{name} not found in {path}")
 
 
@@ -126,6 +126,14 @@ def _do_plot_js() -> str:
                     _find_module("selection_text.py"), "SCAN_TEXT_JS"),
                 "_SCAN_ITER_JS": _module_level_str(
                     _find_module("scan_iteration.py"), "SCAN_ITER_JS"),
+                # 2026-12-05: one panel's payload and its part of the
+                # answer, shared with vispanel's Apply.
+                "_PANEL_PAYLOAD_JS": _module_level_str(
+                    _find_plotter(), "_PANEL_PAYLOAD_JS",
+                    {"_RASTER_AXES_RULE_JS": _module_level_str(
+                        _find_plotter(), "_RASTER_AXES_RULE_JS")}),
+                "_APPLY_PANEL_JS": _module_level_str(
+                    _find_plotter(), "_APPLY_PANEL_JS"),
             })
     raise RuntimeError("_do_plot_js not found")
 

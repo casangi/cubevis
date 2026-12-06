@@ -436,6 +436,13 @@ class TestSaveAsDefault:
                      ("panel", "raster_cmap"), ("panel", "scatter_cmap")):
             assert k not in r["values"].get(g, {})
 
+    def test_assemble_standalone(self):
+        # vispanel's gear: one panel on its own, the panel group only
+        r = P.assemble_save("standalone", "B", _gui(layout="grid"), KERNEL)
+        assert r["groups"] == ("panel",) and r["panel"] == "B"
+        assert set(r["values"]) == {"panel"}
+        assert r["values"]["panel"]["freq_gaps"] == "closed"
+
     def test_assemble_grid_has_no_panel(self):
         r = P.assemble_save("app", None, _gui(layout="grid"), KERNEL)
         assert r["groups"] == ("app", "grid") and r["panel"] is None

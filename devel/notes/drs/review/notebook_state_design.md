@@ -481,7 +481,7 @@ a notebook. Open: a separate entry point, or a minimal-chrome mode of
 list: `visplot.notebook()` via a `visplot_notebook` layer, toolbar width,
 Output View sharing the comm, stray "Bokeh is not defined").
 
-**Decided and built (2026-12-03/05, steps 1-3 of 4): `vispanel`.** A panel mode
+**Decided and built (2026-12-03/05, steps 1-4): `vispanel`.** A panel mode
 of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
 
 * **Entry and layers.** `VisibilityPlotter.panel(...)` (classmethod) carries
@@ -521,9 +521,34 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
   `cell_display_open.py`): a picture at once, hidden while live; a new one
   after a zoom; saved; reopened with no plotter only the picture shows.
   visplot's companion, re-run and reattach unchanged.
-* **Not yet.** Step 4: the gear's one-panel tab (it already holds
-  X/Y, quantity, colormap, averaging, gaps) with an Apply of its own. The
-  colorbar is filled at build only.
+* **The gear (step 4, 2026-12-05).** A ⚙ button left of the status line
+  opens a column to the right of the plot: a Raster/Scatter switch, slot
+  A's raster and scatter config panels (the app's gear tab, built by the
+  same `_build_raster_config_panel` / `_build_scatter_config_panel`), an
+  **Apply** and **Save my defaults…**. To share code with the app, the
+  per-panel half of `cvPlotResponse` is now `cvApplyPanel(p, h, hide)` and
+  `buildPanelPayload` / `rasterConflict` moved out of doPlot into
+  `_PANEL_PAYLOAD_JS`; the app's Plot and the panel's Apply both use them
+  (one copy each). Apply sends `{panels: {A: payload}}` to the usual
+  `_handle_plot` (slots not in the message are left alone) and draws the
+  answer with `cvApplyPanel`; a raster axes conflict is refused in the
+  page with the warning in the status line. A plot answered in panel mode
+  starts the companion's idle wait (`_panel_rerendered`), as a re-render
+  does, so the saved picture follows Apply and a kind switch. Save sends
+  `source: "standalone"`: `prefs.assemble_save` writes the **panel group
+  only** (gaps, time labels, flag display, Pin -- kept as in use, the gear
+  has none), only what differs from the layer below. The panel's kind,
+  axes and quantity are not preferences (they are its arguments, as for
+  visplot). The gear column is the figure's height and scrolls; as in
+  the app's sidebar each part keeps its own height (`max-height: none`),
+  else Bokeh squeezes them and Save is drawn over the scatter settings
+  (seen in the first screenshot). In the dark theme the column and the
+  status row have the sidebar's background (the status text is light).
+  Checked: `jupyterlab_headless/examples/vispanel_gear.py`
+  (Apply Phase: new image and picture; conflict: refused, nothing sent;
+  Scatter: shown, raster hidden, new picture; Save with Time gaps closed:
+  `{"panel": {"time_gaps": "closed"}}`; no page errors); visplot's flow,
+  reattach, re-run, companion and Output View unchanged.
 * **Checked** with the harnesses: JupyterLab (`ENTRY=vispanel`): renders,
   fits the cell, re-renders on zoom, `export()` after a zoom draws the
   zoomed range; tab (`APP=panel`): renders, no page errors.

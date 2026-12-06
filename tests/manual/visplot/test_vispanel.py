@@ -126,7 +126,11 @@ def test_panel_mode_builds_the_panel_view(monkeypatch):
     try:
         panel = p._panel_view_panel()
         ui = p._app_context.ui
-        assert list(ui.children) == [panel.layout, p._status_div]
+        # column(row(the plots, the gear), row(gear button, status line))
+        top, bottom = ui.children
+        plots, gear = top.children
+        assert panel.layout in plots.children and gear.visible is False
+        assert bottom.children[1] is p._status_div
         assert "Layout" not in p._status_div.text
         assert panel.figure.height == 320
         assert p._panel_view_height() >= 320 + 60 + 22
@@ -292,3 +296,76 @@ def test_companion_pictures_are_not_announced(caplog, tmp_path):
             assert not [r for r in caplog.records if "wrote" in r.getMessage()]
             p.export(str(tmp_path / "x.png"))      # export() still says where it wrote
             assert [r for r in caplog.records if "wrote" in r.getMessage()]
+
+
+# --- the gear (step 4, 2026-12-05) ------------------------------------------------
+
+def test_apply_and_visplot_share_the_panel_code():
+    from cubevis.toolbox.visplot import visibility_plotter as V
+    # one copy, used by Plot's response and by the panel's Apply
+    src = inspect.getsource(V)
+    assert "cvApplyPanel(p0," in src and "cvApplyPanel(p1," in src
+    assert src.count("function cvApplyPanel(") == 1
+    assert src.count("function buildPanelPayload(") == 1
+    assert "cvApplyPanel(resp.panels ? resp.panels[slot_id] : null" in V._PANEL_APPLY_JS
+    assert "rasterConflict(" in V._PANEL_APPLY_JS        # refused in the page
+    assert "source: 'standalone'" in V._PANEL_SAVE_PREFS_JS
+
+
+def test_a_plot_in_panel_mode_starts_the_companion_wait():
+    src = inspect.getsource(VisibilityPlotter._handle_plot)
+    assert '_panel_mode' in src and 'self._panel_rerendered()' in src
+
+
+def _node_check(code, tmp_path):
+    import shutil
+    import subprocess
+    if not shutil.which("node"):
+        pytest.skip("needs node")
+    f = tmp_path / "cb.js"
+    f.write_text("(async function(){" + code + "\n})")
+    r = subprocess.run(["node", "--check", str(f)], capture_output=True, text=True)
+    assert r.returncode == 0, r.stderr
+
+
+@needs_ms
+@pytest.mark.parametrize("kind", ["raster", "scatter"])
+def test_gear_is_built(kind, tmp_path):
+    from bokeh.embed import json_item
+    from bokeh.models import Button, RadioButtonGroup
+    p = VisibilityPlotter.panel(ms=MS, kind=kind)
+    try:
+        ui = p._app_context.ui
+        sw = [m for m in ui.select({"type": RadioButtonGroup}) if m.labels == ["Raster", "Scatter"]]
+        assert len(sw) == 1 and sw[0].active == (0 if kind == "raster" else 1)
+        labels = {b.label for b in ui.select({"type": Button})}
+        assert {"Apply", "\u2699", "Save my defaults\u2026", "Save"} <= labels
+        for b in ui.select({"type": Button}):
+            for cbs in b.js_event_callbacks.values():
+                for cb in cbs:
+                    _node_check(cb.code, tmp_path)
+        json_item(ui)                                  # serializes
+    finally:
+        p.close()
+
+
+@needs_ms
+def test_gear_save_writes_the_panel_group_only(tmp_path, monkeypatch):
+    import asyncio
+    import json
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path / "xdg"))
+    f = tmp_path / "mine.json"
+    p = VisibilityPlotter.panel(ms=MS, kind="raster", prefs=str(f), theme="light")
+    try:
+        sid = next(iter(p._panel_axis_widgets))
+        gui = {"panels": {sid: {"kind": "scatter", "time_gaps": "closed",
+                                "freq_gaps": "shown", "pin": None}},
+               "order": [sid], "open_slot": sid, "last_slot": sid}
+        resp = asyncio.run(p._handle_save_prefs(
+            {"source": "standalone", "slot": sid, "gui": gui, "path": ""}))
+        assert resp["status"] == "ok" and "the panel's settings" in resp["message"]
+        data = json.loads(f.read_text())
+        assert data["panel"] == {"time_gaps": "closed"}  # what differs, panel only
+        assert "app" not in data and "grid" not in data
+    finally:
+        p.close()

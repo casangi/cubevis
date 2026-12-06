@@ -511,7 +511,8 @@ def assemble_save(source: str, slot: Optional[str], gui: Mapping[str, Any],
 
     Returns ``{"values", "groups", "panel", "skipped"}``: the values by
     group, the groups to write (``app`` and ``grid`` always; ``panel`` when
-    a panel supplies it), the panel that did, and the values left out as
+    a panel supplies it; *source* ``"standalone"``, vispanel's gear: the
+    panel group only), the panel that did, and the values left out as
     not valid (never raised: a page out of step must not stop a save).
 
     Not written: ``sidebar_open`` (both Save buttons are in the sidebar,
@@ -520,14 +521,17 @@ def assemble_save(source: str, slot: Optional[str], gui: Mapping[str, Any],
     has for these.  What the controls show is saved, staged edits not yet
     plotted included.
     """
-    panel = choose_panel(source, slot, gui)
+    # "standalone": vispanel's gear (2026-12-05) -- one panel on its own
+    # saves the panel group only, from that panel.
+    standalone = (source == "standalone")
+    panel = choose_panel("panel" if standalone else source, slot, gui)
     grid = gui.get("grid") or {}
-    values: Dict[str, Dict[str, Any]] = {
+    values: Dict[str, Dict[str, Any]] = {} if standalone else {
         "app": {"theme": kernel.get("theme"), "layout": gui.get("layout"),
                 "pin_layout": gui.get("pin_layout")},
         "grid": {k: grid.get(k) for k in ("rows", "cols", "color", "scale", "speed", "loop")},
     }
-    groups = ["app", "grid"]
+    groups = [] if standalone else ["app", "grid"]
     if panel is not None:
         p = (gui.get("panels") or {}).get(panel) or {}
         values["panel"] = {

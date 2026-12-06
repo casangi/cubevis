@@ -210,11 +210,42 @@ iclean_stop.py` (a channel change, then Stop inside the 1.5 s: the GUI's
 output hidden, the picture shown, the saved picture the one taken at
 Stop).
 
-**Not reached yet (visplot / vispanel):** the rule is shared, but a
-visplot page in a cell is never told that its session ended --
-`vp.close()` and a kernel restart both leave the GUI enabled (checked
-2026-12-06; the CommMgr notices only on the page's next request). When it
-is told, the picture will take the GUI's place as for iclean.
+**The kernel going away (2026-12-06).** A page in a cell was never told
+that its session ended: a kernel restart or shutdown left the GUI enabled,
+looking live (the CommMgr noticed only at its next request). Python cannot
+say it: JupyterLab drops a kernel's comms on the page as soon as a restart
+begins, so a message sent then never arrives (checked: neither from
+`atexit` nor from a wrapped `do_shutdown`; the same message sent from a
+cell does). The notebook bridge's ESM (`_low_level_transport.py`,
+`watchKernel`) now watches the kernel connection it already uses for
+`createComm` and, on `starting` (a new kernel process: a restart this page
+did not start shows only this), `restarting`, `autorestarting`,
+`terminating`, `dead` or its disposal, fires `cubevis-kernel-ended` with
+its target (the CommMgr's id). The shared page rules listen for their own
+CommMgr's id (the `comm_mgr_id` of the page's models) and end the GUI
+("Session ended -- run the cell again to restart"); the picture then takes
+its place as after Stop. Python-side JavaScript only: no bundle rebuild.
+Checked: a REST restart and a REST shutdown with visplot, a restart from
+the page itself with vispanel, a restart with iclean (each: GUI disabled
+and hidden, the picture shown); `visplot_companion.py`,
+`visplot_reattach.py` (a reload with the kernel alive ends nothing) and
+`visplot_rerun.py` unchanged.
+
+**`vp.close()` parks the GUI too (2026-12-06, Darrell).** `close()` used to
+release the data reader only, leaving the GUI looking live (the page said
+"this visplot session is closed" at its next request). Now it first tells
+the page (`_park_page`: a message on the control comm to `ids['closed']`,
+scheduled on the kernel's running loop; nothing when headless or with no
+connected page). The shared page rules register that handler where the
+page has `ctrl` and `ids` (visplot's and vispanel's pages): the page sends
+a picture still pending (`flushPicture`, visplot's snapshot timer) and
+disables the GUI ("Session closed -- run the cell again to restart"); the
+picture takes its place. vispanel's picture is drawn in the kernel, so
+`_park_page` draws a pending one before the reader closes. Checked:
+`jupyterlab_headless/examples/visplot_close.py` (Phase plotted and closed
+at once: parked, and the saved picture is the Phase plot); vispanel the
+same way. (Found on the way: the kernel-ended listener's `const ids`
+shadowed the page's `ids` inside its function -- renamed `mgrIds`.)
 
 **`kernel_name=` (2026-12-06).** The companion lives where the GUI does
 (the notebook's kernel), so a remote imager or reader changes nothing:
@@ -645,7 +676,8 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
    (`issue35_spinoffs.md` §2).
 6. vispanel, steps 1-4 **done 2026-12-03/06** (see "visplot in notebooks:
    single panels").
-7. iclean: companion (case B) and Stop showing its picture **done
+7. iclean: companion (case B) and Stop showing its picture; the picture
+   also replaces any GUI whose kernel restarts or shuts down **done
    2026-12-06** ("iclean snapshot, as built"); next its preferences (the palette; channel vs mask statistics
    -- Darrell, 2026-12-06: not the tabs, which would move away from the
    iteration controls), then restore on a re-run (case C), scope to confirm.

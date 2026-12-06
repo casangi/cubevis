@@ -12,7 +12,9 @@ opened without the app (no kernel, a new one, GitHub, nbviewer), the picture
 is what shows, and the dead GUI under it is hidden (``hideStaleGui``); when
 the session ends under a page that was using it (iclean's Stop, the kernel
 gone), the picture takes the GUI's place the same way
-(``showCompanionInstead``, 2026-12-06).
+(``showCompanionInstead``, 2026-12-06) -- the kernel going away included,
+which the notebook bridge reports (``cubevis-kernel-ended``), and visplot's
+``close()`` (``ids['closed']`` on the page's control comm).
 
 Page side: ``CAPTURE_PNG_JS`` takes the picture -- the visible figures of a
 shown area, each exported by BokehJS, composited at their places.
@@ -157,6 +159,35 @@ function showCompanionInstead() {
     };
     sh.properties.disabled.change.connect(check);
     check();
+    // The kernel went away under this page (a restart, a shutdown): the
+    // notebook bridge says so (_low_level_transport.py, watchKernel) for its
+    // CommMgr; nothing else tells a page in a cell.  The GUI ends as when
+    // Python ends a session, and check() above puts the picture in its place.
+    // (not `ids`: the page's message ids go by that name, used below)
+    const mgrIds = new Set();
+    for (const m of doc._all_models.values())
+        if (typeof m.comm_mgr_id === 'string' && m.comm_mgr_id) mgrIds.add(m.comm_mgr_id);
+    window.addEventListener('cubevis-kernel-ended', function (ev) {
+        const d = ev && ev.detail;
+        if (!d || !mgrIds.has(d.target_id) || sh.disabled) return;
+        sh.disabled_message = 'Session ended \u2014 run the cell again to restart';
+        sh.disabled = true;
+    });
+    // The app closed (visplot's close(), 2026-12-06): Python says so on the
+    // page's control comm (`ctrl`, `ids['closed']`, where the page has them);
+    // a picture still pending goes first (flushPicture, if the page has one).
+    if (typeof ctrl !== 'undefined' && ctrl && typeof ctrl.register === 'function' &&
+        typeof ids !== 'undefined' && ids && ids['closed']) {
+        ctrl.register(ids['closed'], function () {
+            try { if (typeof flushPicture === 'function') flushPicture(); }
+            catch (e) { console.warn('[cubevis] last picture before closing failed:', e); }
+            if (!sh.disabled) {
+                sh.disabled_message = 'Session closed \u2014 run the cell again to restart';
+                sh.disabled = true;
+            }
+            return {status: 'ok'};
+        });
+    }
 })();
 """
 

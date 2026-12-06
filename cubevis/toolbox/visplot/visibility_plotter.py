@@ -3038,7 +3038,12 @@ function snapshot() {
 // each visible figure of the shown area (the panels, or the grid's cells),
 // at its place on the page, at most PNG_WIDTH wide.  Only figures: the
 // colorbars and legends are in the sidebar.
-""" + _companion.CAPTURE_PNG_JS + """function sendSnapshot() {
+""" + _companion.CAPTURE_PNG_JS + """// close() (2026-12-06): the picture a pending snapshot would carry, now
+// (COMPANION_PAGE_JS calls it before parking the GUI)
+function flushPicture() {
+    if (st.timer) { clearTimeout(st.timer); sendSnapshot(); }
+}
+function sendSnapshot() {
     st.timer = null;
     if (st.restoring) return;
     const G = gridApi();
@@ -4605,6 +4610,7 @@ class VisibilityPlotter:
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        self._park_page()           # before the reader closes: vispanel draws with it
         reader = getattr(self, "_reader", None)
         if reader is not None:
             try:
@@ -4613,6 +4619,42 @@ class VisibilityPlotter:
                 log.exception(
                     "VisibilityPlotter.close(): error closing data reader"
                 )
+
+    def _park_page(self) -> None:
+        """close() in a notebook (2026-12-06): the page parks its GUI as when
+        the session ends -- disabled, and the companion's picture in its
+        place (``_companion.COMPANION_PAGE_JS``, which registers the handler
+        for ``ids["closed"]`` and first sends any picture still pending).  A
+        panel's picture is drawn here, before the reader closes, if a
+        re-render is still waiting to be pictured.  Nothing without a
+        connected page (headless, never shown, a closed tab)."""
+        if getattr(self, "_headless", False):
+            return
+        pipe = (getattr(self, "_pipe", None) or {}).get("control")
+        pid = (getattr(self, "_ids", None) or {}).get("closed")
+        transport = getattr(getattr(self, "_comm_mgr", None), "_transport", None)
+        if pipe is None or not pid or transport is None:
+            return
+        try:
+            if not transport.is_connected():
+                return
+        except Exception:                                   # noqa: BLE001
+            return
+        timer = getattr(self, "_panel_companion_timer", None)
+        if timer is not None and self._panel_mode:
+            timer.cancel()
+            self._panel_companion_timer = None
+            try:
+                png = self._panel_companion_png()
+                if png:
+                    self._update_companion(png)
+            except Exception:                               # noqa: BLE001
+                log.debug("vispanel: last picture at close() not drawn", exc_info=True)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return                  # no loop running here: nothing to send it on
+        self._park_task = loop.create_task(pipe.send(pid, {"reason": "closed"}))
 
     CLOSED_TEXT = ("\u26a0 This visplot session is closed: its data is no "
                    "longer open, so nothing more can be plotted here. Run "
@@ -5337,6 +5379,8 @@ class VisibilityPlotter:
             "rows": str(uuid4()),
             "save_prefs": str(uuid4()),
             "snapshot": str(uuid4()),
+            # close(): the page parks its GUI (2026-12-06, _park_page)
+            "closed": str(uuid4()),
             "reattach": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once

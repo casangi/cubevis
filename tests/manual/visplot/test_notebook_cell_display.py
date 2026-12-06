@@ -92,7 +92,9 @@ def _stale_js():
 def _page(snap: str, disabled_at: str) -> dict:
     """Run hideStaleGui's (and showCompanionInstead's) code on a fake page.  snap: 'picture', 'empty'
     (a companion with no picture yet), 'hidden' (a page that talks to a
-    plotter hid it), 'none'; disabled_at: 'load', 'later' or 'never'."""
+    plotter hid it), 'none'; disabled_at: 'load', 'later', 'never', 'kernel'
+    (the bridge's cubevis-kernel-ended for this page) or 'kernel-other'
+    (for another CommMgr)."""
     js = textwrap.dedent("""
         const box = {style: {display: ''}};
         const gui = {closest: (sel) => sel.includes('.jp-OutputArea-child') ? box : null, style: {display: ''}};
@@ -112,15 +114,27 @@ def _page(snap: str, disabled_at: str) -> dict:
         const other = {type: 'Div'};
         globalThis.window = globalThis;
         globalThis.Bokeh = {index: {roots: [{model: other, el: {}}, {model: sh, el: gui}]}};
-        const doc = {all_roots: [other, sh]};
+        const comm = {type: 'Comm', comm_mgr_id: 'cm1'};
+        const doc = {all_roots: [other, sh], _all_models: new Map([[1, other], [2, sh], [3, comm]])};
+        // the notebook bridge's word that the kernel went away (2026-12-06)
+        let ended = null;
+        globalThis.addEventListener = (name, f) => { if (name === 'cubevis-kernel-ended') ended = f; };
         const snap_key = 'k1';
         %(code)s
         setTimeout(() => {
             if (%(later)s) { sh.disabled = true; cb(); }
+            if (%(kernel)s) {
+                const wasDisabled = sh.disabled;
+                ended({detail: {target_id: %(target)s, why: 'starting'}});
+                if (sh.disabled && !wasDisabled) cb();   // Bokeh's change signal
+            }
             setTimeout(() => { process.stdout.write(JSON.stringify({hidden: box.style.display === 'none'})); }, 20);
         }, 20);
     """) % {"snap": json.dumps(snap), "at_load": "true" if disabled_at == "load" else "false",
-            "later": "true" if disabled_at == "later" else "false", "code": _stale_js()}
+            "later": "true" if disabled_at == "later" else "false",
+            "kernel": "true" if disabled_at.startswith("kernel") else "false",
+            "target": json.dumps("other" if disabled_at == "kernel-other" else "cm1"),
+            "code": _stale_js()}
     out = subprocess.run(["node", "-e", js], capture_output=True, text=True, timeout=30)
     assert out.returncode == 0, out.stderr
     return json.loads(out.stdout)
@@ -140,6 +154,66 @@ needs_node = pytest.mark.skipif(shutil.which("node") is None, reason="needs node
     # the session ends under it, the picture takes the GUI's place
     ("hidden", "never", False),    # still running: the GUI stays, the picture hidden
     ("hidden", "later", True),     # ended (iclean's Stop): the picture instead
+    ("hidden", "kernel", True),    # its kernel restarted or shut down: the same
+    ("hidden", "kernel-other", False),  # another cell's kernel event: not this GUI
 ])
 def test_hide_stale_gui(snap, disabled_at, hidden):
     assert _page(snap, disabled_at) == {"hidden": hidden}
+
+
+# --- close() parks the page (2026-12-06) -------------------------------------------
+
+def _parker(connected=True, headless=False, with_ids=True):
+    import types
+    sent = []
+
+    class Pipe:
+        async def send(self, mid, msg, cb=None):
+            sent.append((mid, msg))
+
+    class Transport:
+        def is_connected(self):
+            return connected
+
+    vp = types.SimpleNamespace(
+        _headless=headless, _pipe={"control": Pipe()},
+        _ids={"closed": "C1"} if with_ids else {},
+        _comm_mgr=types.SimpleNamespace(_transport=Transport()),
+        _panel_mode=False, _panel_companion_timer=None)
+    return vp, sent
+
+
+@pytest.mark.parametrize("kw,want", [
+    ({}, [("C1", {"reason": "closed"})]),
+    ({"connected": False}, []),          # no page to tell
+    ({"headless": True}, []),
+    ({"with_ids": False}, []),
+])
+def test_close_tells_the_page(kw, want):
+    import asyncio
+    from cubevis.toolbox.visplot.visibility_plotter import VisibilityPlotter
+    vp, sent = _parker(**kw)
+
+    async def run():
+        VisibilityPlotter._park_page(vp)
+        await asyncio.sleep(0)
+        t = getattr(vp, "_park_task", None)
+        if t is not None:
+            await t
+    asyncio.run(run())
+    assert sent == want
+
+
+def test_close_parks_before_the_reader_closes():
+    src = inspect.getsource(__import__("cubevis.toolbox.visplot.visibility_plotter",
+                                       fromlist=["x"]).VisibilityPlotter.close)
+    assert src.index("self._park_page()") < src.index("reader.close()")
+
+
+def test_the_page_registers_the_closed_handler():
+    from cubevis.bokeh.state._companion import COMPANION_PAGE_JS as js
+    assert "ctrl.register(ids['closed'], function () {" in js
+    assert "if (typeof flushPicture === 'function') flushPicture();" in js
+    assert "const ids" not in js            # the page's own `ids` is not shadowed
+    from cubevis.toolbox.visplot.visibility_plotter import _PAGE_REATTACH_JS
+    assert "function flushPicture()" in _PAGE_REATTACH_JS

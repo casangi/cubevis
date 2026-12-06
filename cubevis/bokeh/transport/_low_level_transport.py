@@ -1192,6 +1192,41 @@ class CommsTransport(TransportBase):
                     }
                 }
 
+                // The kernel going away (2026-12-06): a restart, a shutdown, a
+                // death.  JupyterLab drops a kernel's comms on the page as soon
+                // as a restart begins, so nothing Python sends then arrives
+                // (checked: not from atexit, not from do_shutdown), and the GUI
+                // stayed enabled, looking live.  The kernel connection says it
+                // here; the page's own script listens for this event, with this
+                // bridge's target (its CommMgr's id), and ends the GUI
+                // (cubevis.bokeh.state._companion, COMPANION_PAGE_JS).
+                function watchKernel(kernel) {
+                    let ended = false;
+                    const end = (why) => {
+                        if (ended) return;
+                        ended = true;
+                        const slot = window["cubevis_" + targetId];
+                        if (slot) slot.ended = why;
+                        window.dispatchEvent(new CustomEvent("cubevis-kernel-ended",
+                                                             { detail: { target_id: targetId, why } }));
+                    };
+                    try {
+                        if (kernel.statusChanged && kernel.statusChanged.connect)
+                            kernel.statusChanged.connect((_k, status) => {
+                                // "starting": a new kernel process -- the bridge
+                                // exists only once its kernel runs, and a restart
+                                // the page did not ask for (another page, the
+                                // server's API) shows only this, not "restarting"
+                                if (["starting", "restarting", "autorestarting", "terminating", "dead"].includes(status))
+                                    end(status);
+                            });
+                        if (kernel.disposed && kernel.disposed.connect)
+                            kernel.disposed.connect(() => end("disposed"));
+                    } catch (e) {
+                        console.debug("cubevis bridge: kernel status not watched", e);
+                    }
+                }
+
                 // ── Path 1: JupyterLab 4 / classic Jupyter ────────────────────
                 // kernel.createComm() gives a real comm with a stable comm_id.
                 // JS->Python via comm.send() routes through the kernel ZMQ channel
@@ -1209,6 +1244,7 @@ class CommsTransport(TransportBase):
                         return comm;
                     };
                     attachComm(newComm(), newComm);
+                    watchKernel(kernel);
                     return true;
                 }
 

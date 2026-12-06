@@ -128,3 +128,19 @@ def test_the_picture_takes_the_place_of_an_ended_gui():
     body = js.split('function showCompanionInstead()', 1)[1].split('\n}\n', 1)[0]
     assert "if (!snap || !snap.querySelector('img')) return;" in body   # no picture: the shutter stays
     assert 'rule.remove();' in body and 'hideStaleGui();' in body
+
+
+def test_the_kernel_going_away_ends_the_gui():
+    '''2026-12-06: JupyterLab drops a kernel's comms as a restart begins, so
+    the notebook bridge watches the kernel connection and fires
+    ``cubevis-kernel-ended`` with its target; the page rules end the GUI
+    (and the picture takes its place)'''
+    import inspect as _inspect
+    import cubevis.bokeh.transport._low_level_transport as L
+    src = _inspect.getsource(L)
+    assert 'watchKernel(kernel);' in src
+    assert '["starting", "restarting", "autorestarting", "terminating", "dead"]' in src
+    assert 'new CustomEvent("cubevis-kernel-ended"' in src
+    js = C.COMPANION_PAGE_JS
+    assert "window.addEventListener('cubevis-kernel-ended'" in js
+    assert '!mgrIds.has(d.target_id)' in js and 'sh.disabled = true;' in js

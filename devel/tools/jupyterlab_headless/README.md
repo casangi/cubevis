@@ -170,3 +170,13 @@ script run in the page before anything else, for tracing).
   dismisses it and iclean never stops).  `VPKW` / `ICKW` with
   `kernel_name='python3'` run the companion walkthroughs with a second local
   kernel as the remote one.
+- **The kernel going away (2026-12-06):** a REST restart
+  (`POST /api/kernels/<id>/restart`) reaches the page only as kernel status
+  `starting` (never `restarting`, which a restart from the page itself shows);
+  comm messages sent by the exiting kernel (from `atexit` or `do_shutdown`) do
+  not arrive -- JupyterLab drops the comms first.  The bridge's ESM watches the
+  status (`watchKernel`); `kernel.restart()` from `pg.evaluate` is a restart
+  from the page.  `examples/kernel_ended.py` (`HOW=rest|ui|shutdown`) checks it.
+- **`vp.close()` (2026-12-06)**, `examples/visplot_close.py`: parks the GUI (the
+  picture in its place); Plot then close at once checks the pending picture is
+  sent first.

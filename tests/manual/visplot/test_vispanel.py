@@ -154,3 +154,141 @@ def test_export_draws_the_last_viewport(monkeypatch, tmp_path):
         assert seen[-1] == panel._last_viewport
         panel.rerender()                              # a new full render
         assert panel._last_viewport is None
+
+
+# --- the companion: a picture drawn by the kernel (step 3, 2026-12-05) ------------------
+
+def test_panel_page_script_has_the_companion_rules():
+    from cubevis.toolbox.visplot.visibility_plotter import (
+        _PANEL_PAGE_JS, _COMPANION_PAGE_JS, _PAGE_REATTACH_JS)
+    for js in (_PANEL_PAGE_JS, _PAGE_REATTACH_JS):
+        assert _COMPANION_PAGE_JS in js
+        assert js.count("function hideCompanion()") == 1 and js.count("function hideStaleGui()") == 1
+    # the panel page hides the picture once the plotter answers, and snapshots nothing
+    assert "ctrl.send(ids['reattach'], {}, function (r)" in _PANEL_PAGE_JS
+    assert "hideCompanion();" in _PANEL_PAGE_JS.split(_COMPANION_PAGE_JS, 1)[1]
+    assert "snapshot" not in _PANEL_PAGE_JS.split(_COMPANION_PAGE_JS, 1)[1]
+
+
+class _FakePanel:
+    def __init__(self):
+        self._last_viewport = None
+        self._rerenders_in_flight = 0
+        self._on_rerendered = None
+
+
+class _Stand:
+    """Enough of a panel-mode VisibilityPlotter for the companion's timing."""
+    _PANEL_COMPANION_IDLE_S = 0.05
+    _panel_rerendered = VisibilityPlotter._panel_rerendered
+    _refresh_panel_companion = VisibilityPlotter._refresh_panel_companion
+
+    def __init__(self):
+        self._companion_on = True
+        self.panel = _FakePanel()
+        self.drawn, self.updated = 0, []
+
+    def _panel_view_panel(self):
+        return self.panel
+
+    def _panel_companion_png(self):
+        self.drawn += 1
+        return f"png{self.drawn}"
+
+    def _update_companion(self, png):
+        self.updated.append(png)
+
+
+def test_picture_follows_the_panel_once_it_is_still():
+    import asyncio
+
+    async def go():
+        s = _Stand()
+        for _ in range(3):                         # a burst of re-renders
+            s._panel_rerendered()
+            await asyncio.sleep(0.01)
+        await asyncio.sleep(0.15)
+        return s
+    s = asyncio.run(go())
+    assert s.drawn == 1 and s.updated == ["png1"]  # drawn once, after the burst
+
+
+def test_picture_waits_for_a_rerender_in_flight():
+    import asyncio
+
+    async def go():
+        s = _Stand()
+        s.panel._rerenders_in_flight = 1
+        s._panel_rerendered()
+        await asyncio.sleep(0.12)
+        assert s.drawn == 0                        # postponed while one draws
+        s.panel._rerenders_in_flight = 0
+        await asyncio.sleep(0.12)
+        return s
+    s = asyncio.run(go())
+    assert s.drawn == 1 and s.updated == ["png1"]
+
+
+def test_no_companion_no_picture():
+    import asyncio
+
+    async def go():
+        s = _Stand()
+        s._companion_on = False
+        s._panel_rerendered()
+        await asyncio.sleep(0.1)
+        return s
+    assert asyncio.run(go()).drawn == 0
+
+
+def test_notify_rerendered_calls_back_and_never_fails():
+    from cubevis.toolbox.visplot.visibility_plot import VisibilityPlot
+    seen = []
+
+    class _P:
+        _notify_rerendered = VisibilityPlot._notify_rerendered
+    p = _P()
+    p._on_rerendered = None
+    p._notify_rerendered()                         # nothing set: nothing happens
+    p._on_rerendered = lambda: seen.append(1)
+    p._notify_rerendered()
+    p._on_rerendered = lambda: 1 / 0
+    p._notify_rerendered()                         # logged, not raised
+    assert seen == [1]
+
+
+def test_rerender_wrappers_count_and_notify():
+    import inspect
+    from cubevis.toolbox.visplot.visibility_plot import VisibilityPlot
+    for fn in (VisibilityPlot._handle_rerender_async, VisibilityPlot._handle_rerender_async_unlogged):
+        src = inspect.getsource(fn)
+        assert "self._rerenders_in_flight += 1" in src and "self._rerenders_in_flight -= 1" in src
+        assert src.index("finally:") < src.index("self._notify_rerendered()")
+
+
+@needs_ms
+def test_companion_for_show_draws_and_follows(monkeypatch):
+    p = VisibilityPlotter.panel(ms=MS, kind="raster")
+    try:
+        p._companion_on = True
+        bundle, key = p._companion_for_show()
+        assert key == p._companion_key
+        assert bundle["application/vnd.cubevis.state+json"]["app"] == "vispanel"
+        assert len(bundle.get("image/png", "")) > 1000
+        assert "vispanel of" in bundle["text/html"] and f"cv-snap-{key}" in bundle["text/html"]
+        assert p._panel_view_panel()._on_rerendered == p._panel_rerendered
+        assert p._saved_view is None or not p._panel_mode
+    finally:
+        p.close()
+
+
+@needs_ms
+def test_companion_pictures_are_not_announced(caplog, tmp_path):
+    import logging
+    with VisibilityPlotter.panel(ms=MS, kind="raster", headless=True) as p:
+        with caplog.at_level(logging.INFO):
+            caplog.clear()
+            assert p._panel_companion_png()
+            assert not [r for r in caplog.records if "wrote" in r.getMessage()]
+            p.export(str(tmp_path / "x.png"))      # export() still says where it wrote
+            assert [r for r in caplog.records if "wrote" in r.getMessage()]

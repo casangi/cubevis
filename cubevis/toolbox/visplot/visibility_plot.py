@@ -794,6 +794,12 @@ class VisibilityPlot(Model):
         # vispanel's export() draws this (2026-12-03): with no Bokeh server
         # the browser's ranges never reach Python otherwise.
         self._last_viewport: Optional[tuple] = None
+        # Called (no arguments, on the event loop) after each pan/zoom
+        # re-render; and the re-renders running in a worker thread now, so a
+        # caller drawing from the panel's state can wait for none (vispanel's
+        # companion picture, 2026-12-05).
+        self._on_rerendered = None
+        self._rerenders_in_flight = 0
         self._info_column = None
         self._layout   = None
 
@@ -1768,9 +1774,14 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         import time as _t
         t0 = _t.perf_counter()
         stale = bool(getattr(self, "_flag_stale", False))
-        out = await asyncio.to_thread(self._handle_rerender, message)
+        self._rerenders_in_flight += 1
+        try:
+            out = await asyncio.to_thread(self._handle_rerender, message)
+        finally:
+            self._rerenders_in_flight -= 1
         log.info("visplot timing: %s redraw %.2f s%s", type(self).__name__.replace("Visibility", ""),
                  _t.perf_counter() - t0, " (after a flag change)" if stale else "")
+        self._notify_rerendered()
         return out
 
     async def _handle_rerender_async_unlogged(self, message: dict, context=None) -> dict:
@@ -1781,7 +1792,25 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         reconnected (2026-09-30).  The comm already serializes this panel's
         requests under its render lock, so there is no concurrent use of the
         panel's state."""
-        return await asyncio.to_thread(self._handle_rerender, message)
+        self._rerenders_in_flight += 1
+        try:
+            out = await asyncio.to_thread(self._handle_rerender, message)
+        finally:
+            self._rerenders_in_flight -= 1
+        self._notify_rerendered()
+        return out
+
+    def _notify_rerendered(self) -> None:
+        """After a pan/zoom re-render, on the event loop: ``_on_rerendered``
+        if one is set (vispanel's companion picture follows the view,
+        2026-12-05).  Its failure is logged, never the re-render's."""
+        cb = self._on_rerendered
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception:                                   # noqa: BLE001
+            log.warning("_on_rerendered failed", exc_info=True)
 
     def set_pixel_size(self, width, height) -> bool:
         """Render at *width* x *height* screen pixels from now on: the

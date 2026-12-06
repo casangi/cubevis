@@ -2879,6 +2879,49 @@ const t = tabs.tabs[tabs.active];
 for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
 """
 
+# The companion output's two page-side rules (notebook_state_design.md,
+# case B), shared by visplot's page (_PAGE_REATTACH_JS) and vispanel's
+# (_PANEL_PAGE_JS, 2026-12-05).  Needs `doc` and `snap_key` in scope.
+_COMPANION_PAGE_JS = """
+// While this plotter's page talks to it, the companion's picture is hidden
+// (a style rule, so that it holds across the companion's updates).
+function hideCompanion() {
+    if (typeof snap_key !== 'string' || !snap_key) return;
+    const id = 'cv-hide-' + snap_key;
+    if (document.getElementById(id)) return;
+    const el = document.createElement('style');
+    el.id = id;
+    el.textContent = '.cv-snap-' + snap_key + ' { display: none !important; }';
+    document.head.appendChild(el);
+}
+// A saved notebook opened with no plotter (case B): the page's CommMgr finds
+// no backend and disables the GUI ("No active session"), which then sat dead
+// under the companion's picture.  When the picture is there and showing (no
+// page has hidden it, so none talks to a plotter), the GUI's output is
+// hidden and the picture, with its "run the cell" caption, stands in for it.
+// Without a picture (Colab, an older notebook) the disabled GUI stays.
+function hideStaleGui() {
+    if (typeof snap_key !== 'string' || !snap_key) return;
+    const snap = document.querySelector('.cv-snap-' + snap_key);
+    if (!snap || !snap.querySelector('img') || getComputedStyle(snap).display === 'none') return;
+    const roots = (doc.all_roots ?? doc.roots()) || [];
+    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
+    if (!sh) return;
+    const v = (window.Bokeh && Bokeh.index.roots || []).find((rv) => rv.model === sh);
+    if (!v) return;
+    const box = v.el.closest('.jp-OutputArea-child, .output_area') || v.el;
+    box.style.display = 'none';
+}
+(function () {
+    const roots = (doc.all_roots ?? doc.roots()) || [];
+    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
+    if (!sh) return;
+    const check = function () { if (sh.disabled) setTimeout(hideStaleGui, 0); };
+    sh.properties.disabled.change.connect(check);
+    check();
+})();
+"""
+
 # Reattach (spin-off issue 1) -------------------------------------------------
 #
 # A page loaded again while the plotter lives -- a notebook reloaded, a
@@ -3103,17 +3146,6 @@ function capturePng() {
         ctx.drawImage(p.c, (p.x - x0) * k, (p.y - y0) * k, p.w * k, p.h * k);
     return cv.toDataURL('image/png').replace(/^data:image[/]png;base64,/, '');
 }
-// While this plotter's page talks to it, the companion's picture is hidden
-// (a style rule, so that it holds across the companion's updates).
-function hideCompanion() {
-    if (typeof snap_key !== 'string' || !snap_key) return;
-    const id = 'cv-hide-' + snap_key;
-    if (document.getElementById(id)) return;
-    const el = document.createElement('style');
-    el.id = id;
-    el.textContent = '.cv-snap-' + snap_key + ' { display: none !important; }';
-    document.head.appendChild(el);
-}
 function sendSnapshot() {
     st.timer = null;
     if (st.restoring) return;
@@ -3246,33 +3278,7 @@ function restoreSaved(s) {
     if (!window.__cvPlotSent) { window.__cvPlayStepDone = null; rest(); }
     else window.__cvRestoring = true;
 }
-// A saved notebook opened with no plotter (case B): the page's CommMgr finds
-// no backend and disables the GUI ("No active session"), which then sat dead
-// under the companion's picture.  When the picture is there and showing (no
-// page has hidden it, so none talks to a plotter), the GUI's output is
-// hidden and the picture, with its "run the cell" caption, stands in for it.
-// Without a picture (Colab, an older notebook) the disabled GUI stays.
-function hideStaleGui() {
-    if (typeof snap_key !== 'string' || !snap_key) return;
-    const snap = document.querySelector('.cv-snap-' + snap_key);
-    if (!snap || !snap.querySelector('img') || getComputedStyle(snap).display === 'none') return;
-    const roots = (doc.all_roots ?? doc.roots()) || [];
-    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
-    if (!sh) return;
-    const v = (window.Bokeh && Bokeh.index.roots || []).find((rv) => rv.model === sh);
-    if (!v) return;
-    const box = v.el.closest('.jp-OutputArea-child, .output_area') || v.el;
-    box.style.display = 'none';
-}
-(function () {
-    const roots = (doc.all_roots ?? doc.roots()) || [];
-    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
-    if (!sh) return;
-    const check = function () { if (sh.disabled) setTimeout(hideStaleGui, 0); };
-    sh.properties.disabled.change.connect(check);
-    check();
-})();
-st.base = captureModels();
+""" + _COMPANION_PAGE_JS + """st.base = captureModels();
 ctrl.send(REATTACH_ID, {}, function (r) {
     if (!r || !['ok', 'none', 'restore'].includes(r.status)) return;   // no plotter
     hideCompanion();
@@ -3280,6 +3286,25 @@ ctrl.send(REATTACH_ID, {}, function (r) {
     if (r.status === 'ok' && r.snapshot) restore(r);
     else if (r.status === 'restore' && r.saved) restoreSaved(r.saved);
     else if (st.png) schedule();        // a first display: a first picture
+});
+})();
+"""
+
+# vispanel's page (panel mode, 2026-12-05): the companion's two rules and
+# nothing else -- no snapshot or reattach: the picture is drawn by the kernel
+# (VisibilityPlotter._refresh_panel_companion) and a run of the cell again
+# restores what matters from its arguments.  Once the plotter answers on the
+# control pipe (_handle_reattach: "none" in panel mode) the picture is hidden;
+# with no plotter the dead GUI is (hideStaleGui).  Args: ctrl, ids, snap_key.
+_PANEL_PAGE_JS = """
+(function () {
+const doc = ctrl.document;
+if (!doc || doc.__cvPanelPage) return;
+doc.__cvPanelPage = true;
+""" + _COMPANION_PAGE_JS + """
+ctrl.send(ids['reattach'], {}, function (r) {
+    if (!r || !['ok', 'none', 'restore'].includes(r.status)) return;   // no plotter
+    hideCompanion();
 });
 })();
 """
@@ -5738,6 +5763,13 @@ class VisibilityPlotter:
         )
         self._app_context.ui = column(panel.layout, self._status_div,
                                       sizing_mode="stretch_width")
+        # the companion's page rules (hide the picture while live, the dead
+        # GUI when no plotter answers); harmless where there is no companion
+        self._app_context.add_init_script(
+            code=_PANEL_PAGE_JS,
+            args=dict(ctrl=self._pipe["control"], ids=self._ids,
+                      snap_key=self._companion_key),
+            description="panel page")
 
     def _panel_view_height(self) -> int:
         """Panel mode's notebook box: the figure's height and its info
@@ -6163,13 +6195,14 @@ for (const dt of other.tools) {
             **_nb_height,
         )
         from cubevis.utils import is_colab
-        # The companion (picture and state saved with the notebook) needs the
-        # app's page snapshot; panel mode has none yet (2026-12-03).
-        self._companion_on = not is_colab() and not self._panel_mode
+        # The companion: picture and state saved with the notebook.  Panel
+        # mode draws its picture in the kernel (_panel_companion_png,
+        # 2026-12-05) and restores nothing on a re-run (its arguments are
+        # its state), so it looks for no saved view.
+        self._companion_on = not is_colab()
         if self._companion_on:
-            self._saved_view = self._find_saved_view()
-            self._showable.set_companion(
-                lambda: (self._companion_bundle(), self._companion_key))
+            self._saved_view = None if self._panel_mode else self._find_saved_view()
+            self._showable.set_companion(self._companion_for_show)
         return self._showable
 
     # ====================================================================== #
@@ -6254,7 +6287,7 @@ for (const dt of other.tools) {
 
     def _export_png(self, *, plotfile=None, nrows=None, ncols=None,
                     theme=None, dpi=100, layout=None, selection=None, exprange=None,
-                    viewports=None):
+                    viewports=None, announce=True):
         """Render the current configuration to a PNG; return its path.
 
         Re-queries only when *selection* actually changes something --
@@ -6327,7 +6360,8 @@ for (const dt of other.tools) {
             footer=self._status_text(),
             theme=theme, dpi=dpi, **sizes,
         )
-        log.info("wrote %s", out)
+        if announce:                     # the companion's pictures are not announced
+            log.info("wrote %s", out)
         return out
 
     #: a grid cell's plot area for plotfile=, px, when row_height /
@@ -6905,7 +6939,8 @@ for (const dt of other.tools) {
     def _companion_state(self) -> dict:
         """The companion's state JSON: what it is a picture of.  (The state
         a later run restores from -- case C -- goes here too.)"""
-        return {"app": "visplot", "version": 1, "key": self._companion_key,
+        return {"app": "vispanel" if self._panel_mode else "visplot",
+                "version": 1, "key": self._companion_key,
                 "ms": str(self._ms_path) if self._ms_path is not None else None,
                 "saved": self._companion_saved,
                 # what a run of this cell again checks and restores (case C)
@@ -6920,20 +6955,21 @@ for (const dt of other.tools) {
         an untrusted notebook's sanitizer keeps classes, not data-*)."""
         import html as _html
         key = self._companion_key
+        app = "vispanel" if self._panel_mode else "visplot"
         ms = self._ms_path if self._ms_path is not None else ""
         bundle = {self.COMPANION_MIME: self._companion_state(),
-                  "text/plain": f"visplot of {ms}: no picture saved yet"}
+                  "text/plain": f"{app} of {ms}: no picture saved yet"}
         png = self._companion_png
         if png:
-            caption = (f"visplot of {_html.escape(str(ms))} as last seen"
+            caption = (f"{app} of {_html.escape(str(ms))} as last seen"
                        f"{' (' + self._companion_saved + ')' if self._companion_saved else ''}"
                        " &mdash; run the cell to work with it again")
             bundle["image/png"] = png
-            bundle["text/plain"] = f"visplot of {ms}: picture of the last view"
+            bundle["text/plain"] = f"{app} of {ms}: picture of the last view"
             bundle["text/html"] = (
                 f'<div class="cubevis-snapshot cv-snap-{key}">'
                 f'<div style="font-size:12px;opacity:0.7;margin:2px 0">{caption}</div>'
-                f'<img alt="visplot: the last view" style="max-width:100%" '
+                f'<img alt="{app}: the last view" style="max-width:100%" '
                 f'src="data:image/png;base64,{png}"/></div>')
         else:
             bundle["text/html"] = f'<div class="cubevis-snapshot cv-snap-{key}"></div>'
@@ -6952,6 +6988,87 @@ for (const dt of other.tools) {
             update_display(self._companion_bundle(), raw=True, display_id=self._companion_key)
         except Exception:
             log.warning("the companion output was not updated", exc_info=True)
+
+    def _companion_for_show(self):
+        """``Showable.set_companion``'s callable: the companion as ``show()``
+        displays it.  Panel mode draws its first picture now (the view as
+        built) and follows the panel's later re-renders."""
+        if self._panel_mode and not self._companion_png:
+            png = self._panel_companion_png()
+            if png:
+                import datetime
+                self._companion_png = png
+                self._companion_saved = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            self._panel_view_panel()._on_rerendered = self._panel_rerendered
+        return self._companion_bundle(), self._companion_key
+
+    # ------------------------------------------------------------------ #
+    # Panel mode's companion picture (vispanel, 2026-12-05)              #
+    # ------------------------------------------------------------------ #
+    #
+    # visplot's picture is taken in the page (BokehJS exports, sent with its
+    # snapshots).  A panel's comes from the kernel: the panel's own PNG
+    # export (matplotlib, as export()), at the view the browser last asked
+    # for (_last_viewport).  Drawn at show(), then again once the panel has
+    # been still for _PANEL_COMPANION_IDLE_S after a pan/zoom re-render --
+    # on the event loop, so no re-render starts while it draws; it waits
+    # for one already running in its worker thread.
+
+    _PANEL_COMPANION_IDLE_S = 2.0
+    _PANEL_COMPANION_DPI = 80
+
+    def _panel_companion_png(self) -> Optional[str]:
+        """The panel as last drawn, as base64 PNG, or None (logged)."""
+        import base64
+        import os
+        import tempfile
+        panel = self._panel_view_panel()
+        fd, path = tempfile.mkstemp(suffix=".png", prefix="vispanel-")
+        os.close(fd)
+        # export_png logs each file it writes at INFO; in a notebook that is
+        # a line in the cell's output at every picture -- not for these
+        import logging
+        quiet = logging.getLogger("cubevis.toolbox.gridplot.png_export")
+        level = quiet.level
+        quiet.setLevel(logging.WARNING)
+        try:
+            self._export_png(plotfile=path, dpi=self._PANEL_COMPANION_DPI,
+                             viewports=[getattr(panel, "_last_viewport", None)],
+                             announce=False)
+            with open(path, "rb") as fh:
+                return base64.b64encode(fh.read()).decode("ascii")
+        except Exception:                                   # noqa: BLE001
+            log.warning("vispanel: the companion picture was not drawn", exc_info=True)
+            return None
+        finally:
+            quiet.setLevel(level)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _panel_rerendered(self) -> None:
+        """The panel's ``_on_rerendered``: draw the picture again once it has
+        been still for a moment (each re-render restarts the wait)."""
+        if not self._companion_on:
+            return
+        handle = getattr(self, "_panel_companion_timer", None)
+        if handle is not None:
+            handle.cancel()
+        loop = asyncio.get_running_loop()
+        self._panel_companion_timer = loop.call_later(
+            self._PANEL_COMPANION_IDLE_S, self._refresh_panel_companion)
+
+    def _refresh_panel_companion(self) -> None:
+        self._panel_companion_timer = None
+        panel = self._panel_view_panel()
+        if getattr(panel, "_rerenders_in_flight", 0):
+            # one is still drawing in its worker thread: wait for it
+            self._panel_rerendered()
+            return
+        png = self._panel_companion_png()
+        if png:
+            self._update_companion(png)
 
     # visplots shown so far by each running request (cell), to match the
     # Nth one with the Nth companion its cell saved

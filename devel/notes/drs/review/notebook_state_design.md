@@ -481,7 +481,7 @@ a notebook. Open: a separate entry point, or a minimal-chrome mode of
 list: `visplot.notebook()` via a `visplot_notebook` layer, toolbar width,
 Output View sharing the comm, stray "Bokeh is not defined").
 
-**Decided and built (2026-12-03, step 1-2 of 4): `vispanel`.** A panel mode
+**Decided and built (2026-12-03/05, steps 1-3 of 4): `vispanel`.** A panel mode
 of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
 
 * **Entry and layers.** `VisibilityPlotter.panel(...)` (classmethod) carries
@@ -506,9 +506,22 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
   `VisibilityPlot._handle_rerender` records `_last_viewport` (the browser's
   ranges never reach Python otherwise), `rerender()`/`update_axes()` clear
   it, and `_export_png(viewports=...)` passes it to `render_result`.
-* **Not yet.** Step 3: the companion (the picture saved with the notebook)
-  is off in panel mode (`_companion_on`), to come from the panel's own PNG
-  export, kernel side. Step 4: the gear's one-panel tab (it already holds
+* **Companion (step 3, 2026-12-05).** On in panel mode too (not Colab),
+  but its picture is drawn by the kernel: the panel's PNG export
+  (`_panel_companion_png`, matplotlib, at `_last_viewport`, 80 dpi, not
+  announced in the log), at `show()` and then again once the panel has
+  been still for 2 s after a pan/zoom re-render (`VisibilityPlot.
+  _on_rerendered`, called on the event loop after each re-render; the
+  refresh waits while `_rerenders_in_flight`). No page snapshot, no restore
+  on a re-run (its arguments are its state; `_saved_view` stays None). The
+  page side is `_PANEL_PAGE_JS`: visplot's two companion rules, now shared
+  as `_COMPANION_PAGE_JS` (hide the picture once the plotter answers
+  `_handle_reattach`; hide the dead GUI when none does). Checked
+  (`jupyterlab_headless/examples/vispanel_companion.py`, then
+  `cell_display_open.py`): a picture at once, hidden while live; a new one
+  after a zoom; saved; reopened with no plotter only the picture shows.
+  visplot's companion, re-run and reattach unchanged.
+* **Not yet.** Step 4: the gear's one-panel tab (it already holds
   X/Y, quantity, colormap, averaging, gaps) with an Apply of its own. The
   colorbar is filled at build only.
 * **Checked** with the harnesses: JupyterLab (`ENTRY=vispanel`): renders,

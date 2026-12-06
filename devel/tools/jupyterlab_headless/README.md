@@ -158,3 +158,9 @@ script run in the page before anything else, for tracing).
   Scatter, then Save my defaults with Time gaps closed (to `OUT_prefs.json`).
   Reports the image/point updates, the status line, which kind is shown and
   whether the companion's picture followed each Apply.
+- **iclean's companion (2026-12-06)**, `examples/iclean_companion.py`:
+  `ENTRY=iclean make_notebook.py` writes `iclean.notebook(vis=$MS, ...)` (images
+  `ic.*` beside the MS; `ICKW` replaces the arguments after `vis`, e.g. with
+  `specmode='cube'` for a channel slider).  Checks the picture arrives and is
+  hidden while the GUI runs, follows a channel change and a cycle, is saved,
+  stays hidden after a reload and shows (the GUI hidden) after a kernel restart.

@@ -1,11 +1,13 @@
-"""Write t.ipynb: one cell that opens visplot on $MS (see README.md).
+"""Write t.ipynb: one cell that opens visplot (or vispanel, iclean) on $MS (see README.md).
 
     python make_notebook.py DIR
 
 The cell is what users are told to write (``visplot.notebook(...)``, the
 generated notebook layer); ENTRY=class makes it construct VisibilityPlotter
 directly instead; ENTRY=vispanel writes ``vispanel.notebook(...)`` (one
-panel), with VPKW as its further arguments.
+panel), with VPKW as its further arguments; ENTRY=iclean writes
+``iclean.notebook(vis=$MS, ...)`` (images ``ic.*`` beside the MS, removed
+first; ICKW replaces the default arguments after ``vis``).
 """
 import os, sys
 import nbformat as nbf
@@ -31,6 +33,14 @@ nb.cells = [nbf.v4.new_code_cell(
        f"vp = vispanel.notebook(ms={ms!r}"
        + (", " + os.environ["VPKW"] if os.environ.get("VPKW") else "") + ")\n"
        if os.environ.get("ENTRY") == "vispanel" else
+       # ENTRY=iclean (2026-12-06): the iclean GUI in the cell
+       "import os\n"
+       f"os.chdir(os.path.dirname({ms!r})); os.system('rm -rf ic.*')\n"
+       "from cubevis import iclean\n"
+       f"vp = iclean.notebook(vis={ms!r}, "
+       + os.environ.get("ICKW", "imagename='ic', imsize=128, cell='10arcsec', niter=400, "
+                                 "mask='circle[[64pix,64pix],20pix]'") + ")\n"
+       if os.environ.get("ENTRY") == "iclean" else
        "from cubevis import visplot\n"
        f"vp = visplot.notebook(ms={ms!r})\n")
     + "vp.show()")]

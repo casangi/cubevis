@@ -105,6 +105,7 @@ from cubevis.bokeh.models import BokehAppContext, Showable, EvTextInput, EvHover
 from bokeh.models import Tooltip
 from bokeh.models.dom import HTML as BokehHTML
 from cubevis.bokeh.transport import CommMgr
+from cubevis.bokeh.state import _companion
 from cubevis import exe
 
 from .axes import Axis
@@ -1502,30 +1503,9 @@ def _ms_fingerprint(path, meta) -> dict:
     }
 
 
-def _saved_cell_outputs():
-    """The outputs this cell had when its notebook was last saved, in
-    JupyterLab (the notebook file is ``__session__``, the cell is the
-    running request's ``cellId``); ``None`` where that cannot be known (not
-    a notebook, Colab, a notebook not saved yet, the cell new since)."""
-    import json, os
-    try:
-        from IPython import get_ipython
-        ip = get_ipython()
-        kernel = getattr(ip, "kernel", None)
-        if ip is None or kernel is None:
-            return None
-        cell_id = (kernel.get_parent() or {}).get("metadata", {}).get("cellId")
-        path = ip.user_ns.get("__session__") or os.environ.get("JPY_SESSION_NAME")
-        if not cell_id or not path or not os.path.isfile(path):
-            return None
-        with open(path, encoding="utf-8") as f:
-            nb = json.load(f)
-        for cell in nb.get("cells", ()):
-            if cell.get("id") == cell_id:
-                return cell.get("outputs", [])
-    except Exception:
-        log.debug("reading the saved notebook failed", exc_info=True)
-    return None
+# The outputs the cell had when last saved: shared with iclean (2026-12-06),
+# called through this name (the tests patch it here).
+_saved_cell_outputs = _companion.saved_cell_outputs
 
 
 def _parse_field_names(field_str: str,
@@ -2882,45 +2862,7 @@ for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
 # The companion output's two page-side rules (notebook_state_design.md,
 # case B), shared by visplot's page (_PAGE_REATTACH_JS) and vispanel's
 # (_PANEL_PAGE_JS, 2026-12-05).  Needs `doc` and `snap_key` in scope.
-_COMPANION_PAGE_JS = """
-// While this plotter's page talks to it, the companion's picture is hidden
-// (a style rule, so that it holds across the companion's updates).
-function hideCompanion() {
-    if (typeof snap_key !== 'string' || !snap_key) return;
-    const id = 'cv-hide-' + snap_key;
-    if (document.getElementById(id)) return;
-    const el = document.createElement('style');
-    el.id = id;
-    el.textContent = '.cv-snap-' + snap_key + ' { display: none !important; }';
-    document.head.appendChild(el);
-}
-// A saved notebook opened with no plotter (case B): the page's CommMgr finds
-// no backend and disables the GUI ("No active session"), which then sat dead
-// under the companion's picture.  When the picture is there and showing (no
-// page has hidden it, so none talks to a plotter), the GUI's output is
-// hidden and the picture, with its "run the cell" caption, stands in for it.
-// Without a picture (Colab, an older notebook) the disabled GUI stays.
-function hideStaleGui() {
-    if (typeof snap_key !== 'string' || !snap_key) return;
-    const snap = document.querySelector('.cv-snap-' + snap_key);
-    if (!snap || !snap.querySelector('img') || getComputedStyle(snap).display === 'none') return;
-    const roots = (doc.all_roots ?? doc.roots()) || [];
-    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
-    if (!sh) return;
-    const v = (window.Bokeh && Bokeh.index.roots || []).find((rv) => rv.model === sh);
-    if (!v) return;
-    const box = v.el.closest('.jp-OutputArea-child, .output_area') || v.el;
-    box.style.display = 'none';
-}
-(function () {
-    const roots = (doc.all_roots ?? doc.roots()) || [];
-    const sh = roots.find((m) => m.type === 'cubevis.bokeh.models._showable.Showable');
-    if (!sh) return;
-    const check = function () { if (sh.disabled) setTimeout(hideStaleGui, 0); };
-    sh.properties.disabled.change.connect(check);
-    check();
-})();
-"""
+_COMPANION_PAGE_JS = _companion.COMPANION_PAGE_JS   # shared with iclean (2026-12-06)
 
 # Reattach (spin-off issue 1) -------------------------------------------------
 #
@@ -3087,7 +3029,7 @@ function snapshot() {
             globals: parts.globals, grid: grid, committed: st.committed,
             plot_btn: plot_btn ? plot_btn.button_type : null};
     if (st.png) {
-        try { const png = capturePng(); if (png) out.png = png; }
+        try { const png = capturePng(snap_areas); if (png) out.png = png; }
         catch (e) { console.warn('[visplot] picture of the plots failed:', e); }
     }
     return out;
@@ -3096,57 +3038,7 @@ function snapshot() {
 // each visible figure of the shown area (the panels, or the grid's cells),
 // at its place on the page, at most PNG_WIDTH wide.  Only figures: the
 // colorbars and legends are in the sidebar.
-const PNG_WIDTH = 1200;
-function viewOf(model) {
-    const idx = window.Bokeh && window.Bokeh.index;
-    if (!idx) return null;
-    if (typeof idx.find_one === 'function') return idx.find_one(model);
-    const find = function (v) {
-        if (!v) return null;
-        if (v.model === model) return v;
-        for (const c of (v.child_views || [])) { const r = find(c); if (r) return r; }
-        return null;
-    };
-    for (const root of (idx.roots || Object.values(idx))) { const r = find(root); if (r) return r; }
-    return null;
-}
-function capturePng() {
-    const area = (snap_areas || []).find((a) => a && a.visible);
-    const av = area ? viewOf(area) : null;
-    if (!av || !av.el || !av.el.isConnected) return null;
-    const figs = [];
-    (function walk(v) {
-        if (!v || !v.model) return;
-        const t = v.model.type;
-        if (t === 'Figure' || t === 'Plot') { if (v.model.visible) figs.push(v); return; }
-        for (const c of (v.child_views || [])) walk(c);
-    })(av);
-    const parts = [];
-    let x0 = Infinity, y0 = Infinity, x1 = -Infinity, y1 = -Infinity;
-    for (const fv of figs) {
-        if (!fv.el || !fv.el.isConnected) continue;
-        const r = fv.el.getBoundingClientRect();
-        if (r.width < 2 || r.height < 2) continue;
-        let layer;
-        try { layer = fv.export('png', false); } catch (e) { continue; }
-        if (!layer || !layer.canvas || !layer.canvas.width) continue;
-        parts.push({c: layer.canvas, x: r.left, y: r.top, w: r.width, h: r.height});
-        x0 = Math.min(x0, r.left); y0 = Math.min(y0, r.top);
-        x1 = Math.max(x1, r.right); y1 = Math.max(y1, r.bottom);
-    }
-    if (!parts.length) return null;
-    const k = Math.min(1, PNG_WIDTH / (x1 - x0));
-    const cv = document.createElement('canvas');
-    cv.width = Math.round((x1 - x0) * k);
-    cv.height = Math.round((y1 - y0) * k);
-    const ctx = cv.getContext('2d');
-    ctx.fillStyle = figs[0].model.border_fill_color || '#ffffff';
-    ctx.fillRect(0, 0, cv.width, cv.height);
-    for (const p of parts)
-        ctx.drawImage(p.c, (p.x - x0) * k, (p.y - y0) * k, p.w * k, p.h * k);
-    return cv.toDataURL('image/png').replace(/^data:image[/]png;base64,/, '');
-}
-function sendSnapshot() {
+""" + _companion.CAPTURE_PNG_JS + """function sendSnapshot() {
     st.timer = null;
     if (st.restoring) return;
     const G = gridApi();
@@ -7478,8 +7370,8 @@ for (const dt of other.tools) {
     # is what shows.  While the GUI runs, its page hides it
     # (_PAGE_REATTACH_JS, by the class named after the key).
 
-    COMPANION_MIME = "application/vnd.cubevis.state+json"
-    _COMPANION_PNG_MAX = 4 * 1024 * 1024        # base64 characters
+    COMPANION_MIME = _companion.COMPANION_MIME
+    _COMPANION_PNG_MAX = _companion.COMPANION_PNG_MAX
 
     def _companion_state(self) -> dict:
         """The companion's state JSON: what it is a picture of.  (The state
@@ -7494,45 +7386,21 @@ for (const dt of other.tools) {
                 "page": self._page_snapshot}
 
     def _companion_bundle(self) -> dict:
-        """The companion output's mime bundle: the state JSON, and -- once
-        the page has sent one -- its picture as ``image/png`` and as HTML
-        (JupyterLab renders the HTML; the class names what the GUI hides:
-        an untrusted notebook's sanitizer keeps classes, not data-*)."""
-        import html as _html
-        key = self._companion_key
-        app = "vispanel" if self._panel_mode else "visplot"
-        ms = self._ms_path if self._ms_path is not None else ""
-        bundle = {self.COMPANION_MIME: self._companion_state(),
-                  "text/plain": f"{app} of {ms}: no picture saved yet"}
-        png = self._companion_png
-        if png:
-            caption = (f"{app} of {_html.escape(str(ms))} as last seen"
-                       f"{' (' + self._companion_saved + ')' if self._companion_saved else ''}"
-                       " &mdash; run the cell to work with it again")
-            bundle["image/png"] = png
-            bundle["text/plain"] = f"{app} of {ms}: picture of the last view"
-            bundle["text/html"] = (
-                f'<div class="cubevis-snapshot cv-snap-{key}">'
-                f'<div style="font-size:12px;opacity:0.7;margin:2px 0">{caption}</div>'
-                f'<img alt="{app}: the last view" style="max-width:100%" '
-                f'src="data:image/png;base64,{png}"/></div>')
-        else:
-            bundle["text/html"] = f'<div class="cubevis-snapshot cv-snap-{key}"></div>'
-        return bundle
+        """The companion output's mime bundle (``_companion.companion_bundle``:
+        the state JSON, and once there is one the picture)."""
+        return _companion.companion_bundle(
+            self._companion_key, "vispanel" if self._panel_mode else "visplot",
+            self._ms_path if self._ms_path is not None else "",
+            self._companion_state(), self._companion_png, self._companion_saved)
 
     def _update_companion(self, png: str) -> None:
-        """A new picture from the page: replace the companion output's
-        contents (``update_display``: what JupyterLab saves next)."""
-        if not isinstance(png, str) or len(png) > self._COMPANION_PNG_MAX:
+        """A new picture: replace the companion output's contents
+        (``update_display``: what JupyterLab saves next)."""
+        if not _companion.png_acceptable(png):
             return
-        import datetime
         self._companion_png = png
-        self._companion_saved = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
-        try:
-            from IPython.display import update_display
-            update_display(self._companion_bundle(), raw=True, display_id=self._companion_key)
-        except Exception:
-            log.warning("the companion output was not updated", exc_info=True)
+        self._companion_saved = _companion.stamp()
+        _companion.update_companion(self._companion_bundle(), self._companion_key)
 
     def _companion_for_show(self):
         """``Showable.set_companion``'s callable: the companion as ``show()``

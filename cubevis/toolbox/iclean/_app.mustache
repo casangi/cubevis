@@ -194,4 +194,13 @@ class InteractiveCleanNotebook( InteractiveClean ):
             name="iclean-jpy",
             display_context=display_ctx
         )
+        ###
+        ### The companion output (notebook_state_design.md, case B): a picture of the GUI,
+        ### shown with it, which a saved notebook shows where the GUI was.  Not in Colab: its
+        ### kernel can write only the running cell's output.
+        ###
+        from cubevis.utils import is_colab
+        if not is_colab( ):
+            self._ui.enable_companion( )
+            showed.set_companion( self._ui._companion_for_show )
         return showed

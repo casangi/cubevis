@@ -51,6 +51,7 @@ from bokeh.models.ui.tooltips import Tooltip
 from cubevis.bokeh.models import TipButton, Tip, EvTextInput, BokehAppContext
 from cubevis.bokeh.transport import CommMgr
 from cubevis.bokeh import BokehInit
+from cubevis.bokeh.state import _companion
 
 from cubevis.utils import resource_manager, reset_resource_manager, is_interactive_jupyter, find_pkg, load_pkg
 from cubevis.utils import MutualExclusionManager
@@ -66,6 +67,61 @@ from ._widgets import SharedWidgets
 USE_MULTIPLE_GCLEAN_HACK=False
 
 logger = logging.getLogger(__name__)
+
+# The companion output's page side (notebook_state_design.md, case B;
+# 2026-12-06).  Asks the kernel on load: once it answers, the companion is
+# hidden while this page lives (hideCompanion); if the kernel keeps one,
+# a picture of the shown image tab (its figures: image, and the convergence,
+# spectrum or histogram plot beside it) goes to it 1.5 s after the last
+# exchange with the kernel (each comm's send and its answer).  A saved
+# notebook opened without a kernel shows the last one, and the dead GUI under
+# it is hidden (hideStaleGui).
+_COMPANION_SCRIPT_JS = """
+(function () {
+const doc = ctrl_pipe.document;
+if (!doc || doc.__cvIcleanCompanion) return;
+doc.__cvIcleanCompanion = true;
+""" + _companion.COMPANION_PAGE_JS + _companion.CAPTURE_PNG_JS + """
+let on = false, timer = null;
+function shownArea() {
+    const t = image_tabs.tabs[image_tabs.active];
+    return t ? t.child : null;
+}
+function sendPicture() {
+    timer = null;
+    if ((window.__cvBusyN || 0) > 0) { schedule(); return; }
+    let png = null;
+    try { png = capturePng([shownArea()]); }
+    catch (e) { console.warn('[iclean] picture of the GUI failed:', e); return; }
+    if (png) conv_pipe.send(companion_id, {png: png});
+}
+function schedule() {
+    if (!on) return;
+    clearTimeout(timer);
+    timer = setTimeout(sendPicture, 1500);
+}
+for (const m of doc._all_models.values()) {
+    if (!(m.type || '').endsWith('.Comm') || m.__cvIcleanWrapped) continue;
+    const orig = m.send.bind(m);
+    m.__cvIcleanWrapped = true;
+    m.send = function (mid, msg, cb) {
+        if (mid === companion_id) return orig(mid, msg, cb);
+        if (!cb) { const r = orig(mid, msg); schedule(); return r; }
+        return orig(mid, msg, function (resp) {
+            try { return cb(resp); } finally { schedule(); }
+        });
+    };
+}
+image_tabs.properties.active.change.connect(schedule);
+conv_pipe.send(companion_id, {}, function (r) {
+    if (!r || r.status !== 'ok') return;           // no kernel
+    hideCompanion();
+    on = !!r.companion;
+    schedule();                                    // a first picture
+});
+})();
+"""
+
 
 class InteractiveCleanUI:
     '''InteractiveCleanUI(...) implements interactive clean using Bokeh
@@ -140,6 +196,18 @@ class InteractiveCleanUI:
         ### the image display.
         ###
         self._conv_spect_plot_width = 450
+
+        ###
+        ### The companion output (notebook_state_design.md, case B; 2026-12-06): in a
+        ### notebook, a picture of the GUI shown just before it, kept up to date from the
+        ### page, which a saved notebook shows where the GUI was.  Off until
+        ### InteractiveCleanNotebook turns it on (enable_companion).
+        ###
+        self._companion_subject = user_args.get( 'imagename' )       ### its caption: "iclean of <imagename>"
+        self._companion_key = "iclean-" + uuid4( ).hex[:12]
+        self._companion_on = False
+        self._companion_png = None
+        self._companion_saved = None
 
         ###
         ### whether or not the session is being run from a jupyter notebook or script
@@ -673,6 +741,12 @@ class InteractiveCleanUI:
         ###
         self._clean_ids['session'] = str(uuid4( ))
         self._pipe['control'].register( self._clean_ids['session'], session_handler )
+        ###
+        ### The companion (case B): on the convergence pipe, which a running cycle does not
+        ### hold, so the page hides the companion at once and its pictures are not queued.
+        ###
+        self._clean_ids['companion'] = str(uuid4( ))
+        self._clean['converge']['pipe'].register( self._clean_ids['companion'], self._handle_companion )
 
         ###
         ### The single SHARED help button will be supplied by the first CubeMask...
@@ -1046,6 +1120,18 @@ class InteractiveCleanUI:
 
         image_tabs = Tabs( tabs=tab_panels, tabs_location='below', height_policy='max', width_policy='max' )
 
+        ###
+        ### The companion's page side (case B): hide it while this page talks to the kernel;
+        ### a moment after each exchange, send a picture of the shown image tab.
+        ###
+        self._pipe['control'].add_init_script( args=dict( conv_pipe=self._clean['converge']['pipe'],
+                                                          ctrl_pipe=self._pipe['control'],
+                                                          companion_id=self._clean_ids['companion'],
+                                                          image_tabs=image_tabs,
+                                                          snap_key=self._companion_key ),
+                                               code=_COMPANION_SCRIPT_JS,
+                                               description="interactive clean companion" )
+
         self._app_context.ui = column( row( help_button,
                                             self._log_button,
                                             Spacer( height=self._control['iteration']['stop'].height, sizing_mode="scale_width" ),
@@ -1358,6 +1444,37 @@ class InteractiveCleanUI:
 
         ### Must occur AFTER initial "next" call to gclean(s)
         self._init_pipes()
+
+    ###
+    ### The companion output (case B) -- shared parts: cubevis.bokeh.state._companion
+    ###
+    def enable_companion( self ):
+        '''Show the companion with the GUI (InteractiveCleanNotebook, outside Colab:
+        a Colab kernel can write only its running cell's output).'''
+        self._companion_on = True
+
+    def _companion_state( self ):
+        '''The companion's state JSON: what its picture is of.'''
+        return { 'app': 'iclean', 'version': 1, 'key': self._companion_key,
+                 'imagename': self._companion_subject, 'saved': self._companion_saved }
+
+    def _companion_bundle( self ):
+        return _companion.companion_bundle( self._companion_key, 'iclean', self._companion_subject,
+                                            self._companion_state( ), self._companion_png, self._companion_saved )
+
+    def _companion_for_show( self ):
+        '''``Showable.set_companion``'s callable.'''
+        return self._companion_bundle( ), self._companion_key
+
+    def _handle_companion( self, msg, context=None ):
+        '''The page's side of the companion: ``{}`` when it loads (is there a companion
+        to keep up to date?), ``{png: ...}`` with a new picture.'''
+        png = msg.get( 'png' ) if isinstance( msg, dict ) else None
+        if png is not None and self._companion_on and _companion.png_acceptable( png ):
+            self._companion_png = png
+            self._companion_saved = _companion.stamp( )
+            _companion.update_companion( self._companion_bundle( ), self._companion_key )
+        return { 'status': 'ok', 'companion': self._companion_on }
 
     def session_state( self ):
         '''What a page connecting to this session needs to bring its controls up to

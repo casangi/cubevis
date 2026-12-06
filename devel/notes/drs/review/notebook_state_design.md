@@ -162,6 +162,38 @@ repr, which is now empty. Checked with the harness (`visplot_companion.py`
 unchanged; a saved notebook opened with a fresh kernel shows only the
 picture). Tests: `test_notebook_cell_display.py`.
 
+### iclean snapshot, as built (2026-12-06)
+
+The companion's generic parts moved out of `visibility_plotter.py` into
+`cubevis/bokeh/state/_companion.py`, which visplot, vispanel and iclean
+share: the mime bundle (`companion_bundle`, the caption "<app> of
+<subject> as last seen"), `update_companion` (`update_display`),
+`saved_cell_outputs`, the page rules (`COMPANION_PAGE_JS`: `hideCompanion`,
+`hideStaleGui`) and the picture (`CAPTURE_PNG_JS`: `capturePng(areas)`, the
+visible figures of the first visible area, composited). visplot keeps its
+own names for them (`_saved_cell_outputs`, `_COMPANION_PAGE_JS`), and its
+snapshot (models by place, case C) stays its own.
+
+iclean (`_ui.py`): `iclean.notebook(...)` turns the companion on outside
+Colab (`InteractiveCleanNotebook.__call__`, the `_app.mustache` template:
+`enable_companion`, `Showable.set_companion`); the task in a tab has none.
+Its state JSON is only `app`, `version`, `key`, `imagename`, `saved`
+(nothing is restored from it yet). A page script (`_COMPANION_SCRIPT_JS`,
+an init script on the control pipe) asks the kernel on load -- on the
+**convergence** pipe, which a running cycle does not hold, so the
+companion is hidden at once even then -- and, if it keeps one, sends a
+picture of the shown image tab (the image and whichever plot is beside it:
+convergence, spectrum, histogram) 1.5 s after each exchange with the kernel
+(every comm's send and answer: channel changes, cycles, mask edits) and
+after a switch of image tab. Checked: `jupyterlab_headless/examples/
+iclean_companion.py` (`ENTRY=iclean` notebook, a cube): first picture
+hidden while the GUI runs; a channel change and a cycle each update it; the
+saved notebook holds it; hidden after a reload with the kernel alive; with
+the kernel restarted, the picture shows and the dead GUI is hidden; no page
+errors. `reload_state.py` (iclean reattach) unchanged; visplot's and
+vispanel's companion runs unchanged. Tests:
+`tests/manual/iclean-imaging/test_companion.py`.
+
 ### C. Cell run in a new kernel (checked restore)
 
 `show()` looks for saved state for this output and applies it:
@@ -579,3 +611,9 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
    **2026-12-03:** an Output View restored with the notebook gets its own
    comm (`claim()`); Bokeh's double load left as it is. Issue 2 is done
    (`issue35_spinoffs.md` §2).
+6. vispanel, steps 1-4 **done 2026-12-03/06** (see "visplot in notebooks:
+   single panels").
+7. iclean: companion (case B) **done 2026-12-06** ("iclean snapshot, as
+   built"); next its preferences (the palette; channel vs mask statistics
+   -- Darrell, 2026-12-06: not the tabs, which would move away from the
+   iteration controls), then restore on a re-run (case C), scope to confirm.

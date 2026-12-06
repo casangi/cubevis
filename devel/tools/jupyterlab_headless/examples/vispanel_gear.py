@@ -48,11 +48,42 @@ def settle(what, timeout=40):
     s = state(); print(f"STEP {what} ({time.time() - t0:.1f} s):", s); return s
 
 s0 = state(); print("STEP start:", s0)
-press("⚙"); time.sleep(0.5)
-print("STEP gear opened:", state()["gear_open"])
+# 2026-12-06: the gear is a toolbar tool -- click the visible one in the page
+# The toolbar shows while the pointer is over the plot (autohide): hover the
+# shown figure, then click the tool where it is, as a person would.
+loc = pg.locator('[title^="Configure this panel"]')   # pierces shadow roots
+how = "not found"
+for i in range(loc.count()):
+    bb = loc.nth(i).bounding_box()
+    if bb and bb["width"] > 0:
+        pg.mouse.move(bb["x"] - 300, bb["y"]); time.sleep(0.5)      # over the plot
+        pg.mouse.click(bb["x"] + bb["width"] / 2, bb["y"] + bb["height"] / 2)
+        how = f"toolbar click at {int(bb['x'])},{int(bb['y'])}"
+        break
+time.sleep(0.5)
+print("STEP gear opened:", how, state()["gear_open"])
+pg.screenshot(path=out + "_gear.png")
 
-print("STEP set quantity:", setsel("Raster quantity", "PHASE"))
+# Apply orange while unapplied: what Apply would send vs what it last sent
+SW = ALL + ".find(m => m.type === 'RadioButtonGroup' && (m.labels || []).join() === 'Raster,Scatter')"
+def apply_type():
+    return pg.evaluate("() => " + ALL + ".find(m => m.label === 'Apply').button_type")
+def kind(n):
+    pg.evaluate("(n) => { " + SW + ".active = n }", n)
+def setnth(title, i, v):          # the i-th widget titled so (0 raster, 1 scatter)
+    return pg.evaluate("([t, i, v]) => { const ms = " + ALL + ".filter(m => m.title === t && m.options);"
+                       " const o = ms[i].options.map(x => Array.isArray(x) ? x[0] : x);"
+                       " ms[i].value = (v === null) ? o.find(x => x !== ms[i].value) : v; return ms.length }", [title, i, v])
+print("STEP pending at load:", apply_type())
+kind(1); print("STEP pending switch to other kind:", apply_type())
+setnth("Time gaps", 1, None); print("STEP pending change other kind's gaps:", apply_type())
+kind(0); print("STEP pending switch back:", apply_type())
+print("STEP set quantity:", setsel("Raster quantity", "PHASE"), apply_type())
+pg.screenshot(path=out + "_pending.png")
 press("Apply"); s1 = settle("apply PHASE")
+print("STEP pending after apply:", apply_type())
+setsel("Raster quantity", "AMPLITUDE"); print("STEP pending changed back to amplitude:", apply_type())
+setsel("Raster quantity", "PHASE"); print("STEP pending undo to applied:", apply_type())
 print("STEP image changed:", s1["images"] > s0["images"])
 time.sleep(9); s1b = state(); print("STEP companion followed:", s1b["snap"] != s0["snap"])
 

@@ -3638,6 +3638,7 @@ const payload = buildPanelPayload(
 const f = h.raster_layout.visible ? h.raster_fig : h.scatter_fig;
 if (f && f.inner_width > 0 && f.inner_height > 0) { payload.w = f.inner_width; payload.h = f.inner_height; }
 window.__cvSetBusy(true);
+const sent = cvPanelSig(kind_switch, rw, sw);
 const panels = {}; panels[slot_id] = payload;
 ctrl.send(ids['plot'], {panels: panels}, function (resp) {
     window.__cvSetBusy(false);
@@ -3647,7 +3648,39 @@ ctrl.send(ids['plot'], {panels: panels}, function (resp) {
     }
     cvApplyPanel(resp.panels ? resp.panels[slot_id] : null, h, false);
     if (resp.status_text) status_div.text = resp.status_text;
+    // drawn: what was sent is now what is shown (a change made while the
+    // answer was on its way keeps Apply orange)
+    apply_btn.__cvApplied = sent;
+    cvPanelPending(apply_btn, kind_switch, rw, sw);
 });
+"""
+
+# vispanel's Apply turns orange while what it would send differs from what
+# it last sent (2026-12-06): the payload holds only the kind shown, so
+# settings of the other kind count again only when it is switched to, and
+# switching back undoes the mark.  apply_btn.__cvApplied is the payload last
+# sent (or shown at load: _PANEL_APPLIED_INIT_JS); a change to any control
+# Apply reads re-runs _PANEL_PENDING_JS.
+_PANEL_SIG_JS = """
+function cvPanelSig(kind_switch, rw, sw) {
+    return JSON.stringify(buildPanelPayload(
+        kind_switch, rw.y_sel, rw.x_sel, rw.q_sel, sw.x_sel, sw.y_sel, sw.colorize_handles,
+        rw.avg_sel, rw.detrend_sel, rw.twin_sel, rw.cwin_sel, rw.border_sel, rw.bcombine_sel,
+        sw.avg_time_sel, sw.avg_chan_sel, sw.avg_mode_sel, sw.detrend_sel, sw.twin_sel,
+        sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel));
+}
+function cvPanelPending(apply_btn, kind_switch, rw, sw) {
+    const now = cvPanelSig(kind_switch, rw, sw);
+    if (apply_btn.__cvApplied == null) apply_btn.__cvApplied = now;
+    apply_btn.button_type = (now === apply_btn.__cvApplied) ? 'success' : 'warning';
+}
+"""
+_PANEL_APPLIED_INIT_JS = """
+apply_btn.__cvApplied = cvPanelSig(kind_switch, rw, sw);
+apply_btn.button_type = 'success';
+"""
+_PANEL_PENDING_JS = """
+cvPanelPending(apply_btn, kind_switch, rw, sw);
 """
 
 # vispanel's "Save my defaults…" (step 4): the panel group only (source
@@ -6126,11 +6159,11 @@ class VisibilityPlotter:
                     "white-space": "nowrap", "overflow": "hidden",
                     "text-overflow": "ellipsis"},
         )
-        gear_col, gear_btn = self._build_panel_gear()
+        gear_col = self._build_panel_gear()
         plots = column(slot.raster.layout, slot.scatter.layout, sizing_mode="stretch_width")
         self._app_context.ui = column(
             row(plots, gear_col, sizing_mode="stretch_width"),
-            row(gear_btn, self._status_div, sizing_mode="stretch_width",
+            row(self._status_div, sizing_mode="stretch_width",
                 # the status text is light in the dark theme: not on a light page
                 styles={"background": "#1e1e2e"} if self._theme == "dark" else {}),
             sizing_mode="stretch_width")
@@ -6179,8 +6212,8 @@ class VisibilityPlotter:
             code="raster_panel.visible = (cb_obj.active === 0);"
                  "scatter_panel.visible = (cb_obj.active === 1);"))
 
-        apply_btn = Button(label="Apply", button_type="success", width=80,
-                           stylesheets=[dark])
+        # no dark sheet: it would hide button_type's green / orange (as Plot ▶)
+        apply_btn = Button(label="Apply", button_type="success", width=80)
         # the widgets the page reads (the dicts also hold Python-only objects)
         rw = {k: rw[k] for k in ("y_sel", "x_sel", "q_sel", "avg_sel", "detrend_sel",
                                  "twin_sel", "cwin_sel", "border_sel", "bcombine_sel",
@@ -6203,9 +6236,12 @@ class VisibilityPlotter:
             cursor_placeholder=CURSOR_PLACEHOLDER_HTML)
         apply_btn.js_on_event("button_click", CustomJS(
             args=dict(ctrl=self._pipe["control"], ids=self._ids, slot_id=slot.id,
+                      apply_btn=apply_btn,
                       kind_switch=kind_switch, rw=rw, sw=sw, h=handles,
                       status_div=self._status_div),
-            code=_CV_SET_BUSY_JS + _PANEL_PAYLOAD_JS + _APPLY_PANEL_JS + _PANEL_APPLY_JS))
+            code=(_CV_SET_BUSY_JS + _PANEL_PAYLOAD_JS + _PANEL_SIG_JS + _APPLY_PANEL_JS
+                  + _PANEL_APPLY_JS)))
+        self._attach_panel_pending(apply_btn, kind_switch, rw, sw)
 
         save_btn = Button(label="Save my defaults\u2026", width=150, stylesheets=[dark])
         path_input = TextInput(value=str(self._prefs_file_in_use()), title="Save to",
@@ -6234,12 +6270,51 @@ class VisibilityPlotter:
         # were squeezed and Save drawn over the scatter settings.
         for child in gear_col.children:
             child.styles = {**dict(child.styles or {}), "max-height": "none"}
-        gear_btn = Button(label="\u2699", width=32, height=_PANEL_STATUS_HEIGHT,
-                          margin=(0, 4, 0, 4), stylesheets=[dark],
-                          html_attributes={"title": "This panel's settings: axes, quantity, scaling, averaging"})
-        gear_btn.js_on_event("button_click", CustomJS(
-            args=dict(col=gear_col), code="col.visible = !col.visible;"))
-        return gear_col, gear_btn
+        # The gear is a toolbar tool, as in visplot (2026-12-06: a button
+        # by the status line, under the colorbar, went unseen).  One per
+        # kind's figure; either opens and closes the same column.
+        from bokeh.models import CustomAction
+        for kind_panel in (slot.raster, slot.scatter):
+            kind_panel.figure.add_tools(CustomAction(
+                icon=_GEAR_ICON_DATA_URI,
+                description="Configure this panel: axes, quantity, scaling, averaging",
+                callback=CustomJS(args=dict(col=gear_col),
+                                  code="col.visible = !col.visible;")))
+        return gear_col
+
+    def _attach_panel_pending(self, apply_btn, kind_switch, rw, sw) -> None:
+        """Apply orange while unapplied (2026-12-06; Plot ▶'s rule,
+        ``_attach_plot_pending``, except that undoing a change, or
+        switching back to the kind applied, turns it green again: the
+        mark compares what Apply would send with what it last sent).
+        Hooks every control Apply reads -- the ``rw`` / ``sw`` widgets,
+        the colorize handles inside them, and the kind switch."""
+        from bokeh.models import (CheckboxGroup, MultiChoice, RadioButtonGroup,
+                                  RadioGroup, Select, TextInput)
+        args = dict(apply_btn=apply_btn, kind_switch=kind_switch, rw=rw, sw=sw)
+        mark = CustomJS(args=args, code=_PANEL_PAYLOAD_JS + _PANEL_SIG_JS + _PANEL_PENDING_JS)
+        seen = set()
+
+        def hook(w):
+            if w is None or id(w) in seen:
+                return
+            seen.add(id(w))
+            if isinstance(w, dict):
+                for v in w.values():
+                    hook(v)
+            elif isinstance(w, (list, tuple)):
+                for v in w:
+                    hook(v)
+            elif isinstance(w, (Select, TextInput, MultiChoice)):
+                w.js_on_change("value", mark)
+            elif isinstance(w, (CheckboxGroup, RadioButtonGroup, RadioGroup)):
+                w.js_on_change("active", mark)
+        hook(rw)
+        hook(sw)
+        hook(kind_switch)
+        self._app_context.add_init_script(
+            code=_PANEL_PAYLOAD_JS + _PANEL_SIG_JS + _PANEL_APPLIED_INIT_JS, args=args,
+            description="vispanel: what Apply last sent is what the page shows")
 
     def _panel_view_height(self) -> int:
         """Panel mode's notebook box: the figure's height and its info

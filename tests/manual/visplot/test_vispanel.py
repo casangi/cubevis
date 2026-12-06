@@ -130,7 +130,7 @@ def test_panel_mode_builds_the_panel_view(monkeypatch):
         top, bottom = ui.children
         plots, gear = top.children
         assert panel.layout in plots.children and gear.visible is False
-        assert bottom.children[1] is p._status_div
+        assert list(bottom.children) == [p._status_div]   # the gear is a tool
         assert "Layout" not in p._status_div.text
         assert panel.figure.height == 320
         assert p._panel_view_height() >= 320 + 60 + 22
@@ -339,7 +339,19 @@ def test_gear_is_built(kind, tmp_path):
         sw = [m for m in ui.select({"type": RadioButtonGroup}) if m.labels == ["Raster", "Scatter"]]
         assert len(sw) == 1 and sw[0].active == (0 if kind == "raster" else 1)
         labels = {b.label for b in ui.select({"type": Button})}
-        assert {"Apply", "\u2699", "Save my defaults\u2026", "Save"} <= labels
+        assert {"Apply", "Save my defaults\u2026", "Save"} <= labels
+        # the gear is a toolbar tool on both kinds' figures (2026-12-06)
+        from bokeh.models import CustomAction
+        slot = p._slots[0]
+        for fig in (slot.raster.figure, slot.scatter.figure):
+            gears = [t for t in fig.tools if isinstance(t, CustomAction)
+                     and t.description.startswith("Configure this panel")]
+            assert len(gears) == 1
+        # Apply's green / orange is not hidden by the dark sheet
+        apply_btn = next(b for b in ui.select({"type": Button}) if b.label == "Apply")
+        assert apply_btn.button_type == "success" and not apply_btn.stylesheets
+        for cbs in p._app_context.init_scripts:
+            _node_check(cbs[0].code, tmp_path)
         for b in ui.select({"type": Button}):
             for cbs in b.js_event_callbacks.values():
                 for cb in cbs:
@@ -367,5 +379,37 @@ def test_gear_save_writes_the_panel_group_only(tmp_path, monkeypatch):
         data = json.loads(f.read_text())
         assert data["panel"] == {"time_gaps": "closed"}  # what differs, panel only
         assert "app" not in data and "grid" not in data
+    finally:
+        p.close()
+
+
+def test_apply_pending_compares_with_what_was_sent():
+    from cubevis.toolbox.visplot import visibility_plotter as V
+    # orange iff what Apply would send differs from what it last sent; the
+    # payload holds the shown kind only, so switching back undoes the mark
+    assert "JSON.stringify(buildPanelPayload(" in V._PANEL_SIG_JS
+    assert "'success' : 'warning'" in V._PANEL_SIG_JS
+    assert "apply_btn.__cvApplied = sent;" in V._PANEL_APPLY_JS
+    assert "cvPanelSig(" in V._PANEL_APPLIED_INIT_JS
+
+
+@needs_ms
+def test_apply_pending_hooks_every_control_apply_reads():
+    from bokeh.models import RadioButtonGroup
+    p = VisibilityPlotter.panel(ms=MS, kind="raster")
+    try:
+        slot = p._slots[0]
+        w = p._panel_axis_widgets[slot.id]
+        sw_kind = p._panel_kind_switch[slot.id]
+        def hooked(m, attr):
+            return any("cvPanelPending(" in cb.code
+                       for cb in m.js_property_callbacks.get(f"change:{attr}", []))
+        assert hooked(sw_kind, "active")
+        for k in ("y_sel", "x_sel", "q_sel", "tgaps_sel"):
+            assert hooked(w["raster"][k], "value"), k
+        for k in ("x_sel", "y_sel", "tgaps_sel"):
+            assert hooked(w["scatter"][k], "value"), k
+        modes = [h["mode_group"] for h in w["scatter"]["colorize_handles"]]
+        assert modes and all(hooked(m, "active") for m in modes)
     finally:
         p.close()

@@ -521,8 +521,10 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
   `cell_display_open.py`): a picture at once, hidden while live; a new one
   after a zoom; saved; reopened with no plotter only the picture shows.
   visplot's companion, re-run and reattach unchanged.
-* **The gear (step 4, 2026-12-05).** A ⚙ button left of the status line
-  opens a column to the right of the plot: a Raster/Scatter switch, slot
+* **The gear (step 4, 2026-12-05).** A gear tool in the figure's toolbar
+  (as visplot's; on both kinds' figures -- 2026-12-06, the first ⚙ button by
+  the status line, under the colorbar, went unseen in testing) opens a column
+  to the right of the plot: a Raster/Scatter switch, slot
   A's raster and scatter config panels (the app's gear tab, built by the
   same `_build_raster_config_panel` / `_build_scatter_config_panel`), an
   **Apply** and **Save my defaults…**. To share code with the app, the
@@ -539,7 +541,15 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
   only** (gaps, time labels, flag display, Pin -- kept as in use, the gear
   has none), only what differs from the layer below. The panel's kind,
   axes and quantity are not preferences (they are its arguments, as for
-  visplot). The gear column is the figure's height and scrolls; as in
+  visplot). **Apply is orange while unapplied (2026-12-06):** while what
+  it would send differs from what it last sent (or what the page showed
+  at load). The payload holds only the kind shown, so switching kind
+  marks it, edits to the other kind count only while it is shown, and
+  switching back (or undoing an edit) turns it green again -- unlike
+  visplot's Plot ▶, which stays orange until a Plot. Every control Apply
+  reads (the colorize handles included) and the kind switch re-check it;
+  Apply has no dark sheet, which hid its colour. The gear column is the
+  figure's height and scrolls; as in
   the app's sidebar each part keeps its own height (`max-height: none`),
   else Bokeh squeezes them and Save is drawn over the scatter settings
   (seen in the first screenshot). In the dark theme the column and the

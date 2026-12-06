@@ -39,6 +39,19 @@ again (in a notebook, run the cell again).
 :only: vis, ms, ps, kernel_name, field, spw, antenna, scan, timerange, uvrange, correlation, datacolumn
 ```
 
+### Data on another computer
+
+When the data is on another computer, name a kernel that was set up there
+(one set up for `visplot` serves `vispanel` too) and give the path as it is
+on that computer:
+
+```python
+vispanel(vis="sis14_twhya_calibrated_flagged.ms", kernel_name="cvpost106-visplot")
+```
+
+The panel runs on your computer and the data access on the other one; a
+PNG it writes is written on your computer. See [](remote_kernels.md).
+
 ## Choosing the plot
 
 `kind` picks a raster or a scatter panel; the axes and quantity are

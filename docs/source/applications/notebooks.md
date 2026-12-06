@@ -95,7 +95,9 @@ and, for `iclean`, [its display defaults](iclean_starting.md#your-display-defaul
 
 `kernel_name=` works in a notebook as from `ipython`: the data access (and
 for `iclean`, `tclean`) runs on the other computer, and the window, and the
-picture saved with the notebook, in the notebook's own kernel. See
+picture saved with the notebook, in the notebook's own kernel. When the
+notebook itself runs on the computer with the data, `kernel_name` is not
+needed. See [In a notebook](remote_kernels.md#in-a-notebook) in
 [](remote_kernels.md).
 
 ## In Colab

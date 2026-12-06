@@ -99,6 +99,12 @@ returns its path:"""),
     code('''from IPython.display import Image
 
 Image(visplot(vis=ms_path, preset="radplot", plotfile="twhya_radplot.png"))'''),
+    md("""## Data on another computer?
+
+With the data on another computer, `visplot` can read it there while its
+window stays here: set up a kernel on that computer once, then add
+`kernel_name=` to the call. See
+[In a notebook](https://casangi.github.io/cubevis/applications/remote_kernels.html#in-a-notebook) in *Setting up remote execution*."""),
 ])
 
 # ---------------------------------------------------------------- vispanel
@@ -157,6 +163,12 @@ not Colab. Here, a scatter plot (amplitude against UV distance):"""),
 
 With `plotfile`, `vispanel` writes a PNG with no window at all:"""),
     code('Image(vispanel(vis=ms_path, kind="scatter", plotfile="twhya_amp_uvdist.png"))'),
+    md("""## Data on another computer?
+
+With the data on another computer, `vispanel` can read it there while its
+window stays here: set up a kernel on that computer once, then add
+`kernel_name=` to the call. See
+[In a notebook](https://casangi.github.io/cubevis/applications/remote_kernels.html#in-a-notebook) in *Setting up remote execution*."""),
 ])
 
 # ---------------------------------------------------------------- iclean
@@ -230,4 +242,10 @@ on your own computer, not Colab."""),
 
 result = iclean( {ARGS.replace(chr(10)+"                      ", chr(10)+"                 ")} )
 result'''),
+    md("""## Data on another computer?
+
+With the data on another computer, `iclean` can read it there while its
+window stays here: set up a kernel on that computer once, then add
+`kernel_name=` to the call (paths, and the images, are then on that computer). See
+[In a notebook](https://casangi.github.io/cubevis/applications/remote_kernels.html#in-a-notebook) in *Setting up remote execution*."""),
 ])

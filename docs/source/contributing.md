@@ -192,7 +192,23 @@ engines.
 To show documentation changes to other people before they are merged,
 work on a branch named `docs-<something>`. Its preview appears under
 `dev/` a minute or two after the branch is pushed, is rebuilt on each
-push, and is removed when the branch is deleted. On a pull request the
+push, and is removed when the branch is deleted.
+
+To preview a development branch as it is, use `scripts/docs_preview.py`
+rather than merging by hand. From the branch, after pushing it:
+
+```
+python scripts/docs_preview.py            # create or update docs-<branch>
+python scripts/docs_preview.py --dry-run  # only say what it would do
+python scripts/docs_preview.py --delete   # remove the preview
+python scripts/docs_preview.py --url      # print the preview's address
+```
+
+It makes the remote's `docs-<branch>` the same commit as the remote's
+`<branch>`, without checking anything out. It asks before pushing. It
+refuses when something looks wrong, such as unpushed commits or commits
+that exist only on the preview branch, and says what to do instead
+(`--help` lists the options). On a pull request the
 site is also built and attached to the workflow run as the `docs-site`
 artifact.
 

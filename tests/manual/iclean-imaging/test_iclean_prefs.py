@@ -129,3 +129,18 @@ def test_prefs_reaches_the_gui_from_every_entry():
                 'private/casashell/iclean.py'):
         src = open(os.path.join(root, rel)).read()
         assert 'kernel_name=None, prefs=None )' in src and src.count('prefs=prefs') == 2, rel
+
+
+def test_the_statistics_tab_shares_the_save_widgets(user_file, monkeypatch):
+    '''2026-12-06 (Darrell): the same "Save my defaults..." in the Statistics
+    tab -- the same models, not a copy, so it opens and reports alike'''
+    ic, ui = make_ui('local', monkeypatch, imagename='prefs-share')
+    try:
+        for imid, d in ui._clean_targets.items():
+            tabs = ui._image_control_tab_groups[imid]
+            by_title = {t.title: t.child for t in tabs.tabs}
+            shared = d['gui']['save-prefs']
+            assert shared in by_title['Colormap'].children
+            assert shared in by_title['Statistics'].children
+    finally:
+        close(ic)

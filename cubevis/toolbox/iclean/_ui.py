@@ -1217,7 +1217,15 @@ class InteractiveCleanUI:
         palette = imdetails['gui']['cube'].palette( reuse=self._cube_palette )
         return column( row( Div(text="<div><b>Colormap:</b></div>",margin=(5,2,5,25)), palette ),
                        imdetails['gui']['cube'].colormap_adjust( ),
-                       self._create_save_prefs( imdetails ), sizing_mode='stretch_both' )
+                       self._save_prefs_widget( imdetails ), sizing_mode='stretch_both' )
+
+    def _save_prefs_widget( self, imdetails ):
+        '''The field's "Save my defaults..." -- one set of widgets, shown at the foot of
+        both the Colormap and the Statistics tab (2026-12-06, Darrell): the same models in
+        two places, so it opens, and reports, alike in both.'''
+        if 'save-prefs' not in imdetails['gui']:
+            imdetails['gui']['save-prefs'] = self._create_save_prefs( imdetails )
+        return imdetails['gui']['save-prefs']
 
     def _create_save_prefs( self, imdetails ):
         '''"Save my defaults..." (preferences, 2026-12-06): the colormap and the statistics
@@ -1279,7 +1287,7 @@ class InteractiveCleanUI:
                                         title='Spectrum' ) ] if imdetails['image-channels'] > 1 else [ ] ) +
                           [ TabPanel( child=self._create_colormap_adjust(imdetails),
                                       title='Colormap' ),
-                            TabPanel( child=column( *imdetails['gui']['stats'] ),
+                            TabPanel( child=column( *imdetails['gui']['stats'], self._save_prefs_widget( imdetails ) ),
                                       title='Statistics' ) ] + imdetails['gui']['auto-masking-panel'],
                      sizing_mode='stretch_height', tabs_location='below' )
 

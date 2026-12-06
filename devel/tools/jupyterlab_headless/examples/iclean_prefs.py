@@ -29,6 +29,15 @@ time.sleep(1)
 pg.evaluate("""() => { const b = """ + ALL + """.find(m => m.type === 'Button' && m.label === 'Save my defaults\u2026');
   const v = Bokeh.index.find_one(b); if (v) v.click() }""")
 time.sleep(1); pg.screenshot(path=out + "_colormap_tab.png")
+# the Statistics tab: the same Save my defaults... (shared models), already open
+pg.evaluate("() => { for (const m of " + ALL + ") if (m.type === 'Tabs' && m.tabs.some(t => t.title === 'Statistics')) m.active = m.tabs.findIndex(t => t.title === 'Statistics') }")
+time.sleep(1); pg.screenshot(path=out + "_statistics_tab.png")
+print("STEP Save my defaults... buttons (models, views shown):", pg.evaluate("""() => {
+  const bs = """ + ALL + """.filter(m => m.type === 'Button' && m.label === 'Save my defaults\u2026');
+  let shown = 0;
+  (function walk(v) { if (!v) return; if (bs.includes(v.model) && v.el && v.el.offsetParent !== null) shown++;
+                      for (const c of (v.child_views || [])) walk(c) })(Bokeh.index.roots.find(r => r.model.type.endsWith('Showable')));
+  return [bs.length, shown] }"""))
 # Save my defaults... to another file
 pg.evaluate("(p) => { const all = " + ALL + "; for (const m of all) if (m.type === 'TextInput' && m.title === 'Save to') m.value = p }", SAVED)
 clicked = pg.evaluate("""() => { const all = """ + ALL + """;

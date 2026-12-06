@@ -586,7 +586,10 @@ the iteration controls; nothing the call sets.
   the task wrappers (`iclean`, `iclean.notebook`, casashell's `iclean`;
   their mustache templates), passed through like `kernel_name`; read where
   the GUI is built, so a remote kernel supplies none of its own.
-* **Save my defaults...** at the foot of each field's Colormap tab: the
+* **Save my defaults...** at the foot of each field's Colormap tab, and
+  of its Statistics tab -- the same widgets in both (Darrell: a sign that
+  the statistics mode is saved too; shared, not duplicated, so it opens
+  and reports alike in both): the
   colormap and statistics mode the page shows, to the file in use (the
   *Save to* field starts there) or another; on the convergence pipe, so a
   running cycle does not hold it; only what differs from the layer below

@@ -396,7 +396,9 @@ by Darrell): Colab differs on every point that matters here.
   GitHub refetches it (no outputs): reload tests need a Drive copy.
 
 **Decision (Darrell, 2026-11-30): JupyterLab is the common case; Colab is
-the documented limitation.**
+the documented limitation.** Written up, with what fails and the ways out
+(`save_state()` and where its picture would come from), as KI-1 of
+`devel/docs/known_issues.md` (2026-12-06; left for another time).
 
 * **JupyterLab (and Jupyter front ends that update by `display_id`):** the
   companion beside the GUI is kept current automatically, as designed above.
@@ -718,4 +720,7 @@ of `VisibilityPlotter`, not a separate class (phase 1's resolution is shared):
    2026-12-06** ("iclean snapshot, as built"); next its preferences (the palette; channel vs mask statistics
    -- Darrell, 2026-12-06: not the tabs, which would move away from the
    iteration controls) **done 2026-12-06** ("iclean's preferences, as
-   built"); then restore on a re-run (case C), scope to confirm.
+   built"). iclean's restore on a re-run (case C) **deferred** (Darrell,
+   2026-12-06; KI-2 of `devel/docs/known_issues.md`).
+8. Colab (`save_state()`, restore, session end): **left for another time**
+   (2026-12-06); KI-1 of `devel/docs/known_issues.md`.

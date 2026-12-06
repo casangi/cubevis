@@ -10,13 +10,13 @@ Sets, and replaces CASA6's `plotms` and `msview` for this purpose.
 ## Before you start
 
 - An environment with `cubevis[visplot]`: see [](installing.md).
-- An interactive Python or CASA6 session: `ipython`, or a `casa` prompt.
+- An interactive Python or CASA6 session (`ipython`, or a `casa` prompt),
+  or a Jupyter notebook.
 - A measurement set (MSv2) or an MSv4 / Processing Set.
 
-:::{note}
-Jupyter notebooks are not yet supported. `visplot.notebook()` exists but
-raises `NotImplementedError` saying so.
-:::
+For a Jupyter notebook, add the `notebook` extra; see
+[In a Jupyter notebook](#in-a-jupyter-notebook) below. One panel on its
+own, without the sidebar, is [`vispanel`](vispanel_starting.md).
 
 ## Opening a data set
 
@@ -114,6 +114,53 @@ path = visplot(vis="twhya_selfcal_contsub_ms", field="5",
 
 ```{task-params} visplot
 :only: plotfile, exprange, row_height, column_width, theme
+```
+
+## In a Jupyter notebook
+
+`visplot.notebook(...)` takes the same arguments and returns the plotter;
+`show()` displays the window in the cell:
+
+```python
+vp = visplot.notebook(vis="twhya_calibrated.ms")
+vp.show()
+```
+
+`vp.close()` parks it when you are done. The picture saved with the
+notebook, reattaching after a reload, restoring the view when the cell is
+run again, and calling `visplot(...)` from a cell to use a browser tab are
+described in [](notebooks.md), with a sample notebook.
+
+## Saving your defaults
+
+How you like `visplot` to look and start -- the theme, the layout, the
+grid's size, time labels and gaps, colormaps, how pending flags are shown
+-- can be saved as your defaults, so that every later session starts that
+way. Defaults never change what data is read or how it is computed.
+
+**Save my defaults…**, in the sidebar's gear tab, saves what the window
+shows now. Its *Save to* field starts at the preference file in use; only
+what differs from the built-in defaults (or, for another file, from your
+own file) is written, so later changes to the built-in defaults still
+reach what you never chose. From Python, `vp.save_prefs()` does the same.
+
+The preference file is `~/.config/cubevis/prefs.json` (under
+`$XDG_CONFIG_HOME` when that is set). It is read whenever `visplot`,
+`vispanel` or `iclean` starts; nothing else is looked for. Another file is
+used only when it is named:
+
+```python
+visplot(vis="twhya_calibrated.ms", prefs="~/my_visplot_prefs.json")   # over your file
+visplot(vis="twhya_calibrated.ms", prefs=False)                       # built-in defaults only
+```
+
+or with the `CUBEVIS_PREFS` environment variable (`none` for the built-in
+defaults only). An argument given in the call always wins over a default.
+A value in the file that is not valid is reported and ignored: a
+preference file never stops `visplot` from starting.
+
+```{task-params} visplot
+:only: prefs
 ```
 
 ## From the CASA shell

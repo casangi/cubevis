@@ -104,6 +104,11 @@ def _find_source(config: dict, name: str) -> dict:
         module = (v.get("app_module") or "").replace(".", "/") + ".py"
         for src in sources:
             if src.get("file") == module:
+                if v.get("entry"):
+                    # a task whose layer calls another method than __init__
+                    # (vispanel: VisibilityPlotter.panel, 2026-12-06): its
+                    # signature and description are that method's
+                    return dict(src, method=v["entry"], entry=v["entry"])
                 return src
     known = sorted({(t.get("vars") or {}).get("task_name") for t in config.get("templates") or []}
                    - {None}) + [d.get("task") for d in config.get("documentation") or []] \
@@ -244,6 +249,18 @@ class TaskInfo:
         else:
             self.description, self.sections = split_sections(doc)
             self.documented = parse_params(self.sections.get("Parameters", ""))
+            if src.get("entry") and init is not None:
+                # the entry method describes the task; the class docstring
+                # still documents the parameters the two share, and the
+                # source's short_desc_overrides those only the entry has
+                desc = (init.docstring or "").strip("\n")
+                for q in ('"""', "'''"):
+                    if desc.startswith(q) and desc.endswith(q):
+                        desc = desc[3:-3]
+                self.description = split_sections(desc.strip("\n"))[0]
+                for name, text in (src.get("short_desc_overrides") or {}).items():
+                    if name not in self.documented:
+                        self.documented[name] = ("", text, (name,))
 
 
 def _task(env, name: str) -> TaskInfo:

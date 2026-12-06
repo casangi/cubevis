@@ -16,6 +16,7 @@ iteration control between cycles.
   `casatasks` and `casatools`, and `arcae` for reading the images: see
   [](installing.md).
 - A calibrated measurement set.
+- An interactive Python or CASA6 session, or a Jupyter notebook.
 
 ## Starting
 
@@ -49,9 +50,25 @@ here when the layout is final.
 
 ### In a Jupyter notebook
 
-`iclean.notebook(...)` takes the same parameters and shows the window in
-the notebook cell. It needs the `notebook` extra as well:
-`pip install "cubevis[iclean,notebook]"`.
+`iclean.notebook(...)` takes the same parameters and returns the
+application; `show()` displays the window in the cell. It needs the
+`notebook` extra as well: `pip install "cubevis[iclean,notebook]"`.
+
+```python
+ic = iclean.notebook( vis='refim_point_withline.ms', imagename='test',
+                      imsize=512, cell='12.0arcsec', niter=50, cycleniter=10,
+                      specmode='cube', interpolation='nearest',
+                      nchan=5, start='1.0GHz', width='0.2GHz', pblimit=-1e-05,
+                      deconvolver='hogbom', threshold='0.001Jy', cyclefactor=3 )
+ic.show( )
+```
+
+When you press **Stop**, the window is replaced by a picture of its last
+view, and the result is available from Python with `ic.get_result( )`. The
+picture is also what a saved notebook shows where the window was. Running
+`iclean(...)` itself in a cell opens the window in a browser tab instead,
+when the notebook runs on your own computer. All of this, and Colab, is
+described in [](notebooks.md), with a sample notebook.
 
 ### Data on another computer
 
@@ -68,6 +85,32 @@ to know when using one, is described in [](remote_kernels.md).
 
 ```{task-params} iclean
 :only: kernel_name, iclean_backend
+```
+
+## Your display defaults
+
+Two things about how the image is shown can be saved as your defaults: the
+**colormap**, and whether the **statistics** are those of the whole channel
+or of the masked region (*Channel Statistics* / *Mask Statistics*). They
+never change what is cleaned: the iteration and mask settings always come
+from the call.
+
+**Save my defaults…**, at the foot of the *Colormap* and *Statistics*
+tabs, saves the colormap and statistics mode the window shows. Its *Save
+to* field starts at the preference file in use. `iclean` shares the
+preference file with `visplot` -- `~/.config/cubevis/prefs.json`, in a
+group of its own -- and the same rules: only what differs from the
+defaults is written, another file is read only when it is named, and a
+value that is not valid is reported and ignored. See [Saving your
+defaults](visplot_starting.md#saving-your-defaults) for the file itself.
+
+```python
+iclean( vis='twhya.ms', imagename='twhya', ..., prefs='~/my_prefs.json' )   # over your file
+iclean( vis='twhya.ms', imagename='twhya', ..., prefs=False )               # built-in defaults only
+```
+
+```{task-params} iclean
+:only: prefs
 ```
 
 ## The parameters used most

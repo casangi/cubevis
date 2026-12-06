@@ -2,6 +2,7 @@
 # imported, so cubevis and its dependencies are not installed.
 sphinx>=8.1
 myst-parser>=4.0
+myst-nb>=1.1                # the sample notebooks (docs/source/notebooks), not executed
 furo
 pyyaml
 jinja2

@@ -34,10 +34,9 @@ see *Help in the window*.
 
 .. note::
 
-   **Jupyter notebooks are not yet supported.** Run ``visplot`` from a
-   plain interactive Python or CASA6 session (``ipython``, or a ``casa``
-   prompt).  ``visplot.notebook()`` exists but raises
-   ``NotImplementedError`` saying so.
+   ``visplot`` runs from an interactive Python or CASA6 session
+   (``ipython``, or a ``casa`` prompt) and in a Jupyter notebook
+   (``visplot.notebook(...)``): see :doc:`notebooks`.
 
 Layout tour
 ------------
@@ -561,10 +560,12 @@ Present and working:
 * The Grid layout: one plot per baseline, antenna, SPW, field, scan or
   correlation (or two of them), raster or scatter, paged, with
   drill-down to a full panel and PNG pages (*Grid*)
+* Jupyter notebooks: ``visplot.notebook(...)``, with a picture of the last
+  view saved in the notebook (:doc:`notebooks`); one panel on its own is
+  :doc:`vispanel <vispanel_starting>`
 
 Not yet available:
 
-* Jupyter notebooks (``visplot.notebook()`` says so)
 * Correlation as a raster axis (removed from the axis lists; each
   raster shows one correlation, or the parallel hands averaged, chosen
   in its gear tab and named in its title)

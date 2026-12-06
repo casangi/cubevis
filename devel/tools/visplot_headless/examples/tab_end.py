@@ -4,7 +4,10 @@
 # CommMgr 'stopped' and the "Session ended" notice within ~3 s, and after
 # "Keep viewing" a thin strip; for KILL: still 'initializing' (it keeps
 # retrying -- sleep looks the same) with the "Lost connection" strip after
-# ~7 s.  E.g.
+# ~7 s.  2026-12-05: KILL now ends too -- three refused reconnects (nothing
+# listens on the port) give "Session ended ... no longer running" after ~7 s;
+# SIG=STOP (Python frozen, its socket still listening) must not: the strip,
+# still retrying, and after SIGCONT (CONT_AFTER=<s>) connected again.  E.g.
 #   SIG=INT APP=panel ./live.sh examples/tab_end.py /tmp/te ms=/path/to.ms
 import signal, subprocess
 def state():
@@ -17,7 +20,11 @@ pid = int(subprocess.check_output(["pgrep", "-f", "python -u serve.py"]).split()
 sig = getattr(signal, "SIG" + os.environ.get("SIG", "INT"))
 os.kill(pid, sig)
 prev = 0
-for t in (3, 6, 9, 15):
+cont = float(os.environ.get("CONT_AFTER", "0") or 0)
+for t in (3, 6, 9, 15, 25):
+    if cont and prev < cont <= t:
+        time.sleep(cont - prev); prev = cont
+        os.kill(pid, signal.SIGCONT); print(f"STEP SIGCONT at +{cont:g}s")
     time.sleep(t - prev)
     prev = t
     print(f"STEP +{t}s:", state())

@@ -15,7 +15,9 @@ backoff, then pause, with no sign that anything was wrong.  Now:
   "Session ended" ("Keep viewing" leaves a thin strip); in a notebook output
   it shutters the GUI instead.  After a few failed reconnects with no word
   from Python (a crash), a thin strip says the connection was lost and it
-  keeps retrying -- a laptop waking from sleep looks the same.
+  keeps retrying -- a laptop waking from sleep looks the same.  Except
+  (2026-12-05) when its reconnects are refused: on 127.0.0.1 that means
+  nothing listens on the port, so three in a row end the session.
 
 Harness checks: devel/tools/visplot_headless (live.sh, SIGINT and SIGKILL
 to serve.py) and devel/tools/jupyterlab_headless
@@ -256,3 +258,33 @@ def test_lost_strip_while_retrying():
     assert "Python isn't answering" in sched
     conn = ts[ts.index("    private async connectWebSocket("):ts.index("    private async connectComms(")]
     assert "this.hideStrip()" in conn
+
+
+# --- refused reconnects: the Python is gone (2026-12-05) -------------------------------
+# On 127.0.0.1 a connection attempt that fails within milliseconds, before the
+# socket opened, was refused: nothing listens on the port.  A Python that is
+# alive but busy (loop blocked, or SIGSTOP) still listens, so its attempts
+# stay pending; loopback does not go over the network.  Three refusals in a
+# row, on a page that had been connected, end the session.
+
+def test_connect_marks_a_fast_failure_before_open_as_refused():
+    ts = _ts("low_level_transport.ts")
+    assert "export const REFUSED_WITHIN_MS = 1000" in ts
+    body = ts[ts.index("    async connect(): Promise<void> {"):ts.index("    private startHeartbeat(")]
+    assert "const started = Date.now()" in body
+    assert "err.refused = !this.connected && (Date.now() - started) < REFUSED_WITHIN_MS" in body
+
+
+def test_three_refusals_after_a_connection_end_the_session():
+    ts = _ts("comm_mgr.ts")
+    assert "const REFUSED_ENDS_AFTER = 3" in ts
+    start = ts[ts.index("    private startAttempt(claim: boolean): void {"):]
+    start = start[:start.index("\n    }\n") + 6]
+    assert "this.activeTransportType === 'websocket' && this.everConnected" in start
+    assert "(e as any)?.refused" in start
+    assert 'this.onEnded("refused")' in start
+    assert "this.refusedInRow = 0" in start              # anything else resets the count
+    conn = ts[ts.index("    private async connectWebSocket("):ts.index("    private async connectComms(")]
+    assert "this.refusedInRow = 0" in conn and "this.everConnected = true" in conn
+    ended = ts[ts.index("    onEnded(why"):ts.index("    /** This page is a notebook output")]
+    assert 'why === "refused"' in ended and "no longer running" in ended

@@ -107,6 +107,9 @@ export const REFUSED_CLOSE_CODE = 4002
 // when it shuts down (websockets' Server.close: a Done, Ctrl-C, the task
 // returning), so it means the same when Python sends it.
 export const ENDED_CLOSE_CODE = 4003
+// A connection attempt that fails this soon, before the socket opened, was
+// refused (connect(), 2026-12-05).
+export const REFUSED_WITHIN_MS = 1000
 const GOING_AWAY = 1001
 
 export class WebSocketTransport implements TransportBase {
@@ -183,10 +186,21 @@ export class WebSocketTransport implements TransportBase {
 
             this.websocket = new WebSocket(ws_address)
             this.websocket.binaryType = "arraybuffer"
+            const started = Date.now()
 
             const onConnectError = (e: Event) => {
                 console.error('WebSocket error encountered:', e)
-                settleReject(new Error('WebSocket connection failed'))
+                const err: any = new Error('WebSocket connection failed')
+                // Refused (2026-12-05): an error before the socket opened,
+                // within REFUSED_WITHIN_MS.  On 127.0.0.1 that means nothing
+                // listens on the port -- the Python is gone.  A Python that is
+                // alive but busy (its loop blocked) still listens: the attempt
+                // stays pending until connectTimeoutMs and is not refused, and
+                // loopback does not go over the network.  Measured from a
+                // file:// tab: nothing listening fails in 3-7 ms; a blocked
+                // loop or an unanswered handshake is still pending at 8 s.
+                err.refused = !this.connected && (Date.now() - started) < REFUSED_WITHIN_MS
+                settleReject(err)
             }
             this.websocket.addEventListener("error", onConnectError)
 

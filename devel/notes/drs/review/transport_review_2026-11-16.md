@@ -820,6 +820,16 @@ sign on the page that anything was wrong. A clean end and a dropped connection l
   the session may have ended". It keeps retrying and never claims the session ended: a laptop waking
   from sleep looks the same until its Python answers (the no-timeout rule, #35). A tab's socket is
   always to 127.0.0.1, so a remote session's link going away is not this.
+- **Refused means gone (2026-12-05).** A crash was left at the strip ("may have ended") while the
+  console filled with `net::ERR_CONNECTION_REFUSED` to 127.0.0.1. On loopback a refusal is not a
+  network glitch: nothing listens on the port. Measured from a `file://` tab: nothing listening fails
+  in 3-7 ms; a Python that is alive but busy (loop blocked, or SIGSTOP) still listens, and its attempt
+  stays pending (8 s and more), never refused. So `connect()` marks a failure before the socket opened
+  and within `REFUSED_WITHIN_MS` (1 s) as `refused`, and three in a row (`REFUSED_ENDS_AFTER`), on a
+  page that had been connected, end the session ("Python is no longer running"); before the first
+  connection a refusal is normal (the tab can open before the server listens). Slow failures keep the
+  strip and the retrying. Checked: SIGKILL ends at ~7 s; SIGSTOP stays connected and carries on after
+  SIGCONT.
 - **Checked:** `visplot_headless/examples/tab_end.py` (SIGINT: notice in < 3 s via 1001; SIGKILL:
   strip at ~7 s, still retrying); `jupyterlab_headless/examples/task_tab_kernel_end.py` (a `vispanel`
   task from a cell, kernel shut down / restarted: notice in < 2 s, via `__ended__` 4003 from the

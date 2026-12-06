@@ -116,6 +116,10 @@ export interface CommMgr extends CommMgr.Attrs {}
 // Failed reconnects in a row before a tab says it lost its Python
 // (showLostStrip, 2026-12-04): about 7 s with the backoff (1, 2, 4 s).
 const LOST_STRIP_AFTER = 3
+// Refused reconnects in a row (nothing listens on 127.0.0.1: the Python is
+// gone; err.refused, low_level_transport.ts connect()) before a tab that
+// was connected says the session ended (2026-12-05).
+const REFUSED_ENDS_AFTER = 3
 
 /**
  * Communications Manager - Bokeh Model
@@ -132,6 +136,10 @@ export class CommMgr extends Model {
     private transport?: TransportBase
 
     private reconnectAttempts: number = 0
+    // Refused reconnects in a row, and whether this page was ever
+    // connected (REFUSED_ENDS_AFTER, 2026-12-05).
+    private refusedInRow: number = 0
+    private everConnected: boolean = false
     private maxReconnectAttempts: number = 10
     private reconnectDelay: number = 1000  // Start with 1 second
     private maxReconnectDelay: number = 30000  // Max 30 seconds
@@ -388,6 +396,8 @@ export class CommMgr extends Model {
             // Reset reconnect counter on successful connection
             this.reconnectAttempts = 0
             this.reconnectDelay = 1000
+            this.refusedInRow = 0
+            this.everConnected = true
             this.hideStrip()
 
             console.debug("WebSocket connected successfully")
@@ -642,6 +652,20 @@ export class CommMgr extends Model {
             (e) => {
                 if (this.connecting === attempt) this.connecting = undefined
                 console.error("Reconnection attempt failed:", e)
+                // Refused again and again by a port this page was connected
+                // to: its Python is gone, not slow and not across a network
+                // (2026-12-05).  Before the first connection a refusal is
+                // normal: the tab can open before Python's server listens.
+                if (this.activeTransportType === 'websocket' && this.everConnected
+                        && (e as any)?.refused) {
+                    this.refusedInRow += 1
+                    if (this.refusedInRow >= REFUSED_ENDS_AFTER) {
+                        this.onEnded("refused")
+                        return
+                    }
+                } else {
+                    this.refusedInRow = 0
+                }
                 // Try again
                 this.scheduleReconnect()
             }
@@ -746,7 +770,10 @@ export class CommMgr extends Model {
         }
         this.showNotice(
             "Session ended",
-            "Python has finished this session. What the page shows stays as " +
+            (why === "refused"
+                ? "Python is no longer running (its connection is refused). "
+                : "Python has finished this session. ") +
+            "What the page shows stays as " +
             "it was but no longer updates; run the task again for a new session.",
             {
                 label: "Keep viewing",

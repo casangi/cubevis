@@ -245,6 +245,35 @@ _ROLE_DIRECTION_TAGS = {
 }
 
 
+
+def _tell_page_at_exit(ref) -> None:
+    """atexit: send ``__ended__`` to the CommMgr's tab, if it still has one
+    (``CommMgr._watch_exit``).  The WebSocket server's loop is either still
+    running in another thread (hand the send over) or stopped in this one
+    (an exiting kernel: run the send on it); a closed loop, or one running
+    in this very thread, cannot send.  At most 1.5 s: exit must not hang on
+    a page that does not answer."""
+    mgr = ref()
+    if mgr is None:
+        return
+    transport = getattr(mgr, '_transport', None)
+    end = getattr(transport, 'end_session', None)
+    loop = getattr(mgr, '_ws_loop', None)
+    if not callable(end) or loop is None or loop.is_closed():
+        return
+    try:
+        if loop.is_running():
+            try:
+                if asyncio.get_running_loop() is loop:
+                    return
+            except RuntimeError:
+                pass
+            asyncio.run_coroutine_threadsafe(end("python exited"), loop).result(timeout=1.5)
+        else:
+            loop.run_until_complete(asyncio.wait_for(end("python exited"), 1.5))
+    except Exception as e:                               # noqa: BLE001
+        logger.debug(f"Could not tell the page the session ended at exit: {e}")
+
 class CommMgr( Model, BokehInit ):
     """
     Single communications manager for entire application.
@@ -1198,6 +1227,7 @@ class CommMgr( Model, BokehInit ):
                     websocket,
                     abort=transport_abort
                 )
+                self._watch_exit(asyncio.get_running_loop())
                 candidate.set_message_callback(self._route_message)
                 try:
                     await asyncio.wait_for(candidate.connect(), timeout=self._handshake_timeout)
@@ -1664,6 +1694,20 @@ class CommMgr( Model, BokehInit ):
         """
         self._on_reconnect = callback
 
+    def _watch_exit(self, loop: asyncio.AbstractEventLoop) -> None:
+        """At process exit, tell a connected tab the session ended
+        (2026-12-04).  A kernel shutting down (or restarted) never reaches
+        shutdown(): the process just ends, and its tab used to keep
+        reconnecting for ever.  Registered once, with the loop the
+        WebSocket server runs on; holds the CommMgr weakly."""
+        self._ws_loop = loop
+        if getattr(self, '_exit_watched', False):
+            return
+        self._exit_watched = True
+        import atexit
+        import weakref
+        atexit.register(_tell_page_at_exit, weakref.ref(self))
+
     async def shutdown(self, reason: Optional[ShutdownReason] = None, description: str = ""):
         """Shut down the communications manager."""
         if self.state == AppState.STOPPED:
@@ -1686,8 +1730,17 @@ class CommMgr( Model, BokehInit ):
 
         self.state = AppState.SHUTTING_DOWN
 
-        # Close transport if still connected
+        # Close transport if still connected.  A tab is told the session
+        # ended first (WebSocket only, 2026-12-04): otherwise it reconnects
+        # for ever with no sign that anything is wrong.  A notebook output
+        # learns it from its kernel (no __ended__ over a comm).
         if self._transport:
+            end = getattr(self._transport, 'end_session', None)
+            if callable(end):
+                try:
+                    await end(reason.value if reason else "")
+                except Exception as e:                   # noqa: BLE001
+                    logger.debug(f"Could not tell the page the session ended: {e}")
             try:
                 await self._transport.close()
             except Exception as e:

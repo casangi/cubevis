@@ -78,7 +78,7 @@ class TestWidgets:
 
 
 def _success_branch(js: str) -> str:
-    start = js.index("        if (resp.status === 'ok') {")
+    start = js.index("        if (resp.status === 'ok' && !_restoring) {")
     end = js.index("        } else if (resp.status === 'error' && resp.failed_slot != null) {")
     return js[start:end] + "        }\n"
 
@@ -103,6 +103,8 @@ const panel_a_state = src('Amplitude before', 'raster');
 const panel_b_state = src('B before', 'scatter');
 const panel_a_pin = {active: PIN_A}, panel_b_pin = {active: PIN_B};
 const resp = {status: 'ok'};
+const _restoring = false;   // a Plot's answer, not a page put back (cvPlotResponse)
+const window = {};          // the branch reads window.__cvGearTabsHidden (Grid hides the tabs)
 const p0_kind = KIND_A;
 const p0 = {kind: p0_kind, title: 'Phase now'};
 if (p0_kind === 'raster') panel0_raster_fig.title.text = p0.title;

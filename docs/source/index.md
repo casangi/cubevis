@@ -10,6 +10,11 @@ Python or CASA with a single function call:
   reconstruction (`tclean`) cycle by cycle.
 - **`visplot`**: inspect and flag visibility data, in MSv2 measurement
   sets and in Xradio's MSv4 / Processing Sets.
+- **`vispanel`**: one plot panel of `visplot` on its own, a raster or a
+  scatter plot, for a quick look or a PNG.
+
+Each runs in a browser tab from Python or CASA, or in a Jupyter notebook
+cell.
 
 ```python
 from cubevis import visplot
@@ -29,8 +34,8 @@ import cubevis
 cubevis.docs()               # or a page: cubevis.docs('visplot')
 ```
 
-The pages it knows by name are `'install'`, `'visplot'`, `'iclean'` and
-`'remote'`. `docs()` opens the documentation of your `cubevis` release
+The pages it knows by name are `'install'`, `'visplot'`, `'vispanel'`,
+`'iclean'`, `'notebooks'` and `'remote'`. `docs()` opens the documentation of your `cubevis` release
 (1.2.x opens the 1.2 documentation) when it is published, and this, the
 latest documentation, otherwise. It uses the browser named by the
 `BROWSER` environment variable, or your system's. In a Jupyter notebook it
@@ -53,8 +58,10 @@ applications/visplot_starting
 applications/visplot
 applications/visplot_help
 applications/capabilities/index
+applications/vispanel_starting
 applications/iclean_starting
 applications/iclean_parameters
+applications/notebooks
 ```
 
 ## Slides

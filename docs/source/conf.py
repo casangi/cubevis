@@ -28,13 +28,17 @@ rst_prolog = """
 
 extensions = [ 'sphinx.ext.todo',
                'sphinx.ext.intersphinx',
-               'myst_parser',
+               'myst_nb',            # MyST Markdown, and the sample notebooks (*.ipynb)
                'xref',
                'pydoc_include',
                'vp_help',            # help/<vp-label>.html for visplot's h key
              ]
 
-source_suffix = { '.rst': 'restructuredtext', '.md': 'markdown' }
+source_suffix = { '.rst': 'restructuredtext', '.md': 'myst-nb', '.ipynb': 'myst-nb' }   # myst-nb reads MyST Markdown as myst-parser does
+
+# The sample notebooks (notebooks/*.ipynb) are shown as written: running
+# them needs data, CASA and a browser for their windows.
+nb_execution_mode = 'off'
 
 # MyST: ::: fences for admonitions, definition lists, and #anchors on headings
 myst_enable_extensions = [ 'colon_fence', 'deflist', 'dollarmath' ]
@@ -51,7 +55,8 @@ templates_path = ['_templates']
 
 # The casagui API stubs and notebooks are kept with the historical
 # reference but are not built.
-exclude_patterns = [ 'historical/python', 'historical/notebooks' ]
+exclude_patterns = [ 'historical/python', 'historical/notebooks', '**/.ipynb_checkpoints',
+                     'notebooks/make_notebooks.py' ]
 
 # -- Options for HTML output -------------------------------------------------
 
@@ -100,3 +105,27 @@ elif _kind == 'dev':
 # root, so they stay at <site>/<name>/slides.html whoever builds the docs:
 # GitHub Actions, Read the Docs, or `make html` here.
 html_extra_path = ['../../devel/slides']
+
+
+# -- "Open in Colab" on each notebook page -----------------------------------
+#
+# As CASA Docs does (casadocs.readthedocs.io/en/stable/notebooks/...): a line
+# at the top of each page made from a notebook, opening that notebook from
+# GitHub in Colab -- from the branch this copy was built from (_ref, above).
+
+colab_url = 'https://colab.research.google.com/github/casangi/cubevis/blob'
+
+
+def _colab_link(app, pagename, templatename, context, doctree):
+    if doctree is None or 'body' not in context:
+        return
+    src = str(app.env.doc2path(pagename, False))
+    if not src.endswith('.ipynb'):
+        return
+    url = f'{colab_url}/{_ref}/docs/source/{src}'
+    context['body'] = (f'<p class="colab-link">Open in Colab: <a href="{url}">{url}</a></p>\n'
+                       + context['body'])
+
+
+def setup(app):
+    app.connect('html-page-context', _colab_link)

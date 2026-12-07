@@ -51,6 +51,7 @@ from bokeh.models.ui.tooltips import Tooltip
 from cubevis.bokeh.models import TipButton, Tip, EvTextInput, BokehAppContext
 from cubevis.bokeh.transport import CommMgr
 from cubevis.bokeh import BokehInit
+from cubevis.bokeh.state import _companion
 
 from cubevis.utils import resource_manager, reset_resource_manager, is_interactive_jupyter, find_pkg, load_pkg
 from cubevis.utils import MutualExclusionManager
@@ -66,6 +67,74 @@ from ._widgets import SharedWidgets
 USE_MULTIPLE_GCLEAN_HACK=False
 
 logger = logging.getLogger(__name__)
+
+# The companion output's page side (notebook_state_design.md, case B;
+# 2026-12-06).  Asks the kernel on load: once it answers, the companion is
+# hidden while this page lives (hideCompanion); if the kernel keeps one,
+# a picture of the shown image tab (its figures: image, and the convergence,
+# spectrum or histogram plot beside it) goes to it 1.5 s after the last
+# exchange with the kernel (each comm's send and its answer).  A saved
+# notebook opened without a kernel shows the last one, and the dead GUI under
+# it is hidden (hideStaleGui).
+_COMPANION_SCRIPT_JS = """
+(function () {
+const doc = ctrl_pipe.document;
+if (!doc || doc.__cvIcleanCompanion) return;
+doc.__cvIcleanCompanion = true;
+""" + _companion.COMPANION_PAGE_JS + _companion.CAPTURE_PNG_JS + """
+let on = false, timer = null;
+function shownArea() {
+    const t = image_tabs.tabs[image_tabs.active];
+    return t ? t.child : null;
+}
+function sendPicture() {
+    timer = null;
+    if ((window.__cvBusyN || 0) > 0) { schedule(); return; }
+    let png = null;
+    try { png = capturePng([shownArea()]); }
+    catch (e) { console.warn('[iclean] picture of the GUI failed:', e); return; }
+    if (png) conv_pipe.send(companion_id, {png: png});
+}
+function schedule() {
+    if (!on) return;
+    clearTimeout(timer);
+    timer = setTimeout(sendPicture, 1500);
+}
+for (const m of doc._all_models.values()) {
+    if (!(m.type || '').endsWith('.Comm') || m.__cvIcleanWrapped) continue;
+    const orig = m.send.bind(m);
+    m.__cvIcleanWrapped = true;
+    m.send = function (mid, msg, cb) {
+        if (mid === companion_id) return orig(mid, msg, cb);
+        if (!cb) { const r = orig(mid, msg); schedule(); return r; }
+        return orig(mid, msg, function (resp) {
+            try { return cb(resp); } finally { schedule(); }
+        });
+    };
+}
+image_tabs.properties.active.change.connect(schedule);
+// Stop (2026-12-06): the last picture, taken as Stop is pressed -- its click
+// starts the cube's shutdown, whose answer disables the GUI; the companion's
+// page rules then show this picture in the GUI's place.  Called from Stop's
+// own click callback (InteractiveCleanUI._build_bokeh).
+stop_btn.__cvFinalPicture = function () {
+    if (!on) return;
+    clearTimeout(timer);
+    timer = null;
+    let png = null;
+    try { png = capturePng([shownArea()]); }
+    catch (e) { console.warn('[iclean] last picture of the GUI failed:', e); }
+    if (png) conv_pipe.send(companion_id, {png: png});
+};
+conv_pipe.send(companion_id, {}, function (r) {
+    if (!r || r.status !== 'ok') return;           // no kernel
+    hideCompanion();
+    on = !!r.companion;
+    schedule();                                    // a first picture
+});
+})();
+"""
+
 
 class InteractiveCleanUI:
     '''InteractiveCleanUI(...) implements interactive clean using Bokeh
@@ -126,12 +195,15 @@ class InteractiveCleanUI:
         self.__result_from_gui = None
         self.__history = None                   ### the imager's history, kept at the end (_finish_session)
 
-    def __init__( self, session, user_args, transport='auto' ):
+    def __init__( self, session, user_args, transport='auto', prefs=None ):
         '''``session`` is the imaging layer (``cubevis.imaging.ImagingSession``):
         the imager and the images of each field.  A gclean-like object is
         accepted too and wrapped in a ``LocalImagingSession``.  ``transport`` is
         the ``CommMgr`` transport: 'websocket' for a browser tab, 'auto' for a
-        notebook cell (where the GUI is shown decides, not where Python runs).'''
+        notebook cell (where the GUI is shown decides, not where Python runs).
+        ``prefs``: the preferences to use, as visplot's ``prefs=`` -- None (the
+        user file, then ``$CUBEVIS_PREFS``), a path, a dict or False (built-in
+        defaults only); iclean's are the ``iclean`` group (2026-12-06).'''
 
         ###
         ### With Bokeh 3.2.2, the spectrum and convergence plots extend beyond the edge of the
@@ -140,6 +212,27 @@ class InteractiveCleanUI:
         ### the image display.
         ###
         self._conv_spect_plot_width = 450
+
+        ###
+        ### The companion output (notebook_state_design.md, case B; 2026-12-06): in a
+        ### notebook, a picture of the GUI shown just before it, kept up to date from the
+        ### page, which a saved notebook shows where the GUI was.  Off until
+        ### InteractiveCleanNotebook turns it on (enable_companion).
+        ###
+        ###
+        ### Preferences (2026-12-06): visplot's file and layers (cubevis.toolbox.visplot.prefs),
+        ### the "iclean" group -- the image colormap and channel vs mask statistics.  Read
+        ### where the GUI is built (a remote kernel supplies none of its own).
+        ###
+        from cubevis.toolbox.visplot import prefs as _prefs
+        self._prefs = _prefs.load_prefs( prefs, quiet=True )
+        for problem in self._prefs.problems:
+            logger.warning( f"iclean {problem}" )
+        self._companion_subject = user_args.get( 'imagename' )       ### its caption: "iclean of <imagename>"
+        self._companion_key = "iclean-" + uuid4( ).hex[:12]
+        self._companion_on = False
+        self._companion_png = None
+        self._companion_saved = None
 
         ###
         ### whether or not the session is being run from a jupyter notebook or script
@@ -325,6 +418,8 @@ class InteractiveCleanUI:
             ### Only the first image should initialize the initial convergence state
             ###
             imdetails['gui']['cube'] = CubeMask( self._clean['session'].cube( imid ), mask=imdetails['path']['mask'],
+                                                 palette=self._prefs.get( 'iclean', 'palette' ),
+                                                 statistics=self._prefs.get( 'iclean', 'statistics' ),
                                                  init_script=CustomJS( args=dict( initial_convergence_state=self._init_values["convergence_state"],
                                                                                   clean_ctrl=self._control['iteration'],
                                                                                   name=imid ),
@@ -567,6 +662,29 @@ class InteractiveCleanUI:
                 ### msg['value']['mask'], deleted '<imagename>.mask' and converted drawn regions;
                 ### the browser never sends 'mask' -- it sends 'masks' -- so it never ran.)
                 ###
+                ### What a page that connects later is told (session_state( ), issue 1 of
+                ### issue35_spinoffs.md): set here, cleared when the cycle has its result.
+                ###
+                self._clean['running'] = True
+                try:
+                    result = await run_cycle( msg )
+                finally:
+                    self._clean['running'] = False
+                self._clean['last-result'] = result
+                if result.get( 'cmd' ):
+                    self._clean['log'].extend( result['cmd'] )
+                return result
+
+            elif msg['action'] == 'stop':
+                logger.debug(f"InteractiveCleanUI...clean_handler received shutdown message")
+                context.request_shutdown( "user requested stop" )
+                return dict( result='stopped', update=dict( ) )
+            elif msg['action'] == 'status':
+                return dict( result="ok", update=dict( ) )
+            else:
+                print( "got something else: '%s'" % msg['action'] )
+
+        async def run_cycle( msg, self=self ):
                 convergence_state={ 'convergence': {}, 'cyclethreshold': {} }
                 ###
                 ### A failure -- the imager raising, a value it refuses, or with a remote session the
@@ -581,6 +699,9 @@ class InteractiveCleanUI:
                                                                      **msg['value']['automask'] ) )
                     if err != 0:
                         return self._cycle_error( errmsg or f'the imager refused the new values (code {err})' )
+                    ### the imager has these now: a page connecting later shows them
+                    self._clean['controls'] = { 'iteration': dict( msg['value']['iteration'] ),
+                                                'automask': dict( msg['value']['automask'] ) }
 
                     iteration_limit = int(msg['value']['iteration']['niter'])
                     reporter = asyncio.ensure_future( self._report_progress(
@@ -613,16 +734,18 @@ class InteractiveCleanUI:
                                                    convergence=convergence_state['convergence'],
                                                    iterdone=iteration_limit - iterleft, iterleft=iterleft,
                                                    majordone=majordone, majorleft=majorleft, cyclethreshold=convergence_state['cyclethreshold'], stopdesc=stopdesc )
+                ### what the iteration controls show after this result (the browser's refresh( ))
+                self._clean['controls']['iteration']['niter'] = str( iterleft )
+                self._clean['controls']['iteration']['nmajor'] = str( majorleft )
                 return self._clean['last-success']
 
-            elif msg['action'] == 'stop':
-                logger.debug(f"InteractiveCleanUI...clean_handler received shutdown message")
-                context.request_shutdown( "user requested stop" )
-                return dict( result='stopped', update=dict( ) )
-            elif msg['action'] == 'status':
-                return dict( result="ok", update=dict( ) )
-            else:
-                print( "got something else: '%s'" % msg['action'] )
+        def session_handler( msg, context=None ):
+            '''A page connecting to this session -- a reload, a reopened notebook,
+            ``show(redisplay=True)`` -- asks for its state (issue 1).'''
+            state = self.session_state( )
+            logger.debug( f"InteractiveCleanUI...session_handler: running={state['running']} "
+                          f"cycled={state['controls'] is not None}" )
+            return state
 
         ###
         ### set up websockets which will be used for control and convergence updates
@@ -637,6 +760,26 @@ class InteractiveCleanUI:
             self._clean_ids[btn] = str(uuid4( ))
             #print("%s: %s" % ( btn, self._clean_ids[btn] ) )
             self._pipe['control'].register( self._clean_ids[btn], clean_handler )
+        ###
+        ### The session's state for a page that connects (issue 1). On the control pipe a
+        ### request waits behind a running cycle (the comm's lock), so its reply is the state
+        ### after that cycle; on the convergence pipe it is answered at once (see the
+        ### 'session-restore' script in _initialize_javascript).
+        ###
+        self._clean_ids['session'] = str(uuid4( ))
+        self._pipe['control'].register( self._clean_ids['session'], session_handler )
+        ###
+        ### The companion (case B): on the convergence pipe, which a running cycle does not
+        ### hold, so the page hides the companion at once and its pictures are not queued.
+        ###
+        self._clean_ids['companion'] = str(uuid4( ))
+        self._clean['converge']['pipe'].register( self._clean_ids['companion'], self._handle_companion )
+        ###
+        ### "Save my defaults..." (preferences, 2026-12-06): on the convergence pipe too, so a
+        ### save is not held behind a running cycle
+        ###
+        self._clean_ids['save_prefs'] = str(uuid4( ))
+        self._clean['converge']['pipe'].register( self._clean_ids['save_prefs'], self._handle_save_prefs )
 
         ###
         ### The single SHARED help button will be supplied by the first CubeMask...
@@ -667,6 +810,8 @@ class InteractiveCleanUI:
             def convergence_handler( msg, self=self, imid=imid, context=None ):
                 if msg['action'] == 'retrieve':
                     return { 'result': self._clean['last-success'] }
+                elif msg['action'] == 'session':
+                    return self.session_state( )
                 else:
                     return { 'result': None, 'error': 'unrecognized action' }
 
@@ -821,7 +966,7 @@ class InteractiveCleanUI:
                                       stylesheets=[ InlineStyleSheet( css='''.bk-btn { border: 0px solid #ccc;  padding: 0 var(--padding-vertical) var(--padding-horizontal); margin-top: 3px; }''' ) ] )
 
 
-        self._control['iteration']['cb'] = CustomJS( args=dict( images_state={ k: { 'status': v['gui']['stopcode'],
+        cb_args = dict( images_state={ k: { 'status': v['gui']['stopcode'],
                                                                                     'automask': v['gui']['params']['automask'],
                                                                                     'iteration': v['gui']['params']['iteration'],
                                                                                     'img': v['gui']['image']['fig'],
@@ -851,7 +996,8 @@ class InteractiveCleanUI:
                                                                 ids=self._clean_ids,
                                                                 logbutton=self._log_button,
                                                                 stopdescmap=self._stop_descriptions
-                                                              ),
+                                                              )
+        self._control['iteration']['cb'] = CustomJS( args=cb_args,
                                                  code="const appstate = Bokeh.find.appState(cb_obj.origin);" +
                                                       self._js['update-converge'] + self._js['clean-refresh'] + self._js['clean-disable'] +
                                                       self._js['clean-enable'] + self._js['clean-status-update'] +
@@ -987,12 +1133,41 @@ class InteractiveCleanUI:
                                                        }''',
                                                description="interactive clean control pipe" )
 
+        ###
+        ### Bring the controls up to date with the session (issue 1): after the script above,
+        ### so a page that loads (a reload, a reopened notebook, show(redisplay=True)) shows
+        ### what the kernel has rather than the GUI as it was at show().
+        ###
+        self._pipe['control'].add_init_script( args=cb_args,
+                                               code="const appstate = Bokeh.find.appState(logbutton);" +
+                                                    self._js['update-converge'] + self._js['clean-refresh'] +
+                                                    self._js['clean-disable'] + self._js['clean-enable'] +
+                                                    self._js['clean-status-update'] + self._js['clean-progress'] +
+                                                    self._js['session-restore'],
+                                               description="interactive clean session restore" )
+
         tab_panels = list( map( self._create_image_panel, self._clean_targets.items( ) ) )
 
         for imid, imdetails in self._clean_targets.items( ):
             imdetails['gui']['cube'].connect( )
 
         image_tabs = Tabs( tabs=tab_panels, tabs_location='below', height_policy='max', width_policy='max' )
+
+        ###
+        ### The companion's page side (case B): hide it while this page talks to the kernel;
+        ### a moment after each exchange, send a picture of the shown image tab.
+        ###
+        self._pipe['control'].add_init_script( args=dict( conv_pipe=self._clean['converge']['pipe'],
+                                                          ctrl_pipe=self._pipe['control'],
+                                                          companion_id=self._clean_ids['companion'],
+                                                          image_tabs=image_tabs,
+                                                          stop_btn=self._control['iteration']['stop'],
+                                                          snap_key=self._companion_key ),
+                                               code=_COMPANION_SCRIPT_JS,
+                                               description="interactive clean companion" )
+        ### Stop: the companion's last picture, in the same click as the shutdown it starts
+        self._control['iteration']['stop'].js_on_click( CustomJS( code='''const f = cb_obj.origin.__cvFinalPicture
+                                                                         if ( f ) f( )''' ) )
 
         self._app_context.ui = column( row( help_button,
                                             self._log_button,
@@ -1041,7 +1216,47 @@ class InteractiveCleanUI:
     def _create_colormap_adjust( self, imdetails ):
         palette = imdetails['gui']['cube'].palette( reuse=self._cube_palette )
         return column( row( Div(text="<div><b>Colormap:</b></div>",margin=(5,2,5,25)), palette ),
-                       imdetails['gui']['cube'].colormap_adjust( ), sizing_mode='stretch_both' )
+                       imdetails['gui']['cube'].colormap_adjust( ),
+                       self._save_prefs_widget( imdetails ), sizing_mode='stretch_both' )
+
+    def _save_prefs_widget( self, imdetails ):
+        '''The field's "Save my defaults..." -- one set of widgets, shown at the foot of
+        both the Colormap and the Statistics tab (2026-12-06, Darrell): the same models in
+        two places, so it opens, and reports, alike in both.'''
+        if 'save-prefs' not in imdetails['gui']:
+            imdetails['gui']['save-prefs'] = self._create_save_prefs( imdetails )
+        return imdetails['gui']['save-prefs']
+
+    def _create_save_prefs( self, imdetails ):
+        '''"Save my defaults..." (preferences, 2026-12-06): the colormap and the statistics
+        mode this field shows become the defaults -- in the file in use, or the one typed in
+        *Save to* -- as visplot's button does; only what differs from the layer below is
+        written.'''
+        cube = imdetails['gui']['cube']
+        stats = cube._statistics_mask                 ### None without a mask: not saved
+        result = Div( text="", styles={ 'font-size': '11px', 'white-space': 'normal' }, margin=(2,5,2,25) )
+        ### fixed widths: a stretched field pushed Save past the tab's right edge
+        path_input = TextInput( title="Save to", value=str( self._prefs.save_path or self._prefs.user_path ),
+                                width=290, margin=(0,5,0,25) )
+        go = Button( label="Save", button_type="success", width=60, align='end' )
+        save_row = row( path_input, go, visible=False )
+        open_btn = Button( label="Save my defaults\u2026", button_type="light", width=150, margin=(5,5,2,25) )
+        open_btn.js_on_click( CustomJS( args=dict( save_row=save_row, result=result ),
+                                        code="save_row.visible = !save_row.visible; result.text = ''" ) )
+        go.js_on_click( CustomJS( args=dict( conv_pipe=self._clean['converge']['pipe'],
+                                             save_id=self._clean_ids['save_prefs'],
+                                             palette=cube._palette, stats=stats,
+                                             path_input=path_input, result=result ),
+                                  code='''const msg = { palette: palette ? palette.label : null,
+                                                        path: path_input.value }
+                                          if ( stats ) msg.statistics = stats.label === 'Mask Statistics' ? 'mask' : 'channel'
+                                          result.text = 'Saving\u2026'
+                                          conv_pipe.send( save_id, msg, ( r ) => {
+                                              const ok = r && r.status === 'ok'
+                                              result.text = ( ok ? '\u2713 ' : '\u26a0 ' ) + ( ( r && r.message ) || 'no answer' )
+                                              if ( ok && r.path ) path_input.value = r.path
+                                          } )''' ) )
+        return column( open_btn, save_row, result, sizing_mode='stretch_width' )
 
 
     def _create_control_image_tab( self, imid, imdetails ):
@@ -1072,7 +1287,7 @@ class InteractiveCleanUI:
                                         title='Spectrum' ) ] if imdetails['image-channels'] > 1 else [ ] ) +
                           [ TabPanel( child=self._create_colormap_adjust(imdetails),
                                       title='Colormap' ),
-                            TabPanel( child=column( *imdetails['gui']['stats'] ),
+                            TabPanel( child=column( *imdetails['gui']['stats'], self._save_prefs_widget( imdetails ) ),
                                       title='Statistics' ) ] + imdetails['gui']['auto-masking-panel'],
                      sizing_mode='stretch_height', tabs_location='below' )
 
@@ -1295,8 +1510,100 @@ class InteractiveCleanUI:
                                             cyclethreshold=self._init_values["convergence_state"]['cyclethreshold'],
                                             stopdesc=stopdesc )
 
+        ###
+        ### The session's state for a page that connects later (session_state( )): no cycle
+        ### run yet, so the GUI as built is right.
+        ###
+        self._clean['controls'] = None
+        self._clean['last-result'] = None
+        self._clean['running'] = False
+        self._clean['log'] = list( self._clean['cmds'] )
+
         ### Must occur AFTER initial "next" call to gclean(s)
         self._init_pipes()
+
+    ###
+    ### The companion output (case B) -- shared parts: cubevis.bokeh.state._companion
+    ###
+    def enable_companion( self ):
+        '''Show the companion with the GUI (InteractiveCleanNotebook, outside Colab:
+        a Colab kernel can write only its running cell's output).'''
+        self._companion_on = True
+
+    def _companion_state( self ):
+        '''The companion's state JSON: what its picture is of.'''
+        return { 'app': 'iclean', 'version': 1, 'key': self._companion_key,
+                 'imagename': self._companion_subject, 'saved': self._companion_saved }
+
+    def _companion_bundle( self ):
+        return _companion.companion_bundle( self._companion_key, 'iclean', self._companion_subject,
+                                            self._companion_state( ), self._companion_png, self._companion_saved )
+
+    def _companion_for_show( self ):
+        '''``Showable.set_companion``'s callable.'''
+        return self._companion_bundle( ), self._companion_key
+
+    def _handle_companion( self, msg, context=None ):
+        '''The page's side of the companion: ``{}`` when it loads (is there a companion
+        to keep up to date?), ``{png: ...}`` with a new picture.'''
+        png = msg.get( 'png' ) if isinstance( msg, dict ) else None
+        if png is not None and self._companion_on and _companion.png_acceptable( png ):
+            self._companion_png = png
+            self._companion_saved = _companion.stamp( )
+            _companion.update_companion( self._companion_bundle( ), self._companion_key )
+        return { 'status': 'ok', 'companion': self._companion_on }
+
+    def _handle_save_prefs( self, msg, context=None ):
+        '''"Save my defaults..." (2026-12-06): *msg* has ``palette`` (the colormap menu's
+        name), ``statistics`` (``'channel'`` / ``'mask'``, absent without a mask) and ``path``
+        (empty: the file in use).  Writes the ``iclean`` group only, only what differs from
+        the layer below (``prefs.save_prefs``); says what was written and where, or why not.'''
+        from pathlib import Path
+        from cubevis.toolbox.visplot import prefs as _prefs
+        from cubevis.bokeh.state import default_palette
+        msg = msg if isinstance( msg, dict ) else { }
+        values = { }
+        palette = msg.get( 'palette' )
+        if palette:
+            ### the default colormap is "no choice": later defaults still reach it
+            values['palette'] = None if palette == default_palette( ) else palette
+        if msg.get( 'statistics' ) in _prefs.ICLEAN_STATISTICS:
+            values['statistics'] = msg['statistics']
+        path = msg.get( 'path' ) or self._prefs.save_path or self._prefs.user_path or _prefs.user_prefs_path( )
+        path = Path( path ).expanduser( )
+        try:
+            _prefs.save_prefs( path, { 'iclean': values }, groups=( 'iclean', ),
+                               baseline=_prefs.baseline_for( path, self._prefs.user_path ) )
+        except ( _prefs.PrefError, OSError ) as exc:
+            logger.warning( "iclean: saving preferences failed", exc_info=True )
+            return { 'status': 'error', 'message': f"Not saved: {exc}" }
+        self._prefs.save_path = path
+        message = f"Saved the colormap{' and the statistics mode' if 'statistics' in values else ''} as defaults in {path}"
+        user = self._prefs.user_path
+        if user is None or path.resolve( ) != Path( user ).resolve( ):
+            ### only the user file is read without being named (no hidden functionality)
+            message += f"; to use it, give prefs='{path}' or set CUBEVIS_PREFS"
+        return { 'status': 'ok', 'path': str( path ), 'message': message }
+
+    def session_state( self ):
+        '''What a page connecting to this session needs to bring its controls up to
+        date (issue 1 of ``devel/notes/drs/review/issue35_spinoffs.md``): the GUI it
+        loads is the one built at ``show()`` -- a saved notebook's output as first
+        rendered, or the kernel-side models for ``show(redisplay=True)`` -- because
+        the browser's changes never reach those models.  The kernel is the source
+        of truth (``notebook_state_design.md``): what was never sent (a cycleniter
+        typed but not used) is lost.
+
+        ``controls``: the iteration and automask values the imager has, with niter
+        and nmajor as left after the last cycle, or None before the first cycle;
+        ``result``: the last cycle's reply (as the clean buttons get it, without
+        its log lines); ``running``: a cycle is running; ``log``: the whole log.'''
+        result = self._clean.get( 'last-result' )
+        if result is not None:
+            result = { k: v for k, v in result.items( ) if k != 'cmd' }
+        return dict( controls=self._clean.get( 'controls' ), result=result,
+                     running=bool( self._clean.get( 'running' ) ),
+                     log=list( self._clean.get( 'log' ) or [ ] ) )
 
     def __retrieve_result( self ):
         '''If InteractiveCleanUI had a return value, it would be filled in as part of the
@@ -1725,6 +2032,54 @@ class InteractiveCleanUI:
                                                state.awaiting_stop = false
                                                update_status( 'user requested stop' )
                                            }''',
+
+                       ### a page connecting to a running session (issue 1 of issue35_spinoffs.md): the
+                       ### kernel's state replaces the GUI as built at show( ).  Asked on the convergence
+                       ### pipe, answered at once; if a cycle is running (started from a page since
+                       ### gone), the controls stay disabled and the same question goes on the control
+                       ### pipe, where it waits behind the cycle (the comm's lock) and so is answered
+                       ### with the state after it.  A Finish that was running stops after that cycle:
+                       ### its loop ran in the page that went away.
+                       'session-restore': '''function apply_controls( s ) {
+                                               const itobj = Object.entries(images_state)[0][1].iteration
+                                               const amobj = Object.entries(images_state)[0][1].automask
+                                               if ( s.controls ) {
+                                                   Object.entries( s.controls.iteration || { } ).forEach( ([k,v]) => {
+                                                       if ( itobj[k] && hasprop(itobj[k],'value') ) itobj[k].value = '' + v } )
+                                                   Object.entries( s.controls.automask || { } ).forEach( ([k,v]) => {
+                                                       const w = amobj[k]
+                                                       if ( ! w ) return
+                                                       if ( typeof v === 'boolean' ) { if ( hasprop(w,'active') ) w.active = v }
+                                                       else if ( hasprop(w,'value') ) w.value = '' + v } )
+                                               }
+                                           }
+                                           function apply_session( s ) {
+                                               apply_controls( s )
+                                               if ( s.log && s.log.length ) logbutton._log = s.log
+                                               const r = s.result
+                                               if ( r ) {
+                                                   if ( r.result === 'error' ) {
+                                                       update_status( r.stopdesc ? r.stopdesc : 'An internal error has occurred' )
+                                                   } else {
+                                                       update_status( r.stopdesc ? r.stopdesc : 'stopcode' in r ? r.stopcode[0] : -1 )
+                                                       refresh( r )
+                                                   }
+                                               }
+                                           }
+                                           ctrl.converge.pipe.send( ctrl.converge.id, { action: 'session' }, ( s ) => {
+                                               if ( ! s || typeof s !== 'object' || ! ( 'running' in s ) ) return
+                                               if ( s.running ) {
+                                                   apply_controls( s )     // the running cycle's settings
+                                                   disable( true )
+                                                   update_status( 'a cycle started before this page was loaded is running' )
+                                                   progress_watch( )
+                                                   ctrl_pipe.send( ids['session'], { action: 'session' }, ( s2 ) => {
+                                                       state.cycle_running = false
+                                                       if ( s2 && typeof s2 === 'object' ) apply_session( s2 )
+                                                       enable( false )
+                                                   } )
+                                               } else apply_session( s )
+                                           } )''',
 
                        ### progress of a running cycle (design step 4b): Python pushes the status line
                        ### about once a second while a cycle runs (_report_progress); shown only while

@@ -242,6 +242,14 @@ class BokehAppContext(LayoutDOM):
                 "transport='websocket' to show it in a tab, or use its notebook "
                 "entry point (e.g. .show()) to show it in a cell")
 
+        # The tab opens on this machine and talks to 127.0.0.1: where no
+        # browser here can reach the user (JupyterHub, no display), stop now
+        # rather than wait for ever on a page nobody sees (2026-12-02).
+        from ...utils._browser import tab_unreachable_reason, tab_unreachable_message
+        reason = tab_unreachable_reason( )
+        if reason:
+            raise RuntimeError(tab_unreachable_message(reason, app=f"'{self.__title}'"))
+
         from bokeh.plotting import save
 
         # Save the plot
@@ -255,5 +263,10 @@ class BokehAppContext(LayoutDOM):
         # serialization done, free up application context
         BokehInit.clear_app_context(self)
 
-        # Open in browser
-        webbrowser.open('file://' + os.path.abspath(self.__htmlpath))
+        # Open in browser.  False: no browser could be started (its result
+        # was ignored, and the task then waited for a page that never came).
+        if not webbrowser.open('file://' + os.path.abspath(self.__htmlpath)):
+            from ...utils._browser import tab_unreachable_message
+            raise RuntimeError(tab_unreachable_message(
+                "no web browser could be started on this machine",
+                app=f"'{self.__title}'"))

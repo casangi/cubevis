@@ -12,6 +12,7 @@ $ make html                      # result: build/html/index.html
 |---|---|
 | `source/index.md` | the front page and the table of contents |
 | `source/applications/` | the user guide |
+| `source/notebooks/` | the sample notebooks (`*.ipynb`, written by `make_notebooks.py` there): shown as written by myst-nb, not executed, each page with "Open in Colab" at its top |
 | `source/historical/` | design and implementation documents from `casagui`, kept for reference |
 | `source/contributing.md` | how to write pages, and how to include docstrings from the Python source |
 | `source/extensions/pydoc_include.py` | the `task-doc`, `task-params` and `slide-decks` directives |

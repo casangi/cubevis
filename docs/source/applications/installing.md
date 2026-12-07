@@ -5,15 +5,19 @@ so that installing one does not pull in what only the other needs:
 
 | To use | Install | Brings in |
 |---|---|---|
-| `visplot` | `pip install "cubevis[visplot]"` | xarray-ms, zarr, dask, distributed, datashader |
+| `visplot` and `vispanel` | `pip install "cubevis[visplot]"` | xarray-ms, zarr, dask, distributed, datashader |
 | `iclean` (interactive clean) | `pip install "cubevis[iclean]"` | casatasks and casatools, arcae, xarray |
 | both | `pip install "cubevis[visplot,iclean]"` | all of the above |
 | only the window, with the data on another computer | `pip install "cubevis[remote]"` | what is needed to start and talk to a remote kernel |
 
 The `visplot` and `iclean` extras include `remote`.
 
-Add the `notebook` extra to use `iclean` in a Jupyter notebook:
-`pip install "cubevis[iclean,notebook]"`.
+Add the `notebook` extra to use `visplot`, `vispanel` or `iclean` in a
+Jupyter notebook: `pip install "cubevis[visplot,notebook]"`,
+`pip install "cubevis[iclean,notebook]"`; see [](notebooks.md).
+
+`vispanel` (one plot panel of `visplot` on its own) comes with the
+`visplot` extra.
 
 ## Where visplot can read data
 

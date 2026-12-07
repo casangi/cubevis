@@ -145,6 +145,31 @@ Each entry under `templates` specifies one output file to generate.
 for layer-specific metadata such as `task_name`, `app_module`, `info_group`,
 and `info_desc` that have no Python-source equivalent.
 
+Two `vars` change what the casatask template renders (2026-12-01):
+
+* `notebook: true` renders the notebook entry point, `<task>_notebook`
+  (what `<task>.notebook()` returns, from either layer): the same
+  arguments, checks and log lines as the task, but its `_t` shim returns the
+  application object unshown, for a notebook cell to `show()`, instead of
+  opening it in a browser tab and waiting; it has no `notebook()` of its own.
+* `layer_values` replaces the source's `layer_args` values for that one
+  output -- the notebook layer uses the notebook's transport (`'auto'`)
+  where the task forces `'websocket'`.
+
+One more changes what both templates read (2026-12-03):
+
+* `entry: <method>` names the method whose signature, docstring and
+  arguments the layer copies (default `__init__`), and the layer calls
+  `<Class>.<method>(...)` instead of `<Class>(...)`.  The method must be
+  listed under the source's `methods`.  `vispanel` uses
+  `entry: panel` (`VisibilityPlotter.panel`, a classmethod returning a
+  `VisibilityPlotter` in panel mode): one source class, two tasks, each
+  with its own signature.  Its short parameter descriptions still come from
+  the class docstring by name; the generated class docstring is the entry
+  method's.  Give `layer_values` with such an entry when the source's
+  `layer_args` name arguments the method does not take (vispanel's leave out
+  `enable_flagging`).
+
 ---
 
 ## Template variables

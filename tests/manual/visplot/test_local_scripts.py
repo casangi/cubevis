@@ -54,6 +54,11 @@ def test_bokeh_app_context_show_writes_a_self_contained_page(tmp_path, monkeypat
     when Playwright is here, renders in Chromium with nothing failing."""
     opened = []
     monkeypatch.setattr(webbrowser, "open", lambda url, *a, **k: opened.append(url) or True)
+    # show() refuses a machine with no display (tab_unreachable_reason);
+    # BROWSER is its override, as for a headless CI machine
+    monkeypatch.setenv("BROWSER", "true")
+    monkeypatch.delenv("JUPYTERHUB_API_URL", raising=False)
+    monkeypatch.delenv("JUPYTERHUB_SERVICE_PREFIX", raising=False)
     from bokeh.models import Div
     from cubevis.bokeh.models import BokehAppContext
     ctx = BokehAppContext(ui=Div(text="<b>hello from cubevis</b>"), title="local scripts test")

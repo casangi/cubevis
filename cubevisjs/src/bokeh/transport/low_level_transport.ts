@@ -101,6 +101,16 @@ export const SUPERSEDED_CLOSE_CODE = 4001
 // REFUSED_CLOSE_CODE in cubevis/bokeh/transport/_low_level_transport.py.
 // Python sends `__refused__` first; either one stops this page reconnecting.
 export const REFUSED_CLOSE_CODE = 4002
+// Python ended the session (2026-12-04): ENDED_CLOSE_CODE in
+// cubevis/bokeh/transport/_low_level_transport.py, after an `__ended__`
+// message.  1001 (going away) is what its server sends every open socket
+// when it shuts down (websockets' Server.close: a Done, Ctrl-C, the task
+// returning), so it means the same when Python sends it.
+export const ENDED_CLOSE_CODE = 4003
+// A connection attempt that fails this soon, before the socket opened, was
+// refused (connect(), 2026-12-05).
+export const REFUSED_WITHIN_MS = 1000
+const GOING_AWAY = 1001
 
 export class WebSocketTransport implements TransportBase {
     private websocket?: WebSocket
@@ -136,6 +146,9 @@ export class WebSocketTransport implements TransportBase {
     liveness: number = 0
     private runResolve?: () => void
     private wakeListenersAttached: boolean = false
+    // Set on pagehide: a 1001 then is this page leaving, not Python
+    // ending the session (onclose, 2026-12-04).
+    private pageLeaving: boolean = false
 
     constructor(
         private comm_mgr: CommMgr,
@@ -173,10 +186,21 @@ export class WebSocketTransport implements TransportBase {
 
             this.websocket = new WebSocket(ws_address)
             this.websocket.binaryType = "arraybuffer"
+            const started = Date.now()
 
             const onConnectError = (e: Event) => {
                 console.error('WebSocket error encountered:', e)
-                settleReject(new Error('WebSocket connection failed'))
+                const err: any = new Error('WebSocket connection failed')
+                // Refused (2026-12-05): an error before the socket opened,
+                // within REFUSED_WITHIN_MS.  On 127.0.0.1 that means nothing
+                // listens on the port -- the Python is gone.  A Python that is
+                // alive but busy (its loop blocked) still listens: the attempt
+                // stays pending until connectTimeoutMs and is not refused, and
+                // loopback does not go over the network.  Measured from a
+                // file:// tab: nothing listening fails in 3-7 ms; a blocked
+                // loop or an unanswered handshake is still pending at 8 s.
+                err.refused = !this.connected && (Date.now() - started) < REFUSED_WITHIN_MS
+                settleReject(err)
             }
             this.websocket.addEventListener("error", onConnectError)
 
@@ -381,6 +405,7 @@ export class WebSocketTransport implements TransportBase {
     }
 
     private sendGoodbye = (): void => {
+        this.pageLeaving = true
         if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
             return
         }
@@ -533,6 +558,12 @@ export class WebSocketTransport implements TransportBase {
                             this.comm_mgr.onSuperseded()
                             return
                         }
+                        // Python ended the session; the close that follows
+                        // (ENDED_CLOSE_CODE) says the same.
+                        if (data && data.type === "__ended__") {
+                            this.comm_mgr.onEnded(String(data.reason ?? ''))
+                            return
+                        }
 
                         // Any inbound traffic at all proves the socket is alive,
                         // so an outstanding pong deadline can be stood down.
@@ -561,6 +592,9 @@ export class WebSocketTransport implements TransportBase {
                     this.comm_mgr.onSuperseded()
                 } else if (event.code === REFUSED_CLOSE_CODE) {
                     this.comm_mgr.onRefused(event.reason)
+                } else if (event.code === ENDED_CLOSE_CODE ||
+                           (event.code === GOING_AWAY && !this.pageLeaving)) {
+                    this.comm_mgr.onEnded(event.reason || (event.code === GOING_AWAY ? "server closed" : ""))
                 }
                 this.finishRun()
             }
@@ -719,7 +753,18 @@ export class CommsTransport implements TransportBase {
      */
     private async retrieveComm(): Promise<any> {
         const target_id = this.comm_mgr.comm_mgr_id
-        let cachedComm = window["cubevis_" + target_id]?.comm
+        // A comm of this CommMgr's own: the bridge's claim() hands its comm
+        // to the first CommMgr and a new comm to each later one.  Two copies
+        // of the GUI rendered from one bridge render (the cell output and an
+        // Output View restored together) shared the comm, and comm.onMsg held
+        // only the last copy's handler (2026-12-03).  A bridge without
+        // claim() (older) gives its one comm to all, as before.
+        const take = (): any => {
+            const slot = window["cubevis_" + target_id]
+            if (!slot?.comm) return undefined
+            return typeof slot.claim === "function" ? slot.claim() : slot.comm
+        }
+        let cachedComm = take()
         // The bridge sets window["cubevis_"+id] from an ESM imported
         // asynchronously; this model can initialise first.  Wait for it a
         // while before giving up (JC-3) -- until 2026-11-24 it was looked for
@@ -727,7 +772,7 @@ export class CommsTransport implements TransportBase {
         const colabHere = typeof google !== "undefined" && google?.colab?.kernel?.comms
         for (let waited = 0; !cachedComm && !colabHere && waited < 5000; waited += 100) {
             await new Promise(resolve => setTimeout(resolve, 100))
-            cachedComm = window["cubevis_" + target_id]?.comm
+            cachedComm = take()
         }
         console.debug(`retrieveComm: target_id=${target_id} found=${!!cachedComm}`)
 

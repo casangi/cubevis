@@ -1,6 +1,6 @@
 # Setting up remote execution
 
-`visplot` and interactive clean can do their work on the data — reading
+`visplot`, `vispanel` and interactive clean can do their work on the data — reading
 the measurement set, running `tclean`, reading and writing images and
 masks — in a Jupyter kernel on the computer that holds the data, while the
 window stays on your own computer. Only what the window shows crosses the
@@ -10,12 +10,16 @@ This chapter covers setting that up with `python -m cubevis.setup`. Once a
 kernel exists, using it is one argument:
 
 ```python
-from cubevis import visplot, iclean
+from cubevis import visplot, vispanel, iclean
 
 visplot(vis="sis14_twhya_calibrated_flagged.ms", kernel_name="cvpost106-visplot")
+vispanel(vis="sis14_twhya_calibrated_flagged.ms", kernel_name="cvpost106-visplot")
 iclean(vis="sis14_twhya_calibrated_flagged.ms", imagename="twhya", ...,
        kernel_name="cvpost106-iclean")
 ```
+
+The same argument works in a Jupyter notebook: see
+[In a notebook](#in-a-notebook) below.
 
 Paths (`vis`, `imagename`) are the kernel's: relative paths are found in,
 and images are written to, the kernel's working directory on that
@@ -97,7 +101,8 @@ the connection is shared by what follows.
 
 Each application needs its own packages in the kernel's environment:
 
-- `visplot` needs `cubevis[visplot]`;
+- `visplot` and `vispanel` need `cubevis[visplot]` (a kernel set up for
+  `visplot` runs `vispanel` too);
 - interactive clean needs `cubevis[iclean]` and CASA's data (below).
 
 Setup checks this when it tests a kernel and records the result
@@ -187,6 +192,50 @@ The sockets of shared ssh connections are kept on local disk, in
 On the remote computer setup writes only the kernels' launchers
 (`~/.config/cubevis/launch/`) and, when it makes one, its own Python
 environment, with its build logs in `~/.config/cubevis/make/`.
+
+## In a notebook
+
+`kernel_name=` works with `.notebook(...)` as with the tasks:
+
+```python
+from cubevis import visplot
+
+vp = visplot.notebook(vis="sis14_twhya_calibrated_flagged.ms", kernel_name="cvpost106-visplot")
+vp.show()
+```
+
+Two kernels are then at work:
+
+- **The notebook's own kernel** runs the window: what you see in the cell,
+  the picture of it saved with the notebook, reattaching after a reload and
+  restoring the view when the cell is run again
+  ([](notebooks.md)). Its environment needs only
+  `cubevis[remote,notebook]` -- no CASA, no data.
+- **The kernel named by `kernel_name`** reads the data and, for interactive
+  clean, runs `tclean` and keeps the images. All paths are on its computer.
+
+You do not need `kernel_name` when the notebook itself runs on the computer
+with the data -- a JupyterLab started there, on a cluster node or a
+JupyterHub next to the data: its kernel is already where the data is, so
+give the paths as they are there and leave `kernel_name` out. `kernel_name`
+is for a notebook (or `ipython`) on your own computer, with the data
+elsewhere.
+
+`close()` on a plotter, or Stop in interactive clean, closes the remote
+session: the kernel named by `kernel_name` and its worker stop.
+
+## visplot and vispanel on a remote kernel
+
+- `vis` (or `ms`, `ps`) is a path on the kernel's computer; a relative path
+  is found in the kernel's working directory there.
+- Only what the window shows crosses the network: the data is read and
+  reduced to the plotted pixels on the kernel's computer.
+- **A PNG is written on your computer.** `plotfile=`, `export()` and the
+  window's *Export PNG* draw the picture where the window runs and write it
+  there, relative to your Python's working directory (the notebook's
+  folder), not the kernel's.
+- Flags are written to the measurement set on the kernel's computer.
+- `close()` closes the remote session: the kernel and its worker stop.
 
 ## Interactive clean on a remote kernel
 

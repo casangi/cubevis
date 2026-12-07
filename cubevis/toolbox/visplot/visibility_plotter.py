@@ -105,6 +105,7 @@ from cubevis.bokeh.models import BokehAppContext, Showable, EvTextInput, EvHover
 from bokeh.models import Tooltip
 from bokeh.models.dom import HTML as BokehHTML
 from cubevis.bokeh.transport import CommMgr
+from cubevis.bokeh.state import _companion
 from cubevis import exe
 
 from .axes import Axis
@@ -315,6 +316,7 @@ _STATIC_HINTS = {
     "gear_pin": "<b>Pin</b> \u2014 keep this panel's configuration tab open after <b>Plot &#9654;</b>, to try one setting after another (the Ant\u00d7Ant quantities, say)  | Unticked, a successful Plot closes the tab  | \u2715 closes it either way",
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
+    "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps, flag display and Pin, from the panel on screen whose gear tab is open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     "autocorr": (
         "<b>Autocorrelations</b> \u2014 baselines from an antenna to itself  | <b>Exclude</b> (default): cross-correlations only; autocorrelations can be far larger and flatten the plots  | <b>Include</b>: both  | <b>Only</b>: autocorrelations alone: bandpass shape and interference per station  | Applied by Plot", "vp-autocorr"),
@@ -1458,6 +1460,52 @@ def _data_correlations(meta) -> list:
             if str(p) not in out:
                 out.append(str(p))
     return out
+
+
+# --------------------------------------------------------------------------
+# A notebook cell run again (notebook_state_design.md, case C)
+# --------------------------------------------------------------------------
+
+def _plain(value):
+    """``value`` as JSON can hold it, for comparing two calls: numbers,
+    strings, None and lists/dicts of them as they are; anything else (a
+    callable, a backend object) as ``<TypeName>``, so that two calls with
+    such an argument compare equal however its repr differs."""
+    if value is None or isinstance(value, (bool, int, float, str)):
+        return value
+    if isinstance(value, (list, tuple)):
+        return [_plain(v) for v in value]
+    if isinstance(value, dict):
+        return {str(k): _plain(v) for k, v in value.items()}
+    return f"<{type(value).__name__}>"
+
+
+def _call_signature(arguments: dict) -> dict:
+    """A VisibilityPlotter call's arguments (its ``locals()`` on entry),
+    comparable across kernels."""
+    return {k: _plain(v) for k, v in sorted(arguments.items())
+            if k not in ("self", "__class__")}
+
+
+def _ms_fingerprint(path, meta) -> dict:
+    """What identifies the data a saved view was of: the MS's path and its
+    fields, spectral windows (with channel counts) and antennas -- not its
+    modification time, which committing flags changes."""
+    import os
+    def names(items, attr):
+        return [str(getattr(x, attr, x)) for x in (items or ())]
+    return {
+        "path": os.path.realpath(str(path)) if path else None,
+        "fields": names(getattr(meta, "fields", ()), "name"),
+        "spws": [[str(getattr(s, "spw_id", "")), int(getattr(s, "n_channels", 0) or 0)]
+                 for s in (getattr(meta, "spws", ()) or ())],
+        "antennas": names(getattr(meta, "antennas", ()), "name"),
+    }
+
+
+# The outputs the cell had when last saved: shared with iclean (2026-12-06),
+# called through this name (the tests patch it here).
+_saved_cell_outputs = _companion.saved_cell_outputs
 
 
 def _parse_field_names(field_str: str,
@@ -2739,6 +2787,816 @@ def kernel_code_check(remote) -> tuple:
         log.debug("kernel fingerprint check failed", exc_info=True)
     return versions, warning
 
+# "Save my defaults…" (issue 6) -------------------------------------------
+#
+# window.__cvSavePrefs(source, slot): what only the page knows -- the
+# layout buttons, Pin layout, the grid's controls, each panel's kind, gaps
+# and Pin, which panel's tab is open -- sent to _handle_save_prefs, which
+# adds what Python has (theme, time labels, flag display), chooses the
+# panel (prefs.choose_panel) and writes the file.  The reply goes to the
+# notification line.  Values as the controls show them, before Plot too.
+# *path* (the sidebar's path field): where to write; null, the file in use.
+_SAVE_PREFS_JS = """
+window.__cvSavePrefs = function (source, slot, path) {
+    const layouts = ['one', 'side', 'over', 'grid'];
+    const order = ((order_src.data['order'] || [])[0] || [0, 1]).map(i => slot_ids[i]);
+    let open_slot = null;
+    if (gear_tabs.visible && gear_tabs.tabs.length > 0) {
+        const t = gear_tabs.tabs[gear_tabs.active] || gear_tabs.tabs[0];
+        for (const id of slot_ids) if (panels[id].tab === t) open_slot = id;
+    }
+    const ps = {};
+    for (const id of slot_ids) {
+        const p = panels[id], raster = !p.kind || p.kind.active === 0;
+        const tg = raster ? p.rtg : p.stg, fg = raster ? p.rfg : p.sfg;
+        ps[id] = {kind: raster ? 'raster' : 'scatter',
+                  time_gaps: tg ? tg.value : null, freq_gaps: fg ? fg.value : null,
+                  pin: p.pin ? p.pin.active.length > 0 : null};
+    }
+    const num = (w) => (w && w.value !== '' && w.value != null) ? Number(w.value) : null;
+    const gui = {
+        layout: layouts[layout_rbg.active] || 'side',
+        pin_layout: pin_layout_cb ? pin_layout_cb.active.length > 0 : null,
+        grid: {rows: num(g_rows), cols: num(g_cols),
+               color: g_color ? g_color.value : null, scale: g_scale ? g_scale.value : null,
+               speed: num(g_speed), loop: g_loop ? g_loop.active.includes(0) : null},
+        panels: ps, order: order, open_slot: open_slot,
+        last_slot: window.__cvLastGearSlot || null,
+    };
+    ctrl.send(ids['save_prefs'], {source: source, slot: slot, gui: gui, path: path || null},
+              function (resp) {
+        // later saves go to the file just written: the path field says so
+        if (resp && resp.status === 'ok' && resp.path && path_input) path_input.value = resp.path;
+        if (!notify_div) return;
+        if (!resp) { notify_div.text = '\u26a0 Not saved: no reply'; return; }
+        notify_div.text = (resp.status === 'ok' ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
+    });
+};
+"""
+
+# "Save my defaults…": open or close the Save to row; when opening, bring it
+# into view (it may be below the sidebar's fold) and focus the path field.
+_SAVE_PREFS_OPEN_JS = """
+row.visible = !row.visible;
+if (row.visible) {
+    const reveal = () => {
+        const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
+        const rv = index && index.find_one ? index.find_one(row) : null;
+        if (rv && rv.el) rv.el.scrollIntoView({block: 'nearest', behavior: 'smooth'});
+        const iv = index && index.find_one ? index.find_one(path_input) : null;
+        const el = iv ? (iv.input_el || null) : null;
+        if (el) el.focus({preventScroll: true});
+    };
+    // after Bokeh has laid out the row that was hidden
+    requestAnimationFrame(() => requestAnimationFrame(reveal));
+}
+"""
+
+# The gear tab opened last (a change of tabs or of the active one), for the
+# app-level Save when no tab is open (prefs.choose_panel).
+_LAST_GEAR_JS = """
+const t = tabs.tabs[tabs.active];
+for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
+"""
+
+# The companion output's two page-side rules (notebook_state_design.md,
+# case B), shared by visplot's page (_PAGE_REATTACH_JS) and vispanel's
+# (_PANEL_PAGE_JS, 2026-12-05).  Needs `doc` and `snap_key` in scope.
+_COMPANION_PAGE_JS = _companion.COMPANION_PAGE_JS   # shared with iclean (2026-12-06)
+
+# Reattach (spin-off issue 1) -------------------------------------------------
+#
+# A page loaded again while the plotter lives -- a notebook reloaded, a
+# redisplay -- renders the document as it was first shown.  This init script
+# (appended to doPlot's own script, for cvPlotResponse) puts the page back:
+#
+# * After every exchange with the kernel (any comm's send and its answer,
+#   1.5 s after the last, when nothing is busy and the grid is not playing)
+#   it sends a snapshot of the page: the widgets' values, open sections and
+#   tabs, labels -- each property that differs from the page as loaded, by
+#   model id -- plus the panels' zoom, a few sources' columns, the
+#   iteration globals and the grid's page.  VisibilityPlotter keeps the last
+#   one (_handle_snapshot).
+# * When it loads it asks for it (_handle_reattach).  A first display gets
+#   nothing back.  Otherwise it sets the iteration globals and the sources,
+#   then the properties (twice, so that one callback setting another does
+#   not win), draws the panels the kernel holds with cvPlotResponse, then
+#   sets the zoom and the grid's page.  The properties' own callbacks run:
+#   what they send the kernel it already has (a scaling, the theme, a flag
+#   filter's setting), so the answers redraw what is there.  Only plotting
+#   is held off (window.__cvRestoring, checked by doPlot): Plot commits the
+#   choices staged in the sidebar, which the user had not committed.
+#
+# Changes made after the page's last exchange with the kernel are not in the
+# snapshot (notebook_state_design.md, case A).
+#
+# The companion output (case B): when the kernel says there is one (show() in
+# a notebook, not Colab), each snapshot also carries a picture of the plots
+# (capturePng: the shown area's figures, each exported by BokehJS and drawn at
+# its place), which VisibilityPlotter puts in the companion; a first display
+# sends one at once.  Once the kernel answers, a style rule hides the
+# companion (class cv-snap-<key>) for as long as this page lives.
+_PAGE_REATTACH_JS = """
+(function () {
+const doc = ctrl.document;
+if (!doc || doc.__cvPage) return;
+const st = doc.__cvPage = {base: null, timer: null, restoring: false, png: false,
+                           pending: null, committed: null};
+const SNAP_ID = ids['snapshot'], REATTACH_ID = ids['reattach'];
+// Models are named by their place in the document, not by id: the same call
+// builds the same document in the same order, so a snapshot also fits the
+// page of a cell run again (new ids, case C) -- when the structure (the
+// models' types in order) is the same, which the snapshot carries.
+const ORDER = Array.from(doc._all_models.values());
+const INDEX = new Map(ORDER.map((m, i) => [m.id, i]));
+const STRUCTURE = (function () {
+    let h = 0x811c9dc5;                       // FNV-1a over the types
+    const t = ORDER.map((m) => m.type).join('|');
+    for (let i = 0; i < t.length; i++) { h ^= t.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
+    return ORDER.length + ':' + h.toString(16);
+})();
+function modelAt(k) { return ORDER[+k] || null; }
+function keyOf(m) { const i = m ? INDEX.get(m.id) : undefined; return i === undefined ? null : String(i); }
+// The properties a snapshot holds, by model type.  Not 'disabled' (set while
+// busy), nor figure sizes (the layout code sets them), nor Range1d (only the
+// panels' ranges, below, not the grid's cells').
+const PROPS = {
+    'Select': ['value', 'visible'], 'TextInput': ['value', 'visible'],
+    'NumericInput': ['value', 'visible'], 'Spinner': ['value', 'visible'],
+    'MultiChoice': ['value', 'visible'], 'ColorPicker': ['color', 'visible'],
+    'Checkbox': ['active', 'visible'], 'CheckboxGroup': ['active', 'visible'],
+    'RadioButtonGroup': ['active', 'visible'], 'RadioGroup': ['active', 'visible'],
+    'Toggle': ['active', 'label', 'visible'], 'Button': ['label', 'visible'],
+    'Tabs': ['active', 'tabs', 'visible'], 'Column': ['visible'], 'Row': ['visible'],
+    'Div': ['text', 'visible'], 'DataTable': ['visible'], 'Spacer': ['visible'],
+    'GridPlot': ['visible'], 'Figure': ['visible'], 'Title': ['text_color'],
+    'Selection': ['indices'],
+};
+const TEXT_MAX = 20000;
+const GLOBALS = ['__cvIterCur', '__cvIterOwnTick', '__cvScanCur'];
+function propsOf(m) {
+    const t = m.type || '';
+    if (PROPS[t]) return PROPS[t];
+    if (t.endsWith('EvTextInput')) return ['value', 'visible'];
+    return null;
+}
+function enc(m, p) {
+    const v = m[p];
+    if (p === 'tabs') return (v || []).map(keyOf);
+    if (p === 'text' && typeof v === 'string' && v.length > TEXT_MAX) return undefined;
+    if (v != null && typeof v === 'object' && !Array.isArray(v)) return undefined;
+    return v;
+}
+function captureModels() {
+    const out = {};
+    ORDER.forEach(function (m, i) {
+        const ps = propsOf(m);
+        if (!ps) return;
+        const r = {};
+        for (const p of ps) {
+            const v = enc(m, p);
+            if (v !== undefined) r[p] = JSON.stringify(v);
+        }
+        out[i] = r;
+    });
+    return out;
+}
+function plain(v) {
+    if (v == null) return v;
+    if (ArrayBuffer.isView(v)) return Array.from(v);
+    if (Array.isArray(v)) return v.map(plain);
+    return v;
+}
+function captureSources() {
+    const out = {};
+    for (const [src, cols] of (snap_sources || [])) {
+        if (!src) continue;
+        const d = {};
+        for (const c of (cols || Object.keys(src.data))) {
+            if (c in src.data) {
+                try { d[c] = JSON.parse(JSON.stringify(plain(src.data[c]))); } catch (e) {}
+            }
+        }
+        const k = keyOf(src);
+        if (k !== null) out[k] = d;
+    }
+    return out;
+}
+function captureRanges() {
+    const out = {};
+    for (const f of (snap_figs || [])) {
+        for (const r of [f.x_range, f.y_range]) {
+            if (r && r.reset_start !== undefined && r.start != null && r.end != null && keyOf(r) !== null)
+                out[keyOf(r)] = {start: r.start, end: r.end,
+                             reset_start: r.reset_start, reset_end: r.reset_end};
+        }
+    }
+    return out;
+}
+function gridApi() {
+    return (typeof grid_key !== 'undefined' && window.__cvGrid) ? window.__cvGrid[grid_key] : null;
+}
+// What differs from the page as loaded: properties, sources, globals.
+function pageParts() {
+    const cur = captureModels(), models = {};
+    for (const [k, r] of Object.entries(cur)) {
+        const b = st.base[k] || {};
+        let o = null;
+        for (const [p, s] of Object.entries(r))
+            if (b[p] !== s) { (o = o || {})[p] = JSON.parse(s); }
+        if (o) models[k] = o;
+    }
+    const globals = {};
+    for (const k of GLOBALS)
+        if (window[k] != null) globals[k] = JSON.parse(JSON.stringify(window[k]));
+    return {models: models, sources: captureSources(), globals: globals};
+}
+// The page as each Plot sends it (doPlot: commitPending), kept once its
+// answer is drawn (cvPlotResponse: commitDone): what a cell run again plots
+// before it puts back the rest (case C).
+st.commitPending = function () { if (!st.restoring) st.pending = pageParts(); };
+st.commitDone = function () { if (st.pending) { st.committed = st.pending; st.pending = null; } };
+function snapshot() {
+    const parts = pageParts();
+    let grid = null;
+    const G = gridApi();
+    if (G) {
+        const s = G.state();
+        grid = {page: s.page || 0, viewport: s.viewport || null};
+    }
+    const out = {format: 'cubevis.visplot.page', version: 2, structure: STRUCTURE,
+            models: parts.models, sources: parts.sources, ranges: captureRanges(),
+            globals: parts.globals, grid: grid, committed: st.committed,
+            plot_btn: plot_btn ? plot_btn.button_type : null};
+    if (st.png) {
+        try { const png = capturePng(snap_areas); if (png) out.png = png; }
+        catch (e) { console.warn('[visplot] picture of the plots failed:', e); }
+    }
+    return out;
+}
+// The picture for the companion output (case B): the plots as drawn --
+// each visible figure of the shown area (the panels, or the grid's cells),
+// at its place on the page, at most PNG_WIDTH wide.  Only figures: the
+// colorbars and legends are in the sidebar.
+""" + _companion.CAPTURE_PNG_JS + """// close() (2026-12-06): the picture a pending snapshot would carry, now
+// (COMPANION_PAGE_JS calls it before parking the GUI)
+function flushPicture() {
+    if (st.timer) { clearTimeout(st.timer); sendSnapshot(); }
+}
+function sendSnapshot() {
+    st.timer = null;
+    if (st.restoring) return;
+    const G = gridApi();
+    if ((window.__cvBusyN || 0) > 0 || (G && G.state().playing)) { schedule(); return; }
+    let s;
+    try { s = snapshot(); } catch (e) { console.warn('[visplot] page snapshot failed:', e); return; }
+    ctrl.send(SNAP_ID, s);
+}
+function schedule() {
+    if (st.restoring) return;
+    clearTimeout(st.timer);
+    st.timer = setTimeout(sendSnapshot, 1500);
+}
+// Every exchange with the kernel schedules a snapshot: each comm's send is
+// wrapped (not the connection-state poll's, which runs while busy).
+for (const m of doc._all_models.values()) {
+    if (!(m.type || '').endsWith('.Comm') || m === snap_skip_comm || m.__cvSnapWrapped) continue;
+    const orig = m.send.bind(m);
+    m.__cvSnapWrapped = true;
+    m.send = function (mid, msg, cb) {
+        if (mid === SNAP_ID || mid === REATTACH_ID) return orig(mid, msg, cb);
+        if (!cb) { const r = orig(mid, msg); schedule(); return r; }
+        return orig(mid, msg, function (resp) {
+            try { return cb(resp); } finally { schedule(); }
+        });
+    };
+}
+function applyModels(models) {
+    for (const [id, props] of Object.entries(models || {})) {
+        const m = modelAt(id);
+        if (!m) continue;
+        const v = {};
+        for (const [p, val] of Object.entries(props)) {
+            if (p === 'tabs') v.tabs = (val || []).map(modelAt).filter((x) => x);
+            else v[p] = val;
+        }
+        try { m.setv(v); } catch (e) { console.warn('[visplot] restoring', m.type, Object.keys(v), e); }
+    }
+}
+function applyRanges(ranges) {
+    for (const [id, r] of Object.entries(ranges || {})) {
+        const m = modelAt(id);
+        if (!m) continue;
+        try {
+            m.setv({reset_start: r.reset_start, reset_end: r.reset_end});
+            m.setv({start: r.start, end: r.end});
+        } catch (e) { console.warn('[visplot] restoring a range', e); }
+    }
+}
+function finish(s) {
+    setTimeout(function () {
+        if (plot_btn && s.plot_btn) plot_btn.button_type = s.plot_btn;
+        st.restoring = false;
+        window.__cvRestoring = false;
+    }, 100);
+}
+// Globals, then sources, then properties (twice: a callback may set another).
+function applyParts(s) {
+    try {
+        for (const [k, v] of Object.entries(s.globals || {})) window[k] = v;
+        for (const [id, d] of Object.entries(s.sources || {})) {
+            const src = modelAt(id);
+            if (src) src.data = Object.assign({}, src.data, d);
+        }
+        applyModels(s.models);
+        applyModels(s.models);
+    } catch (e) { console.warn('[visplot] restoring the page failed:', e); }
+}
+function fits(s) {
+    return s && s.format === 'cubevis.visplot.page' && s.version === 2 && s.structure === STRUCTURE;
+}
+// Ranges, then the grid's page, then done (finish).
+function afterPanels(s, hasGrid) {
+    // The grid's page last: the properties' callbacks (the Layout buttons,
+    // Rows / Cols) draw pages of their own, so it waits for them to finish.
+    function gridPage(G, n) {
+        const busy = G.state().loading || (window.__cvBusyN || 0) > 0;
+        if (busy && n < 100) { setTimeout(function () { gridPage(G, n + 1); }, 200); return; }
+        Promise.resolve(G.goto(s.grid.page, s.grid.viewport))
+            .catch(function (e) { console.warn('[visplot] grid page', e); })
+            .finally(function () { finish(s); });
+    }
+    let later = false;
+    try {
+        applyRanges(s.ranges);
+        const G = gridApi();
+        if (G && hasGrid && s.grid && (s.grid.page || s.grid.viewport)) {
+            later = true;
+            setTimeout(function () { gridPage(G, 0); }, 300);
+        }
+    } finally { if (!later) finish(s); }
+}
+// A page loaded again while its plotter lives (case A): the kernel has the
+// plot, so it is drawn from the kernel's answer, not plotted.
+function restore(r) {
+    const s = r.snapshot;
+    if (!fits(s)) return;
+    st.restoring = true;
+    window.__cvRestoring = true;
+    st.committed = s.committed || null;       // carried on to later snapshots
+    applyParts(s);
+    try { cvPlotResponse(r, true, function () { afterPanels(s, !!r.grid); }, {restore: true}); }
+    catch (e) { console.warn('[visplot] redrawing the panels failed:', e); afterPanels(s, !!r.grid); }
+}
+// A cell run again (case C): a new plotter, nothing plotted.  The page as
+// the last Plot sent it is set and plotted, then the page as it last was
+// (choices staged since, live changes, zoom, the grid's page) is put back.
+function restoreSaved(s) {
+    if (!fits(s)) {
+        ctrl.send(REATTACH_ID, {restored: s && s.structure !== STRUCTURE ? 'structure' : 'format'});
+        return;
+    }
+    st.restoring = true;
+    window.__cvRestoring = true;
+    st.committed = s.committed || null;
+    const rest = function () {
+        window.__cvRestoring = true;
+        applyParts(s);
+        afterPanels(s, true);
+        ctrl.send(REATTACH_ID, {restored: 'ok'});
+    };
+    if (!s.committed) { rest(); return; }
+    applyParts(s.committed);
+    // plot what the last Plot sent: doPlot's own path, told when it is drawn
+    window.__cvRestoring = false;
+    window.__cvPlotSent = false;
+    window.__cvPlayStepDone = function () { setTimeout(rest, 300); };
+    try { doPlot(false); } catch (e) { console.warn('[visplot] plotting the saved view failed:', e); }
+    if (!window.__cvPlotSent) { window.__cvPlayStepDone = null; rest(); }
+    else window.__cvRestoring = true;
+}
+""" + _COMPANION_PAGE_JS + """st.base = captureModels();
+ctrl.send(REATTACH_ID, {}, function (r) {
+    if (!r || !['ok', 'none', 'restore'].includes(r.status)) return;   // no plotter
+    hideCompanion();
+    st.png = !!r.companion;
+    if (r.status === 'ok' && r.snapshot) restore(r);
+    else if (r.status === 'restore' && r.saved) restoreSaved(r.saved);
+    else if (st.png) schedule();        // a first display: a first picture
+});
+})();
+"""
+
+# One panel's staged gear settings as the payload Plot sends for it
+# (2026-12-05: moved out of doPlot, unchanged, for vispanel's Apply too):
+# buildPanelPayload(...) from the slot's gear widgets, buildColorizeArray for
+# a scatter's colorize layers, and rasterConflict -- the raster Y/X rule that
+# refuses to send a raster with an impossible pair.
+_PANEL_PAYLOAD_JS = """
+    function buildColorizeArray(colorize_handles) {
+        // Part 5 (2026-09): one entry per scatter layer -- either null
+        // ("stays continuous", the default) or
+        // {coloring: 'categorical', colorize_axis: <name>,
+        //  excluded_categories: [...], category_priority: <name>} -- read
+        // from colorize_controls()'s own staged widgets
+        // (mode_group/axis_select/priority_select/checklists), the
+        // same way sx_sel.value/sy_sel.value are read below. Nothing is
+        // sent live when these widgets change (see
+        // VisibilityScatter.colorize_controls()'s docstring for why) --
+        // this is the ONE place their current values actually leave the
+        // browser, exactly like every other staged control here.
+        return colorize_handles.map(function(h) {
+            if (h.mode_group.active === 2) {
+                // Part 6 (2026-09): "Statistical" -- colored by each
+                // sample's per-baseline Z-Score. Carries no axis/
+                // category state at all (it reuses the ordinary
+                // continuous scaling controls), so the entry is just
+                // the mode itself.
+                return {coloring: 'statistical'};
+            }
+            if (h.mode_group.active !== 1) {
+                return null;  // continuous -- explicit null, not omitted,
+                               // so a layer switched back from categorical
+                               // is unambiguous rather than "unspecified".
+            }
+            const axis_name = h.axis_select.value;
+            const entry = h.checklists[axis_name];
+            if (!entry) {
+                return null;  // defensive only -- axis_select.value should
+                               // always be one of h.checklists' own keys.
+            }
+            // entry = [CheckboxGroup, wrapper Column] (see
+            // VisibilityScatter.colorize_controls): `tags` holds the RAW
+            // category values (labels are display-only), `active` the
+            // checked indices.  Unchecked = excluded.
+            const group = entry[0];
+            const values = group.tags;
+            const selected = new Set(group.active);
+            const excluded = [];
+            for (let i = 0; i < values.length; i++) {
+                if (!selected.has(i)) {
+                    excluded.push(values[i]);
+                }
+            }
+            // Part 5a: how a pixel shared by several categories is
+            // resolved ("rarest" | "majority") -- staged like the rest.
+            return {coloring: 'categorical', colorize_axis: axis_name,
+                    excluded_categories: excluded,
+                    category_priority: h.priority_select.value,
+                    // Part 5b: what unchecked values do -- "hide" | "gray".
+                    excluded_display: h.display_select.value};
+        });
+    }
+
+    function buildPanelPayload(kind_switch, ry_sel, rx_sel, rq_sel, sx_sel, sy_sel,
+                                colorize_handles, ra_sel, rd_sel, rt_sel, rc_sel,
+                                rb_sel, rm_sel, sat_sel, sac_sel, sam_sel,
+                                sd_sel, st_sel, sc_sel, rk_sel, tg_sel, stg_sel,
+                                fg_sel, sfg_sel) {
+        if (kind_switch.active === 0) {
+            return {kind: 'raster', y: ry_sel.value, x: rx_sel.value, qty: rq_sel.value,
+                    averaging: ra_sel.value, detrend: rd_sel.value,
+                    twin: rt_sel.value, cwin: rc_sel.value,
+                    baseline_order: rb_sel ? rb_sel.value : null,
+                    baseline_combine: rm_sel ? rm_sel.value : null,
+                    raster_corr: rk_sel ? rk_sel.value : null,
+                    time_gaps: tg_sel ? tg_sel.value : null,
+                    freq_gaps: fg_sel ? fg_sel.value : null};
+        } else {
+            return {kind: 'scatter', x: sx_sel.value, y: sy_sel.value,
+                     colorize: buildColorizeArray(colorize_handles),
+                     detrend: sd_sel.value, twin: st_sel.value, cwin: sc_sel.value,
+                     avg_time: sat_sel ? sat_sel.value : null,
+                     avg_chan: sac_sel ? sac_sel.value : null,
+                     averaging: sam_sel ? sam_sel.value : null,
+                     time_gaps: stg_sel ? stg_sel.value : null,
+                     freq_gaps: sfg_sel ? sfg_sel.value : null};
+        }
+    }
+""" + _RASTER_AXES_RULE_JS + """
+    function rasterConflict(kind_switch, ry_sel, rx_sel) {
+        return kind_switch.active === 0 && rasterAxesProblem(ry_sel.value, rx_sel.value) !== null;
+    }
+"""
+
+# One panel's part of a Plot answer (2026-12-05): cvPlotResponse calls it for
+# Panels A and B (it was written out there twice), vispanel's Apply for its one
+# panel.  cvApplyPanel(p, h, hide): p is resp.panels[id]; h names the panel's
+# models -- {raster,scatter}_{fig,img,state,cmap_sync,cursor,layout},
+# raster_colorbar, scatter_colorbar, scatter_legend, title_size_one/_two,
+# cursor_placeholder, name; hide: this slot is the hidden one ("One" layout).
+_APPLY_PANEL_JS = """
+        // Show the kind that rendered, hide the other (both hidden when
+        // this slot is the hidden one in "One" layout).  A figure that
+        // replaces the other kind adopts that figure's size: layout_js
+        // only ever resizes the *visible* kind's figure, so the newly
+        // shown one otherwise comes up at whatever size it was built
+        // with -- e.g. a scatter shown full-width in "One" layout became
+        // a small raster after Scatter -> Raster.
+        function cvShowKind(rLayout, sLayout, rFig, sFig, kind, hide) {
+            const prev = rLayout.visible ? rFig : (sLayout.visible ? sFig : null);
+            const next = (kind === 'raster') ? rFig : sFig;
+            if (!hide && prev && prev !== next) {
+                next.width  = prev.width;
+                next.height = prev.height;
+            }
+            rLayout.visible = !hide && (kind === 'raster');
+            sLayout.visible = !hide && (kind === 'scatter');
+        }
+
+        // An axis drawn in whole positions (a raster's Baseline axis:
+        // the state's x_cat / y_cat hold its tick texts) has labels
+        // only at whole numbers, so keep its ticks there once zoomed
+        // in; every other axis is left free.  Python sets the same
+        // thing when the figure is built (VisibilityPlot._build); this
+        // keeps it right when the axes change afterwards.
+        function cvIntegerTicks(fig, state) {
+            try {
+                const d = state.data;
+                const utcMode = (d['time_labels'] || ['elapsed'])[0] === 'utc';
+                const apply = (axes, cat, isTime) => {
+                    for (const a of (axes || [])) {
+                        const t = a ? a.ticker : null;
+                        if (!t || t.min_interval === undefined) continue;
+                        const want = (cat && cat[0]) ? 1 : 0;
+                        if (t.min_interval !== want) t.min_interval = want;
+                        // HRS A0: a UTC time axis ticks on whole
+                        // seconds / minutes / hours (base 60).
+                        if (t.base !== undefined) {
+                            const utc = utcMode && isTime && isTime[0];
+                            const b = utc ? 60 : 10;
+                            if (t.base !== b) {
+                                t.base = b;
+                                t.mantissas = utc ? [1, 2, 5, 10, 15, 20, 30] : [1, 2, 5];
+                            }
+                        }
+                        // Every label when there are few (an antenna
+                        // matrix, HRS H7; a small array's baselines).
+                        if (t.desired_num_ticks !== undefined) {
+                            const n = (cat && cat[0]) ? cat[0].length : 0;
+                            const dn = (n > 0 && n <= 30) ? n : 6;
+                            if (t.desired_num_ticks !== dn) t.desired_num_ticks = dn;
+                        }
+                    }
+                };
+                apply([...(fig.below || []), ...(fig.above || [])], d['x_cat'], d['x_is_time']);
+                // Every x label shown and longer than 3 characters (the
+                // antenna names of the matrix): upright, or they collide.
+                // Same rule as visibility_plot.x_label_orientation.
+                const xc = (d['x_cat'] && d['x_cat'][0]) ? d['x_cat'][0] : null;
+                const up = (xc && xc.length > 0 && xc.length <= 30 &&
+                            Math.max(...xc.map(s => String(s).length)) > 3);
+                for (const a of [...(fig.below || []), ...(fig.above || [])]) {
+                    if (!a || a.major_label_orientation === undefined) continue;
+                    const o = up ? 'vertical' : 'horizontal';
+                    if (a.major_label_orientation !== o) a.major_label_orientation = o;
+                }
+                apply([...(fig.left || []), ...(fig.right || [])], d['y_cat'], d['y_is_time']);
+            } catch (e) {
+                console.warn('[visplot] cvIntegerTicks failed', e);
+            }
+        }
+// cvApplyPanel: the kind that rendered (resp.panels[id].kind) decides which
+// of the slot's figure / image source / state source are updated.
+function cvApplyPanel(p, h, hide) {
+        if (!p) return;
+        const kind  = (p.kind === 'scatter') ? 'scatter' : 'raster';
+        const R     = (kind === 'raster');
+        const fig   = R ? h.raster_fig   : h.scatter_fig;
+        const img   = R ? h.raster_img   : h.scatter_img;
+        const state = R ? h.raster_state : h.scatter_state;
+
+        // _state_source (full_x0/agg_n_x/...) -- without this, FlagTool
+        // keeps computing its 1:1 zoom target from whatever full_x0/agg_n_x
+        // were current as of the last time this ran, silently stale after
+        // any axis change.
+        if (p.state != null) { state.data = p.state; }
+
+        // Color-scaling controls (colormap_sync, 2026-11-18): the
+        // histogram, min/max lines and fields and the scaling dropdown
+        // follow what was just drawn.  Each set of controls has its own
+        // sync source; writing it runs colormap_sync.APPLY_JS.
+        try {
+            const srcs = R ? h.raster_cmap_sync : h.scatter_cmap_sync;
+            if (Array.isArray(p.cmap)) {
+                for (let i = 0; i < p.cmap.length && i < (srcs || []).length; i++) {
+                    if (srcs[i] && p.cmap[i]) srcs[i].data = {state: [p.cmap[i]]};
+                }
+            }
+        } catch (e) { console.warn('[visplot] color controls refresh failed:', e); }
+
+        if (p.state != null) { cvIntegerTicks(fig, state); }
+
+        try {
+            if (p.image != null) {
+                img.data['image'] = [p.image];
+            }
+            if (p.x0 != null) {
+                img.data['x']  = [p.x0];
+                img.data['y']  = [p.y0];
+                img.data['dw'] = [p.x1 - p.x0];
+                img.data['dh'] = [p.y1 - p.y0];
+                fig.x_range.start = p.x0; fig.x_range.end = p.x1;
+                fig.y_range.start = p.y0; fig.y_range.end = p.y1;
+                fig.x_range.reset_start = p.x0; fig.x_range.reset_end = p.x1;
+                fig.y_range.reset_start = p.y0; fig.y_range.reset_end = p.y1;
+            }
+            // Single emit *after* image and x/y/dw/dh are both settled — a
+            // ColumnDataSource.data mutation is a plain dict write and does
+            // not itself notify the renderer (no Bokeh server here to sync
+            // that automatically), so emitting between the two blocks above
+            // redrew the glyph with the new image but the still-stale
+            // x/y/dw/dh box from the previous axes, positioning the correct
+            // pixels outside the new viewport (all black) even though
+            // fig's ranges/labels/title (driven by their own property
+            // setters, not this CDS) updated correctly. Always emit here —
+            // panel 0's image is always sent, even when axes are
+            // unchanged, to keep the hover renderer active.
+            if (p.image != null) {
+                img.change.emit();
+            }
+            if (p.x_label != null) fig.below[0].axis_label = p.x_label;
+            if (p.y_label != null) fig.left[0].axis_label  = p.y_label;
+            // A title going from one line to two (or back) left a strip of
+            // the old one painted in a strip above the new (2026-10-11;
+            // Darrell's "clipped fragment above the title"), redrawn by
+            // every repaint until the panels round the plot are laid out
+            // again.  Nudging the top border does that; a window 'resize'
+            // event, invalidate_layout() or hiding the title for a frame
+            // did not, reliably (checked pixel by pixel headlessly).
+            if (p.title != null &&
+                    (String(fig.title.text || '').indexOf(String.fromCharCode(10)) >= 0) !==
+                    (p.title.indexOf(String.fromCharCode(10)) >= 0)) {
+                const _f = fig;
+                const _nudge = function() {
+                    try {
+                        const b = (_f.min_border_top == null) ? 5 : _f.min_border_top;
+                        _f.min_border_top = b + 1;
+                        requestAnimationFrame(function() { _f.min_border_top = b; });
+                    } catch (e) {}
+                };
+                setTimeout(_nudge, 300);
+                setTimeout(_nudge, 1500);
+            }
+            if (p.title   != null) fig.title.text           = p.title;
+            // A long title arrives on two lines (visibility_plot.wrap_title);
+            // show those a little smaller.  fromCharCode(10) rather than a
+            // newline escape, which this Python string would turn into a
+            // real line break inside the JavaScript.
+            if (p.title != null)
+                fig.title.text_font_size =
+                    (p.title.indexOf(String.fromCharCode(10)) >= 0) ? h.title_size_two : h.title_size_one;
+            // Reset this panel's cursor readout (2026-10-05).  A title in
+            // the response means the panel was really re-queried (axes,
+            // quantity, averaging, selection...), so whatever the readout
+            // says describes the previous plot -- e.g. "Amplitude: ..."
+            // left under a panel now showing Phase RMS.  Only the panel
+            // that was replotted, and only the kind that rendered.  The
+            // next mouse move over the plot fills it in again; the cursor
+            // Div has no js_on_change hook (info_panel.wire_info_display),
+            // so this triggers nothing else.
+            if (p.title != null) {
+                const cur0 = (kind === 'raster') ? h.raster_cursor
+                                                    : h.scatter_cursor;
+                if (cur0) cur0.text = h.cursor_placeholder;
+            }
+
+            // Reveal whichever of this slot's two layout objects matches
+            // what actually rendered, hide the other — the visibility-
+            // toggling mechanism _build_plot_area() sets up (both are
+            // already children of the container; a hidden LayoutDOM
+            // child takes no space, same as "One" mode's pos1 already
+            // relied on before this chunk). Only touched when a panel
+            // response actually arrived, so a request that only updated
+            // the other slot doesn't needlessly re-toggle this one.
+            {
+                cvShowKind(h.raster_layout, h.scatter_layout,
+                           h.raster_fig, h.scatter_fig,
+                           kind, hide);
+            }
+            // Legend / colorbar, applied exactly like image/state above:
+            // Python setting a Div's text does nothing in the browser (no
+            // live Bokeh server), so the response is read back out here.
+            // Only .text is written -- each Div carries a
+            // js_on_change("text") hook (info_panel.wire_info_display)
+            // that re-derives which of cursor/legend/colorbar is showing.
+            // A raster has a colorbar only; a scatter has both.
+            {
+                if (kind === 'scatter') {
+                    if (p.legend_html != null)
+                        h.scatter_legend.text = p.legend_html;
+                    if (p.colorbar_html != null)
+                        h.scatter_colorbar.text = p.colorbar_html;
+                } else if (p.colorbar_html != null) {
+                    h.raster_colorbar.text = p.colorbar_html;
+                }
+            }
+        } catch(e) { console.warn((h.name || 'panel') + ' update failed:', e); }
+
+}
+"""
+
+# vispanel's page (panel mode, 2026-12-05): the companion's two rules and
+# nothing else -- no snapshot or reattach: the picture is drawn by the kernel
+# (VisibilityPlotter._refresh_panel_companion) and a run of the cell again
+# restores what matters from its arguments.  Once the plotter answers on the
+# control pipe (_handle_reattach: "none" in panel mode) the picture is hidden;
+# with no plotter the dead GUI is (hideStaleGui).  Args: ctrl, ids, snap_key.
+_PANEL_PAGE_JS = """
+(function () {
+const doc = ctrl.document;
+if (!doc || doc.__cvPanelPage) return;
+doc.__cvPanelPage = true;
+""" + _COMPANION_PAGE_JS + """
+ctrl.send(ids['reattach'], {}, function (r) {
+    if (!r || !['ok', 'none', 'restore'].includes(r.status)) return;   // no plotter
+    hideCompanion();
+});
+})();
+"""
+
+# vispanel's Apply (step 4, 2026-12-05): the gear's staged settings for its
+# one panel, sent as a Plot of that panel only (no selection: the cell's
+# stays), the answer drawn with cvApplyPanel.  Args: ctrl, ids, slot_id,
+# kind_switch, rw / sw (the raster / scatter widgets, as visplot's gear
+# builds them), h (cvApplyPanel's handles), status_div.  Prepended:
+# _CV_SET_BUSY_JS, _PANEL_PAYLOAD_JS, _APPLY_PANEL_JS.
+_PANEL_APPLY_JS = """
+if (rasterConflict(kind_switch, rw.y_sel, rw.x_sel)) {
+    status_div.text = '\u26a0 ' + rasterAxesProblem(rw.y_sel.value, rw.x_sel.value);
+    return;
+}
+const payload = buildPanelPayload(
+    kind_switch, rw.y_sel, rw.x_sel, rw.q_sel, sw.x_sel, sw.y_sel, sw.colorize_handles,
+    rw.avg_sel, rw.detrend_sel, rw.twin_sel, rw.cwin_sel, rw.border_sel, rw.bcombine_sel,
+    sw.avg_time_sel, sw.avg_chan_sel, sw.avg_mode_sel, sw.detrend_sel, sw.twin_sel,
+    sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel);
+// render at the size of the figure on screen (the kind may change)
+const f = h.raster_layout.visible ? h.raster_fig : h.scatter_fig;
+if (f && f.inner_width > 0 && f.inner_height > 0) { payload.w = f.inner_width; payload.h = f.inner_height; }
+window.__cvSetBusy(true);
+const sent = cvPanelSig(kind_switch, rw, sw);
+const panels = {}; panels[slot_id] = payload;
+ctrl.send(ids['plot'], {panels: panels}, function (resp) {
+    window.__cvSetBusy(false);
+    if (!resp || resp.status === 'error') {
+        status_div.text = '\u26a0 ' + ((resp && (resp.notify_text || resp.status_text || resp.message)) || 'no reply');
+        return;
+    }
+    cvApplyPanel(resp.panels ? resp.panels[slot_id] : null, h, false);
+    if (resp.status_text) status_div.text = resp.status_text;
+    // drawn: what was sent is now what is shown (a change made while the
+    // answer was on its way keeps Apply orange)
+    apply_btn.__cvApplied = sent;
+    cvPanelPending(apply_btn, kind_switch, rw, sw);
+});
+"""
+
+# vispanel's Apply turns orange while what it would send differs from what
+# it last sent (2026-12-06): the payload holds only the kind shown, so
+# settings of the other kind count again only when it is switched to, and
+# switching back undoes the mark.  apply_btn.__cvApplied is the payload last
+# sent (or shown at load: _PANEL_APPLIED_INIT_JS); a change to any control
+# Apply reads re-runs _PANEL_PENDING_JS.
+_PANEL_SIG_JS = """
+function cvPanelSig(kind_switch, rw, sw) {
+    return JSON.stringify(buildPanelPayload(
+        kind_switch, rw.y_sel, rw.x_sel, rw.q_sel, sw.x_sel, sw.y_sel, sw.colorize_handles,
+        rw.avg_sel, rw.detrend_sel, rw.twin_sel, rw.cwin_sel, rw.border_sel, rw.bcombine_sel,
+        sw.avg_time_sel, sw.avg_chan_sel, sw.avg_mode_sel, sw.detrend_sel, sw.twin_sel,
+        sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel));
+}
+function cvPanelPending(apply_btn, kind_switch, rw, sw) {
+    const now = cvPanelSig(kind_switch, rw, sw);
+    if (apply_btn.__cvApplied == null) apply_btn.__cvApplied = now;
+    apply_btn.button_type = (now === apply_btn.__cvApplied) ? 'success' : 'warning';
+}
+"""
+_PANEL_APPLIED_INIT_JS = """
+apply_btn.__cvApplied = cvPanelSig(kind_switch, rw, sw);
+apply_btn.button_type = 'success';
+"""
+_PANEL_PENDING_JS = """
+cvPanelPending(apply_btn, kind_switch, rw, sw);
+"""
+
+# vispanel's "Save my defaults…" (step 4): the panel group only (source
+# "standalone"); what only the page knows is the panel's kind and gaps.
+_PANEL_SAVE_PREFS_JS = """
+const raster = kind_switch.active === 0;
+const tg = raster ? rw.tgaps_sel : sw.tgaps_sel, fg = raster ? rw.fgaps_sel : sw.fgaps_sel;
+const ps = {}; ps[slot_id] = {kind: raster ? 'raster' : 'scatter',
+                             time_gaps: tg ? tg.value : null, freq_gaps: fg ? fg.value : null,
+                             pin: null};
+const gui = {panels: ps, order: [slot_id], open_slot: slot_id, last_slot: slot_id};
+ctrl.send(ids['save_prefs'], {source: 'standalone', slot: slot_id, gui: gui,
+                              path: path_input.value || null}, function (resp) {
+    if (resp && resp.status === 'ok' && resp.path) path_input.value = resp.path;
+    status_div.text = !resp ? '\u26a0 Not saved: no reply'
+                    : (resp.status === 'ok' ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
+});
+"""
+
 # Grid layout (gridplot G2) -------------------------------------------------
 #
 # window.__cvGridLayout(on): show the grid instead of the plot area (or the
@@ -2751,6 +3609,19 @@ window.__cvGridLayout = function (on) {
     grid_area.visible = !!on;
     plot_area.visible = !on;
     for (const p of grid_parts) p.visible = !!on;
+    // Panels A and B are not shown in Grid: their gear tabs (a pinned one
+    // stayed open, editing a panel off screen -- 2026-11-27) are hidden
+    // while it shows and come back, Pin as it was, when it is left.
+    // __cvGearTabsHidden also keeps the post-Plot code from showing them.
+    if (gear_tabs) {
+        if (on) {
+            window.__cvGearTabsHidden = true;
+            gear_tabs.visible = false;
+        } else if (window.__cvGearTabsHidden) {
+            window.__cvGearTabsHidden = false;
+            gear_tabs.visible = gear_tabs.tabs.length > 0;
+        }
+    }
     if (!on) {
         // playback is the grid's: it stops when the grid is left
         for (const k in (window.__cvGrid || {})) if (window.__cvGrid[k].stop) window.__cvGrid[k].stop();
@@ -3022,6 +3893,11 @@ def parse_exprange(value) -> object:
     return sorted(pages)
 
 
+# Panel mode's status line (vispanel), px; its gear's width (step 4).
+_PANEL_STATUS_HEIGHT = 22
+_PANEL_GEAR_WIDTH = 330
+
+
 class VisibilityPlotter:
     """Combined raster + scatter visibility inspection and flagging tool.
 
@@ -3160,21 +4036,23 @@ class VisibilityPlotter:
         number of channels, or ``"all"`` (one point per spectral window).
         For a time series (with X Time).  Same rules as
         ``scatter_avg_time``.
-    time_gaps : str
+    time_gaps : str | None
         How a Time axis treats the gaps between scans and other breaks in
         the data: ``"shown"`` (default; time to scale) or ``"closed"``
         (the stretches of data side by side, every gap removed; the
         ticks still read the real times).  A raster's Time axis, or a
         scatter's with X Time.  Initial value for every panel; each
         panel's "Time gaps" control changes it afterwards.
-    freq_gaps : str
+        Preference (``None``, the default: see ``prefs``).
+    freq_gaps : str | None
         The same for a frequency axis and the gaps between spectral
         windows: ``"shown"`` (default) or ``"closed"``.  A raster's
         Channel axis when the selected windows differ (it is then drawn
         in frequency), or a scatter's with X Frequency.  Initial value
         for every panel; each panel's "Frequency gaps" control changes
         it afterwards.
-    layout : str
+        Preference (``None``, the default: see ``prefs``).
+    layout : str | None
         Panel layout: ``"one"`` (single panel), ``"side"`` (both
         panels, side by side), ``"over"`` (both panels, one above
         the other), or ``"grid"`` (the first panel repeated once per
@@ -3184,6 +4062,7 @@ class VisibilityPlotter:
         also accepted as shorthand for ``layout="one", kind="raster"``/
         ``"scatter"`` — see ``kind`` below. Combining the shortcut with
         an explicit, conflicting ``kind=`` raises ``ValueError``.
+        Preference (``None``, the default: see ``prefs``).
     row_height : int, str or list
         Height of each row of plots, in pixels: the plot with its axes,
         not the readout and color bars below it.  ``None`` (default):
@@ -3217,10 +4096,11 @@ class VisibilityPlotter:
         averaged) or Time (all channels averaged); they set ``layout``
         to ``"over"`` and supply ``scatter_avg_time`` /
         ``scatter_avg_chan`` where those are left at ``"off"``.
-    pin_layout : bool
+    pin_layout : bool | None
         Start with "Pin layout" ticked: presets (this ``preset`` and the
         toolbar buttons) keep the current layout -- ``layout`` -- instead
         of switching to their own.  Default ``False``.
+        Preference (``None``, the default: see ``prefs``).
     iterate_by : str
         What the Grid layout makes one plot of each: ``"baseline"``
         (default), ``"antenna"`` (each antenna's baselines), ``"spw"``,
@@ -3229,17 +4109,20 @@ class VisibilityPlotter:
         make one plot of each pair: ``"antenna,spw"`` is each antenna's
         SPWs in turn (not both baseline and antenna).  Every plot is drawn
         as the grid's own panel is (``grid_panel``).
-    gridrows : int
+    gridrows : int | None
         Rows of plots on a page of the Grid layout (1-8, default 3).
-    gridcols : int
+        Preference (``None``, the default: see ``prefs``).
+    gridcols : int | None
         Columns of plots on a page of the Grid layout (1-8, default 3).
-    gridcolor : str
+        Preference (``None``, the default: see ``prefs``).
+    gridcolor : str | None
         The Grid layout's color range: ``"page"`` (default), one range
         for the plots on a page; ``"grid"``, one for every plot in the
         grid, so that pages compare (found cell by cell in the
         background; until then a page is colored by its own range);
         ``"cell"``, each plot its own.  With ``eq_hist`` the plots that
         share a range share its curve too.
+        Preference (``None``, the default: see ``prefs``).
     exprange : str
         Which pages of the Grid layout ``plotfile=`` writes: ``"current"``
         (default: the first page, as plotms), ``"all"``, or page numbers
@@ -3290,12 +4173,13 @@ class VisibilityPlotter:
         flatten every plot of all baselines.  A baseline named in
         ``antenna`` (``"BR&BR"``) is plotted whatever this says.  Also the
         "Autocorrelations" switch in the Data section.
-    time_labels : str
+    time_labels : str | None
         How time axes and the cursor readout give time: ``"utc"``
         (default; time of day, the date in the axis label, AIPS-style
         ``d/hh:mm:ss`` when the data cross a UTC midnight) or
         ``"elapsed"`` (minutes and seconds from the first sample).
         Also the "Time labels" switch in the configuration panel.
+        Preference (``None``, the default: see ``prefs``).
     raster_y, raster_x : str | None
         Explicit raster Y/X axis, e.g. ``"TIME"``, ``"BASELINE"``,
         ``"CHANNEL"``, ``"ANTENNA1"`` / ``"ANTENNA2"`` (together). Takes precedence over
@@ -3325,9 +4209,21 @@ class VisibilityPlotter:
         ``(min, max)`` UV distance in metres, the programmatic form of
         ``uvrange``; shown in the UV range box as text.  Give one or the
         other.
-    compact_toolbar : bool
+    compact_toolbar : bool | None
         Whether each figure's toolbar auto-hides until the mouse is over
         that plot.  Defaults to ``True``.
+        Preference (``None``, the default: see ``prefs``).
+    theme : str | None
+        ``"dark"`` (default) or ``"light"``: the chrome and the
+        palettes; also the Light/Dark switch.
+        Preference (``None``, the default: see ``prefs``).
+    raster_cmap : str | None
+        The raster colormap, by name.  Unset (in the preferences too), it
+        follows the theme; set, it stays as chosen when the theme changes.
+        Preference (``None``, the default: see ``prefs``).
+    scatter_cmap : str | None
+        The scatter palette, by name; as ``raster_cmap``.
+        Preference (``None``, the default: see ``prefs``).
     flag_filters : dict | None
         Extra flag filters, ``{name: callable | FlagFilter}``; each callable
         is ``func(ds, **params) -> bool mask`` (see ``flag_filters.py``).
@@ -3336,11 +4232,13 @@ class VisibilityPlotter:
     flag_preview : bool
         Review each flag proposal (counts, breakdown, highlighted samples)
         before it is added to the pending flags.  Defaults to ``False``.
-    flag_display : str
+    flag_display : str | None
         How pending flags are shown: ``"hide"`` (flagged points disappear,
         the default) or ``"color"`` (drawn in ``flag_color``).
-    flag_color : str
+        Preference (``None``, the default: see ``prefs``).
+    flag_color : str | None
         Color for pending flags when ``flag_display="color"``.
+        Preference (``None``, the default: see ``prefs``).
     flag_reach : str
         How far a flag box reaches beyond what is drawn, as the "Flag
         reaches" controls start: a comma-separated list of
@@ -3354,12 +4252,14 @@ class VisibilityPlotter:
         Text stored with each flag made from now on (why it was
         flagged); shown in the report, saved in the JSON, written as
         ``reason=`` in exported flagdata commands.
-    flag_show_flagged : bool
+    flag_show_flagged : bool | None
         Also draw data that are currently flagged (on disk or pending) in
         ``flag_flagged_color``, so an Unflag box can select them.  Off by
         default; toggled in the Flagging controls.
-    flag_flagged_color : str
+        Preference (``None``, the default: see ``prefs``).
+    flag_flagged_color : str | None
         Color for flagged data when ``flag_show_flagged`` is on.
+        Preference (``None``, the default: see ``prefs``).
     frame_cache_mb : float | None
         Budget (MiB) of the cache of scatter frames -- the decoded samples a
         scatter panel draws, flags and probes.  When a selection's frames do
@@ -3377,6 +4277,35 @@ class VisibilityPlotter:
         (2 x 31 M samples, ~1.5 GiB per frame) needs about 3-4 GiB; on a 24
         GB Mac the old 2.4 GiB default evicted frames and a flag box took
         3.6 s instead of 0.5 s.
+    prefs : str | dict | bool | None
+        Where the arguments marked "Preference" take their values when
+        left at ``None``, and where "Save my defaults…" saves (its *Save
+        to* field starts with this file; ``None``: the user file).  Layers, lowest first: the built-in defaults
+        (given with each argument), the user file
+        ``~/.config/cubevis/prefs.json`` (``$XDG_CONFIG_HOME/cubevis``
+        if set), then ``prefs``: a path to a JSON file of the same form
+        that sets only some of them (``$CUBEVIS_PREFS`` when ``prefs`` is
+        not given), or a dict of that form.  ``False`` (or
+        ``CUBEVIS_PREFS=none``): built-in defaults only, for tests and
+        reproducible runs.  An argument given explicitly always wins.  A
+        value in a file that is not valid is logged and ignored.  The
+        file::
+
+            {"format": "cubevis.visplot.prefs", "schema": 1,
+             "app":   {"theme": "light", "layout": "over"},
+             "grid":  {"rows": 4},
+             "panel": {"time_labels": "elapsed"}}
+
+        ``app``: ``theme``, ``layout``, ``pin_layout``,
+        ``compact_toolbar``, ``sidebar_open``; ``grid``: ``rows``
+        (``gridrows``), ``cols`` (``gridcols``), ``color``
+        (``gridcolor``), ``scale`` (``"common"`` / ``"per cell"``),
+        ``speed`` (pages per second), ``loop``; ``panel`` (every panel's
+        starting values):
+        ``time_labels``, ``time_gaps``, ``freq_gaps``, ``raster_cmap``,
+        ``scatter_cmap``, ``flag_display``, ``flag_color``,
+        ``flag_show_flagged``, ``flag_flagged_color``, ``gear_pin``.
+        See ``cubevis/toolbox/visplot/prefs.py``.
     plotfile : str | None
         Write a PNG of the plot to this path instead of opening the GUI
         (the ``visplot`` task then returns the path).  Implies
@@ -3413,6 +4342,10 @@ class VisibilityPlotter:
     back to ``self``.
     """
 
+    # Panel mode (VisibilityPlotter.panel, the vispanel task, 2026-12-03):
+    # True in _VisibilityPanel, which builds one panel and none of the app.
+    _panel_mode = False
+
     def __init__(
         self,
         *,
@@ -3444,18 +4377,18 @@ class VisibilityPlotter:
         stat_chan_window                = "off",
         scatter_avg_time                = "off",
         scatter_avg_chan                = "off",
-        time_gaps:        str           = "shown",
-        freq_gaps:        str           = "shown",
-        layout:           str           = "side",
+        time_gaps:        Optional[str] = None,
+        freq_gaps:        Optional[str] = None,
+        layout:           Optional[str] = None,
         kind:             Optional[str] = None,
         preset:           Optional[str] = None,
-        pin_layout:       bool          = False,
+        pin_layout:       Optional[bool] = None,
         iterate_by:       str           = "baseline",
-        gridrows:         int           = 3,
-        gridcols:         int           = 3,
-        gridcolor:       str           = "page",
+        gridrows:         Optional[int] = None,
+        gridcols:         Optional[int] = None,
+        gridcolor:        Optional[str] = None,
         exprange:         str           = "current",
-        time_labels:      str           = "utc",
+        time_labels:      Optional[str] = None,
         autocorr:         str           = "exclude",
         panels:           Optional[list] = None,
         grid_panel:       Optional[dict] = None,
@@ -3468,10 +4401,10 @@ class VisibilityPlotter:
         freq_range:       tuple[float, float] | list[float] | None = None,
         uvdist_range:     tuple[float, float] | list[float] | None = None,
         enable_flagging:  bool           = True,
-        compact_toolbar:  bool           = True,
+        compact_toolbar:  Optional[bool] = None,
         row_height:       int | float | str | list | None = None,
         column_width:     int | float | str | list | None = None,
-        theme:            str            = "dark",
+        theme:            Optional[str]  = None,
         raster_cmap:      Optional[str]  = None,
         scatter_cmap:     Optional[str]  = None,
         headless:         bool           = False,
@@ -3484,13 +4417,16 @@ class VisibilityPlotter:
         plotfile:         Optional[str]  = None,
         flag_filters:     Optional[dict] = None,
         flag_preview:     bool           = False,
-        flag_display:     str            = "hide",
-        flag_color:       str            = "#ff00ff",
-        flag_show_flagged: bool          = False,
-        flag_flagged_color: str          = "#7f849c",
+        flag_display:     Optional[str]  = None,
+        flag_color:       Optional[str]  = None,
+        flag_show_flagged: Optional[bool] = None,
+        flag_flagged_color: Optional[str] = None,
         flag_reach:       str            = "",
         flag_reason:      str            = "",
         frame_cache_mb:   Optional[float] = None,
+        # Preferences (prefs.py, issue 6): the arguments above whose default
+        # is None take a preference, else the built-in default.
+        prefs:            bool | str | dict | None = None,
     ) -> None:
         """Construct the plotter.
 
@@ -3502,6 +4438,39 @@ class VisibilityPlotter:
 
         See ``_resolve_config``, ``_build_panels`` and ``_build_gui``.
         """
+        # The call as made, before anything resolves it: a notebook cell run
+        # again restores its saved view only when it is called the same way
+        # (_saved_view, notebook_state_design.md case C).
+        self._call_args = _call_signature(dict(locals()))
+        # Preferences first (prefs.py, issue 6 of issue35_spinoffs.md): an
+        # argument left at None takes the preference, else the built-in
+        # default, before anything below validates or uses it.  The task
+        # layers pass every argument explicitly, which is why these default
+        # to None rather than to their values.
+        from .prefs import load_prefs
+        self._prefs = load_prefs(prefs)
+        # the file named for this session (prefs= / $CUBEVIS_PREFS), if any:
+        # saving there needs no "to use it, give prefs=" hint
+        self._prefs_named = (self._prefs.save_path
+                             if self._prefs.save_path != self._prefs.user_path else None)
+        _pref = self._prefs.resolve
+        theme              = _pref("app", "theme", theme)
+        layout             = _pref("app", "layout", layout)
+        pin_layout         = _pref("app", "pin_layout", pin_layout)
+        gridrows           = _pref("grid", "rows", gridrows)
+        gridcols           = _pref("grid", "cols", gridcols)
+        gridcolor          = _pref("grid", "color", gridcolor)
+        compact_toolbar    = _pref("app", "compact_toolbar", compact_toolbar)
+        time_labels        = _pref("panel", "time_labels", time_labels)
+        time_gaps          = _pref("panel", "time_gaps", time_gaps)
+        freq_gaps          = _pref("panel", "freq_gaps", freq_gaps)
+        raster_cmap        = _pref("panel", "raster_cmap", raster_cmap)
+        scatter_cmap       = _pref("panel", "scatter_cmap", scatter_cmap)
+        flag_display       = _pref("panel", "flag_display", flag_display)
+        flag_color         = _pref("panel", "flag_color", flag_color)
+        flag_show_flagged  = _pref("panel", "flag_show_flagged", flag_show_flagged)
+        flag_flagged_color = _pref("panel", "flag_flagged_color", flag_flagged_color)
+
         self._frame_cache_mb = frame_cache_mb
         # plotfile= (HRS B1, 2026-10-11): write a PNG instead of opening
         # the GUI -- what the visplot task's plotfile= means.
@@ -3605,7 +4574,10 @@ class VisibilityPlotter:
         with self._closing_on_error():
             self._build_panels()
         self._style_panel_figures()
-        self._build_gui()
+        if self._panel_mode:
+            self._build_panel_view()
+        else:
+            self._build_gui()
 
     # ------------------------------------------------------------------ #
     # Resource lifecycle                                                   #
@@ -3638,6 +4610,7 @@ class VisibilityPlotter:
         if getattr(self, "_closed", False):
             return
         self._closed = True
+        self._park_page()           # before the reader closes: vispanel draws with it
         reader = getattr(self, "_reader", None)
         if reader is not None:
             try:
@@ -3646,6 +4619,42 @@ class VisibilityPlotter:
                 log.exception(
                     "VisibilityPlotter.close(): error closing data reader"
                 )
+
+    def _park_page(self) -> None:
+        """close() in a notebook (2026-12-06): the page parks its GUI as when
+        the session ends -- disabled, and the companion's picture in its
+        place (``_companion.COMPANION_PAGE_JS``, which registers the handler
+        for ``ids["closed"]`` and first sends any picture still pending).  A
+        panel's picture is drawn here, before the reader closes, if a
+        re-render is still waiting to be pictured.  Nothing without a
+        connected page (headless, never shown, a closed tab)."""
+        if getattr(self, "_headless", False):
+            return
+        pipe = (getattr(self, "_pipe", None) or {}).get("control")
+        pid = (getattr(self, "_ids", None) or {}).get("closed")
+        transport = getattr(getattr(self, "_comm_mgr", None), "_transport", None)
+        if pipe is None or not pid or transport is None:
+            return
+        try:
+            if not transport.is_connected():
+                return
+        except Exception:                                   # noqa: BLE001
+            return
+        timer = getattr(self, "_panel_companion_timer", None)
+        if timer is not None and self._panel_mode:
+            timer.cancel()
+            self._panel_companion_timer = None
+            try:
+                png = self._panel_companion_png()
+                if png:
+                    self._update_companion(png)
+            except Exception:                               # noqa: BLE001
+                log.debug("vispanel: last picture at close() not drawn", exc_info=True)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return                  # no loop running here: nothing to send it on
+        self._park_task = loop.create_task(pipe.send(pid, {"reason": "closed"}))
 
     CLOSED_TEXT = ("\u26a0 This visplot session is closed: its data is no "
                    "longer open, so nothing more can be plotted here. Run "
@@ -4339,6 +5348,19 @@ class VisibilityPlotter:
         self._comm_mgr.reconnect_timeout = None
 
         self._result_future = None
+        # The page as it last talked to the kernel (_handle_snapshot): put
+        # back when the page is loaded again while this plotter lives.
+        self._page_snapshot = None
+        # The companion output (case B): shown with the GUI by show() in a
+        # notebook (not Colab: its kernel cannot update an output later), and
+        # kept current with the page's picture of its plots (_handle_snapshot).
+        self._companion_key = "visplot-" + uuid4().hex[:12]
+        self._companion_on = False
+        self._companion_png = None
+        self._companion_saved = None
+        # A notebook cell run again: the view its companion saved, to put
+        # back when the page first asks (_find_saved_view, case C)
+        self._saved_view = None
 
         self._pipe = {"control": None}
         self._pipe["control"] = self._comm_mgr.open(
@@ -4355,6 +5377,11 @@ class VisibilityPlotter:
             "time_labels": str(uuid4()),
             "summary": str(uuid4()),
             "rows": str(uuid4()),
+            "save_prefs": str(uuid4()),
+            "snapshot": str(uuid4()),
+            # close(): the page parks its GUI (2026-12-06, _park_page)
+            "closed": str(uuid4()),
+            "reattach": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once
         # the plotter is closed (_while_open); Done and the theme do not
@@ -4370,6 +5397,13 @@ class VisibilityPlotter:
                                        guard(self._handle_summary))
         self._pipe["control"].register(self._ids["rows"],
                                        guard(self._handle_rows))
+        # "Save my defaults…" (issue 6): reads no data, so not guarded
+        self._pipe["control"].register(self._ids["save_prefs"], self._handle_save_prefs)
+        # A reloaded page comes back as it was (spin-off issue 1): the page
+        # sends what it shows after each exchange (no data read), and asks
+        # for it, with the panels as drawn now, when it loads (reads data).
+        self._pipe["control"].register(self._ids["snapshot"], self._handle_snapshot)
+        self._pipe["control"].register(self._ids["reattach"], guard(self._handle_reattach))
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
         # export) on their own pipe WITHOUT queue squashing: a squashing
@@ -4889,6 +5923,27 @@ class VisibilityPlotter:
         '''The page's question while a call waits (``_install_connection_status``).'''
         return {"text": self._connection_text()}
 
+    def _install_page_reattach(self) -> None:
+        '''The page's snapshot and reattach (``_PAGE_REATTACH_JS``): an init
+        script, after every other, with doPlot's own script for
+        ``cvPlotResponse``.  The sources a snapshot carries: the screen
+        order, the gear tabs' saved titles (whole) and the tables' current
+        iteration row (``iter_cur``, iteration_subset.py).'''
+        figs = []
+        for sl in self._slots:
+            figs += [sl.raster.figure, sl.scatter.figure]
+        sources = [[self._display_order_source, None]]
+        sources += [[src, None] for src in self._panel_title_state.values()]
+        sources += [[src, ["iter_cur"]] for src in (self._spw_source, self._antenna_source,
+                                                     self._baseline_source)]
+        args = dict(self._plot_js_args, snap_figs=figs, snap_sources=sources,
+                    snap_skip_comm=self._pipe.get("conn"),
+                    snap_areas=[self._plot_area, self._grid_area],
+                    snap_key=self._companion_key)
+        self._app_context.add_init_script(
+            code=self._do_plot_js + _PAGE_REATTACH_JS, args=args,
+            description="page reattach")
+
     def _install_connection_status(self) -> None:
         '''For a remote session: every 2 s while the busy chip is up, ask
         ``_handle_conn_state`` and put its answer in the chip.  Nothing for
@@ -4999,6 +6054,224 @@ class VisibilityPlotter:
                 "poor until you do.", exc,
             )
 
+    def _build_panel_view(self) -> None:
+        """Phase 3 in panel mode (``panel()``, the vispanel task, 2026-12-03):
+        slot A's active panel and nothing around it.
+
+        The panel's own ``layout`` is the figure and its info column (cursor
+        readout, legend, colorbar); pan/zoom re-render and hover go over the
+        panel's own comm handlers, so none of ``_build_gui`` is needed -- no
+        sidebar, toolbar, gear, status bar, flag callbacks or page
+        snapshot.  The colorbar is filled once here (``colorbar_html`` is
+        on demand: a raster's costs a histogram of the aggregation).  The
+        control pipe's handlers (``_build_comm``) stay registered; nothing
+        on this page sends to them.
+        """
+        panel = self._panel_view_panel()
+        slot = self._slots[0]
+        try:
+            panel._update_colorbar()            # fills the info column's Div
+        except Exception:                                   # noqa: BLE001
+            log.debug("panel view: colorbar failed", exc_info=True)
+        # Both kinds' layouts, the one not shown hidden: the gear's
+        # Raster / Scatter switch changes kind at Apply (cvShowKind,
+        # step 4, 2026-12-05).
+        slot.raster.layout.visible = (slot.kind == "raster")
+        slot.scatter.layout.visible = (slot.kind == "scatter")
+        if self._theme == "dark":
+            # a browser tab's page around the panel (a notebook keeps its own)
+            self._app_context.add_init_script(
+                code="document.body.style.background = '#181825';"
+                     "document.documentElement.style.background = '#181825';",
+                description="dark page background",
+            )
+        # One status line under the panel: the file and what was read
+        # (the app's status bar; the figure's title names the axes).
+        self._status_div = Div(
+            text=self._status_text(), sizing_mode="stretch_width",
+            height=_PANEL_STATUS_HEIGHT,
+            styles={"font-size": "11px", "padding": "2px 8px",
+                    "color": "var(--cv-info-fg, #cdd6f4)" if self._theme == "dark" else "#444",
+                    "white-space": "nowrap", "overflow": "hidden",
+                    "text-overflow": "ellipsis"},
+        )
+        gear_col = self._build_panel_gear()
+        plots = column(slot.raster.layout, slot.scatter.layout, sizing_mode="stretch_width")
+        self._app_context.ui = column(
+            row(plots, gear_col, sizing_mode="stretch_width"),
+            row(self._status_div, sizing_mode="stretch_width",
+                # the status text is light in the dark theme: not on a light page
+                styles={"background": "#1e1e2e"} if self._theme == "dark" else {}),
+            sizing_mode="stretch_width")
+        # the companion's page rules (hide the picture while live, the dead
+        # GUI when no plotter answers); harmless where there is no companion
+        self._app_context.add_init_script(
+            code=_PANEL_PAGE_JS,
+            args=dict(ctrl=self._pipe["control"], ids=self._ids,
+                      snap_key=self._companion_key),
+            description="panel page")
+
+    def _build_panel_gear(self):
+        """Panel mode's gear (step 4, 2026-12-05): slot A's tab of visplot's
+        gear -- the Raster / Scatter switch and each kind's settings (axes,
+        quantity, averaging, gaps, RMS windows, colorize, color scaling;
+        ``_build_raster_config_panel`` / ``_build_scatter_config_panel``)
+        -- with **Apply**, which sends ``{panels: {A: ...}}`` to
+        ``_handle_plot`` (the cell's selection stays: the message names
+        none) and draws the answer with ``cvApplyPanel``, and **Save my
+        defaults…**, which saves the panel group only (source
+        ``"standalone"``, prefs.assemble_save).  Returns ``(gear column,
+        gear button)``; the column starts hidden."""
+        slot = self._slots[0]
+        dark = self._dark()
+        if not hasattr(self, "_icon_btn_css"):          # _build_sidebar makes it in the app
+            self._icon_btn_css = InlineStyleSheet(css=_ICON_BTN_CSS)
+        raster_panel, rw = self._build_raster_config_panel(slot, dark)
+        scatter_panel, sw = self._build_scatter_config_panel(slot, dark)
+        self._panel_axis_widgets = {slot.id: {"raster": rw, "scatter": sw}}
+        for kind, w in (("raster", rw), ("scatter", sw)):
+            obj = getattr(slot, kind)
+            divs = {"cursor": obj._info_div, "colorbar": obj._colorbar_content}
+            if kind == "scatter":
+                divs["legend"] = obj._legend_content
+            wire_info_display(divs, w["info_selectors"])
+            obj._update_colorbar()
+            apply_info_defaults(divs, w["info_selectors"])
+        kind_switch = RadioButtonGroup(labels=["Raster", "Scatter"],
+                                       active=(0 if slot.kind == "raster" else 1),
+                                       width=120, stylesheets=[dark])
+        self._panel_kind_switch = {slot.id: kind_switch}
+        raster_panel.visible = (slot.kind == "raster")
+        scatter_panel.visible = (slot.kind == "scatter")
+        kind_switch.js_on_change("active", CustomJS(
+            args=dict(raster_panel=raster_panel, scatter_panel=scatter_panel),
+            code="raster_panel.visible = (cb_obj.active === 0);"
+                 "scatter_panel.visible = (cb_obj.active === 1);"))
+
+        # no dark sheet: it would hide button_type's green / orange (as Plot ▶)
+        apply_btn = Button(label="Apply", button_type="success", width=80)
+        # the widgets the page reads (the dicts also hold Python-only objects)
+        rw = {k: rw[k] for k in ("y_sel", "x_sel", "q_sel", "avg_sel", "detrend_sel",
+                                 "twin_sel", "cwin_sel", "border_sel", "bcombine_sel",
+                                 "corr_sel", "tgaps_sel", "fgaps_sel")}
+        sw = {k: sw[k] for k in ("x_sel", "y_sel", "colorize_handles", "avg_time_sel",
+                                 "avg_chan_sel", "avg_mode_sel", "detrend_sel", "twin_sel",
+                                 "cwin_sel", "tgaps_sel", "fgaps_sel")}
+        handles = dict(
+            name="panel", raster_fig=slot.raster.figure, scatter_fig=slot.scatter.figure,
+            raster_img=slot.raster._image_source, scatter_img=slot.scatter._image_source,
+            raster_state=slot.raster._state_source, scatter_state=slot.scatter._state_source,
+            raster_cmap_sync=[m for m in getattr(slot.raster, "_cmap_sync", None) or [] if m is not None],
+            scatter_cmap_sync=list(getattr(slot.scatter, "_cmap_sync", None) or []),
+            raster_cursor=slot.raster._info_div, scatter_cursor=slot.scatter._info_div,
+            raster_layout=slot.raster.layout, scatter_layout=slot.scatter.layout,
+            raster_colorbar=slot.raster._colorbar_content,
+            scatter_colorbar=slot.scatter._colorbar_content,
+            scatter_legend=slot.scatter._legend_content,
+            title_size_one=TITLE_FONT_SIZE, title_size_two=TITLE_FONT_SIZE_TWO_LINE,
+            cursor_placeholder=CURSOR_PLACEHOLDER_HTML)
+        apply_btn.js_on_event("button_click", CustomJS(
+            args=dict(ctrl=self._pipe["control"], ids=self._ids, slot_id=slot.id,
+                      apply_btn=apply_btn,
+                      kind_switch=kind_switch, rw=rw, sw=sw, h=handles,
+                      status_div=self._status_div),
+            code=(_CV_SET_BUSY_JS + _PANEL_PAYLOAD_JS + _PANEL_SIG_JS + _APPLY_PANEL_JS
+                  + _PANEL_APPLY_JS)))
+        self._attach_panel_pending(apply_btn, kind_switch, rw, sw)
+
+        save_btn = Button(label="Save my defaults\u2026", width=150, stylesheets=[dark])
+        path_input = TextInput(value=str(self._prefs_file_in_use()), title="Save to",
+                               sizing_mode="stretch_width", stylesheets=[dark])
+        save_go = Button(label="Save", width=60, stylesheets=[dark])
+        save_row = column(path_input, save_go, visible=False, sizing_mode="stretch_width")
+        save_btn.js_on_event("button_click", CustomJS(
+            args=dict(row=save_row, path_input=path_input), code=_SAVE_PREFS_OPEN_JS))
+        save_go.js_on_event("button_click", CustomJS(
+            args=dict(ctrl=self._pipe["control"], ids=self._ids, slot_id=slot.id,
+                      kind_switch=kind_switch, rw=rw, sw=sw, path_input=path_input,
+                      status_div=self._status_div),
+            code=_PANEL_SAVE_PREFS_JS))
+
+        fig_h = int(getattr(self._panel_view_panel().figure, "height", None) or 500)
+        gear_col = column(
+            row(apply_btn, kind_switch), raster_panel, scatter_panel, save_btn, save_row,
+            width=_PANEL_GEAR_WIDTH, height=fig_h, visible=False,
+            styles={"overflow-y": "auto", "padding": "4px 6px",
+                    "background": "#1e1e2e" if self._theme == "dark" else "#f5f5f5",
+                    "border-left": "1px solid #45475a"},
+            stylesheets=[dark])
+        # Every part keeps its own height and the column scrolls, as the
+        # app's sidebar (2026-10-08): Bokeh caps each child of a column at
+        # max-height: 100%, so with the column's fixed height the parts
+        # were squeezed and Save drawn over the scatter settings.
+        for child in gear_col.children:
+            child.styles = {**dict(child.styles or {}), "max-height": "none"}
+        # The gear is a toolbar tool, as in visplot (2026-12-06: a button
+        # by the status line, under the colorbar, went unseen).  One per
+        # kind's figure; either opens and closes the same column.
+        from bokeh.models import CustomAction
+        for kind_panel in (slot.raster, slot.scatter):
+            kind_panel.figure.add_tools(CustomAction(
+                icon=_GEAR_ICON_DATA_URI,
+                description="Configure this panel: axes, quantity, scaling, averaging",
+                callback=CustomJS(args=dict(col=gear_col),
+                                  code="col.visible = !col.visible;")))
+        return gear_col
+
+    def _attach_panel_pending(self, apply_btn, kind_switch, rw, sw) -> None:
+        """Apply orange while unapplied (2026-12-06; Plot ▶'s rule,
+        ``_attach_plot_pending``, except that undoing a change, or
+        switching back to the kind applied, turns it green again: the
+        mark compares what Apply would send with what it last sent).
+        Hooks every control Apply reads -- the ``rw`` / ``sw`` widgets,
+        the colorize handles inside them, and the kind switch."""
+        from bokeh.models import (CheckboxGroup, MultiChoice, RadioButtonGroup,
+                                  RadioGroup, Select, TextInput)
+        args = dict(apply_btn=apply_btn, kind_switch=kind_switch, rw=rw, sw=sw)
+        mark = CustomJS(args=args, code=_PANEL_PAYLOAD_JS + _PANEL_SIG_JS + _PANEL_PENDING_JS)
+        seen = set()
+
+        def hook(w):
+            if w is None or id(w) in seen:
+                return
+            seen.add(id(w))
+            if isinstance(w, dict):
+                for v in w.values():
+                    hook(v)
+            elif isinstance(w, (list, tuple)):
+                for v in w:
+                    hook(v)
+            elif isinstance(w, (Select, TextInput, MultiChoice)):
+                w.js_on_change("value", mark)
+            elif isinstance(w, (CheckboxGroup, RadioButtonGroup, RadioGroup)):
+                w.js_on_change("active", mark)
+        hook(rw)
+        hook(sw)
+        hook(kind_switch)
+        self._app_context.add_init_script(
+            code=_PANEL_PAYLOAD_JS + _PANEL_SIG_JS + _PANEL_APPLIED_INIT_JS, args=args,
+            description="vispanel: what Apply last sent is what the page shows")
+
+    def _panel_view_height(self) -> int:
+        """Panel mode's notebook box: the figure's height and its info
+        column's items as built (cursor readout; legend and colorbar when
+        shown), with the column's gaps (``info_panel.ITEM_HEIGHTS``)."""
+        from .info_panel import ITEM_HEIGHTS
+        panel = self._panel_view_panel()
+        fig = getattr(panel, "figure", None)
+        h = (int(getattr(fig, "height", None) or 500) + ITEM_HEIGHTS["cursor"]
+             + _PANEL_STATUS_HEIGHT)
+        for name, div in (("legend", getattr(panel, "_legend_content", None)),
+                          ("colorbar", getattr(panel, "_colorbar_content", None))):
+            if div is not None and div.visible:
+                h += ITEM_HEIGHTS[name]
+        return h + 24
+
+    def _panel_view_panel(self):
+        """The one panel object panel mode shows: slot A's, of its kind."""
+        slot = self._slots[0]
+        return slot.raster if slot.kind == "raster" else slot.scatter
+
     def _build_gui(self) -> None:
         """Phase 3 (GUI only): toolbar sync, flag callbacks, layout."""
         # ------------------------------------------------------------------ #
@@ -5082,6 +6355,7 @@ for (const dt of other.tools) {
         self._install_connection_status()
         self._install_no_autofill()
         self._install_text_input_view_guard()
+        self._install_page_reattach()
 
     # ====================================================================== #
     # Stage 1b.5 — slot lookup + Stage 1b compatibility properties           #
@@ -5257,6 +6531,106 @@ for (const dt of other.tools) {
     # Public entry point                                                       #
     # ====================================================================== #
 
+    @classmethod
+    def panel(
+        cls,
+        *,
+        vis:              Optional[str] = None,
+        ms:               Optional[str] = None,
+        ps:               Optional[str] = None,
+        backend:          str           = "auto",
+        remote_endpoint:  Optional[str] = None,
+        kernel_name:      Optional[str] = None,
+        field:            str           = "",
+        spw:              str           = "",
+        antenna:          str           = "",
+        scan:             str           = "",
+        timerange:        str           = "",
+        uvrange:          str           = "",
+        correlation:      str           = "",
+        datacolumn:       str           = "data",
+        autocorr:         str           = "exclude",
+        kind:             Optional[str] = None,
+        preset:           Optional[str] = None,
+        raster_y:         Optional[str] = None,
+        raster_x:         Optional[str] = None,
+        raster_qty:       Optional[str] = None,
+        raster_corr:      str           = "auto",
+        scatter_x:        Optional[str] = None,
+        scatter_y:        Optional[str] = None,
+        averaging:        str           = "vector",
+        baseline_order:   str           = "number",
+        baseline_combine: str           = "mean",
+        detrend:          bool          = True,
+        stat_time_window                = "auto",
+        stat_chan_window                = "off",
+        scatter_avg_time                = "off",
+        scatter_avg_chan                = "off",
+        time_gaps:        Optional[str] = None,
+        freq_gaps:        Optional[str] = None,
+        time_labels:      Optional[str] = None,
+        time_range:       tuple[float, float] | list[float] | None = None,
+        freq_range:       tuple[float, float] | list[float] | None = None,
+        uvdist_range:     tuple[float, float] | list[float] | None = None,
+        height:           int | None    = None,
+        theme:            Optional[str] = None,
+        raster_cmap:      Optional[str] = None,
+        scatter_cmap:     Optional[str] = None,
+        headless:         bool          = False,
+        transport:        str           = "auto",
+        plotfile:         Optional[str] = None,
+        frame_cache_mb:   Optional[float] = None,
+        prefs:            str | dict | bool | None = None,
+    ) -> "VisibilityPlotter":
+        """One raster or scatter plot panel of visibility data.
+
+        The panel of ``visplot`` on its own: a figure with its colorbar and
+        a status line, panning, zooming and hover, and the panel's settings
+        (axes, quantity, scaling, averaging).  Which data is read
+        (``field``, ``spw``, ``antenna``, ...) is given here; to read other
+        data, call it again (in a notebook, run the cell again).  No
+        sidebar, iteration, grid, or flagging: that is ``visplot``.
+
+        ``kind`` picks a raster or a scatter panel; a ``preset`` with one
+        panel (``"vplot"``, ``"waterfall"``, ...) gives its axes.
+        ``height`` is the panel's height in pixels (its width is the
+        cell's, or the browser tab's).  ``plotfile`` writes a PNG with no
+        GUI.  The other arguments are ``visplot``'s.
+
+        Used by the ``vispanel`` task layers (``sync_layers``: this method
+        is their ``entry``).  Returns a ``VisibilityPlotter`` in panel mode.
+        """
+        if preset in _PAIR_PRESETS:
+            raise ValueError(
+                f"preset={preset!r} shows two panels (use "
+                f"visplot(preset={preset!r}) for them); one-panel presets: "
+                + ", ".join(sorted(_PRESETS)))
+        if height is not None and (isinstance(height, bool) or not isinstance(height, int)
+                                   or height <= 0):
+            raise ValueError(f"height must be a positive number of pixels, not {height!r}")
+        return _VisibilityPanel(
+            vis=vis, ms=ms, ps=ps, backend=backend,
+            remote_endpoint=remote_endpoint, kernel_name=kernel_name,
+            field=field, spw=spw, antenna=antenna, scan=scan,
+            timerange=timerange, uvrange=uvrange, correlation=correlation,
+            datacolumn=datacolumn, autocorr=autocorr,
+            kind=kind, preset=preset,
+            raster_y=raster_y, raster_x=raster_x, raster_qty=raster_qty,
+            raster_corr=raster_corr, scatter_x=scatter_x, scatter_y=scatter_y,
+            averaging=averaging, baseline_order=baseline_order,
+            baseline_combine=baseline_combine, detrend=detrend,
+            stat_time_window=stat_time_window, stat_chan_window=stat_chan_window,
+            scatter_avg_time=scatter_avg_time, scatter_avg_chan=scatter_avg_chan,
+            time_gaps=time_gaps, freq_gaps=freq_gaps, time_labels=time_labels,
+            time_range=time_range, freq_range=freq_range, uvdist_range=uvdist_range,
+            row_height=height, theme=theme,
+            raster_cmap=raster_cmap, scatter_cmap=scatter_cmap,
+            headless=headless, transport=transport, plotfile=plotfile,
+            frame_cache_mb=frame_cache_mb, prefs=prefs,
+            # one panel, no flagging (flagging is visplot's, 2026-12-03)
+            layout="one", pin_layout=True, enable_flagging=False,
+        )
+
     def show(self, redisplay: bool = False) -> "Showable":
         """Display the plotter in a Jupyter notebook cell.
 
@@ -5289,10 +6663,27 @@ for (const dt of other.tools) {
                 raise RuntimeError("VisibilityPlotter has not been launched yet")
             return future_holder[0]
 
+        # The cell's width: the toolbar wraps and the panels follow
+        # (a fixed 1200 px was cut off on the right, 2026-12-02).  Panel
+        # mode: as high as the panel (figure and its info column).
+        _nb_height = {}
+        if self._panel_mode:
+            _nb_height = {"notebook_height": self._panel_view_height()}
         self._showable = Showable(
             app_context, startup, get_future,
-            name="visibility-plotter-jpy",
+            notebook_sizing="stretch_width",
+            name="visibility-panel-jpy" if self._panel_mode else "visibility-plotter-jpy",
+            **_nb_height,
         )
+        from cubevis.utils import is_colab
+        # The companion: picture and state saved with the notebook.  Panel
+        # mode draws its picture in the kernel (_panel_companion_png,
+        # 2026-12-05) and restores nothing on a re-run (its arguments are
+        # its state), so it looks for no saved view.
+        self._companion_on = not is_colab()
+        if self._companion_on:
+            self._saved_view = None if self._panel_mode else self._find_saved_view()
+            self._showable.set_companion(self._companion_for_show)
         return self._showable
 
     # ====================================================================== #
@@ -5376,7 +6767,8 @@ for (const dt of other.tools) {
         )
 
     def _export_png(self, *, plotfile=None, nrows=None, ncols=None,
-                    theme=None, dpi=100, layout=None, selection=None, exprange=None):
+                    theme=None, dpi=100, layout=None, selection=None, exprange=None,
+                    viewports=None, announce=True):
         """Render the current configuration to a PNG; return its path.
 
         Re-queries only when *selection* actually changes something --
@@ -5425,7 +6817,10 @@ for (const dt of other.tools) {
             # the cached aggregations.
             self.set_theme(theme)
 
-        rendered = [p.render_result() for p in panels]
+        # viewports: one (x0, x1, y0, y1) or None per panel (vispanel's
+        # export(): the view the browser last drew); None: full extent.
+        vps = list(viewports or ()) + [None] * len(panels)
+        rendered = [p.render_result(vp) for p, vp in zip(panels, vps)]
 
         path = (str(plotfile or "").strip()
                 or (getattr(self, "_plotfile", None) or "")
@@ -5446,7 +6841,8 @@ for (const dt of other.tools) {
             footer=self._status_text(),
             theme=theme, dpi=dpi, **sizes,
         )
-        log.info("wrote %s", out)
+        if announce:                     # the companion's pictures are not announced
+            log.info("wrote %s", out)
         return out
 
     #: a grid cell's plot area for plotfile=, px, when row_height /
@@ -5973,6 +7369,401 @@ for (const dt of other.tools) {
                 out.append(None)
         return {"status": "ok", "mode": self._time_labels, "panels": out}
 
+    # ------------------------------------------------------------------ #
+    # Reattach: a page loaded again while this plotter lives             #
+    # ------------------------------------------------------------------ #
+    #
+    # A reloaded notebook page (or a redisplay) renders the Bokeh document
+    # as it was first shown: widgets as built, panels with their first
+    # images.  The kernel keeps the plot, but not what the page showed
+    # around it (staged choices, open sections and tabs, zoom, iteration
+    # position), so the page sends that here after each exchange with the
+    # kernel -- _PAGE_REATTACH_JS takes it from the page's own models,
+    # as what changed since the page was built, keyed by model id -- and
+    # asks for it back when it loads.  The kernel does not read it: it is
+    # only meaningful to a page rendering this same document, where the
+    # model ids are the same.  Edits made after the page's last exchange
+    # are lost, as anything the kernel never received is
+    # (notebook_state_design.md, case A).
+
+    _PAGE_SNAPSHOT_FORMAT = "cubevis.visplot.page"
+
+    async def _handle_snapshot(self, msg, context=None):
+        """Keep the page's latest snapshot (``_PAGE_REATTACH_JS``).  When the
+        page sent a picture of its plots (``png``, base64, only while there
+        is a companion output) it goes to the companion instead."""
+        if not isinstance(msg, dict) or msg.get("format") != self._PAGE_SNAPSHOT_FORMAT:
+            return {"status": "ignored"}
+        png = msg.pop("png", None)
+        changed = msg != self._page_snapshot
+        self._page_snapshot = msg
+        # the companion follows the picture, and the page's state with it
+        if self._companion_on and (changed or (png and png != self._companion_png)):
+            self._update_companion(png or self._companion_png)
+        return {"status": "ok"}
+
+    # ------------------------------------------------------------------ #
+    # The companion output (notebook_state_design.md, case B)            #
+    # ------------------------------------------------------------------ #
+    #
+    # show() puts a second output just before the GUI (Showable.set_companion,
+    # display_id = self._companion_key): a picture of the plots as last seen,
+    # with the state it belongs to.  It is updated from the page's snapshots,
+    # so a saved notebook holds the last view; opened later without this
+    # plotter (no kernel, a new one, untrusted, GitHub, nbviewer) the picture
+    # is what shows.  While the GUI runs, its page hides it
+    # (_PAGE_REATTACH_JS, by the class named after the key).
+
+    COMPANION_MIME = _companion.COMPANION_MIME
+    _COMPANION_PNG_MAX = _companion.COMPANION_PNG_MAX
+
+    def _companion_state(self) -> dict:
+        """The companion's state JSON: what it is a picture of.  (The state
+        a later run restores from -- case C -- goes here too.)"""
+        return {"app": "vispanel" if self._panel_mode else "visplot",
+                "version": 1, "key": self._companion_key,
+                "ms": str(self._ms_path) if self._ms_path is not None else None,
+                "saved": self._companion_saved,
+                # what a run of this cell again checks and restores (case C)
+                "call": self._call_args,
+                "data": _ms_fingerprint(self._ms_path, self._meta),
+                "page": self._page_snapshot}
+
+    def _companion_bundle(self) -> dict:
+        """The companion output's mime bundle (``_companion.companion_bundle``:
+        the state JSON, and once there is one the picture)."""
+        return _companion.companion_bundle(
+            self._companion_key, "vispanel" if self._panel_mode else "visplot",
+            self._ms_path if self._ms_path is not None else "",
+            self._companion_state(), self._companion_png, self._companion_saved)
+
+    def _update_companion(self, png: str) -> None:
+        """A new picture: replace the companion output's contents
+        (``update_display``: what JupyterLab saves next)."""
+        if not _companion.png_acceptable(png):
+            return
+        self._companion_png = png
+        self._companion_saved = _companion.stamp()
+        _companion.update_companion(self._companion_bundle(), self._companion_key)
+
+    def _companion_for_show(self):
+        """``Showable.set_companion``'s callable: the companion as ``show()``
+        displays it.  Panel mode draws its first picture now (the view as
+        built) and follows the panel's later re-renders."""
+        if self._panel_mode and not self._companion_png:
+            png = self._panel_companion_png()
+            if png:
+                import datetime
+                self._companion_png = png
+                self._companion_saved = datetime.datetime.now().strftime("%Y-%m-%d %H:%M")
+            slot = self._slots[0]                 # either kind (Apply can switch)
+            slot.raster._on_rerendered = slot.scatter._on_rerendered = self._panel_rerendered
+        return self._companion_bundle(), self._companion_key
+
+    # ------------------------------------------------------------------ #
+    # Panel mode's companion picture (vispanel, 2026-12-05)              #
+    # ------------------------------------------------------------------ #
+    #
+    # visplot's picture is taken in the page (BokehJS exports, sent with its
+    # snapshots).  A panel's comes from the kernel: the panel's own PNG
+    # export (matplotlib, as export()), at the view the browser last asked
+    # for (_last_viewport).  Drawn at show(), then again once the panel has
+    # been still for _PANEL_COMPANION_IDLE_S after a pan/zoom re-render --
+    # on the event loop, so no re-render starts while it draws; it waits
+    # for one already running in its worker thread.
+
+    _PANEL_COMPANION_IDLE_S = 2.0
+    _PANEL_COMPANION_DPI = 80
+
+    def _panel_companion_png(self) -> Optional[str]:
+        """The panel as last drawn, as base64 PNG, or None (logged)."""
+        import base64
+        import os
+        import tempfile
+        panel = self._panel_view_panel()
+        fd, path = tempfile.mkstemp(suffix=".png", prefix="vispanel-")
+        os.close(fd)
+        # export_png logs each file it writes at INFO; in a notebook that is
+        # a line in the cell's output at every picture -- not for these
+        import logging
+        quiet = logging.getLogger("cubevis.toolbox.gridplot.png_export")
+        level = quiet.level
+        quiet.setLevel(logging.WARNING)
+        try:
+            self._export_png(plotfile=path, dpi=self._PANEL_COMPANION_DPI,
+                             viewports=[getattr(panel, "_last_viewport", None)],
+                             announce=False)
+            with open(path, "rb") as fh:
+                return base64.b64encode(fh.read()).decode("ascii")
+        except Exception:                                   # noqa: BLE001
+            log.warning("vispanel: the companion picture was not drawn", exc_info=True)
+            return None
+        finally:
+            quiet.setLevel(level)
+            try:
+                os.unlink(path)
+            except OSError:
+                pass
+
+    def _panel_rerendered(self) -> None:
+        """The panel's ``_on_rerendered``: draw the picture again once it has
+        been still for a moment (each re-render restarts the wait)."""
+        if not self._companion_on:
+            return
+        handle = getattr(self, "_panel_companion_timer", None)
+        if handle is not None:
+            handle.cancel()
+        loop = asyncio.get_running_loop()
+        self._panel_companion_timer = loop.call_later(
+            self._PANEL_COMPANION_IDLE_S, self._refresh_panel_companion)
+
+    def _refresh_panel_companion(self) -> None:
+        self._panel_companion_timer = None
+        panel = self._panel_view_panel()
+        if getattr(panel, "_rerenders_in_flight", 0):
+            # one is still drawing in its worker thread: wait for it
+            self._panel_rerendered()
+            return
+        png = self._panel_companion_png()
+        if png:
+            self._update_companion(png)
+
+    # visplots shown so far by each running request (cell), to match the
+    # Nth one with the Nth companion its cell saved
+    _SHOWN_BY_REQUEST: dict = {}
+
+    def _find_saved_view(self) -> Optional[dict]:
+        """A cell run again (case C): the page snapshot its saved notebook
+        holds for this visplot -- the Nth visplot companion of this cell
+        for the Nth visplot this run shows -- when the call and the data are
+        the same; ``None`` otherwise (saying why when there was one).  The
+        saved picture is shown meanwhile."""
+        outputs = _saved_cell_outputs()
+        if not outputs:
+            return None
+        try:
+            from IPython import get_ipython
+            req = get_ipython().kernel.get_parent()["header"]["msg_id"]
+        except Exception:
+            req = None
+        shown = self._SHOWN_BY_REQUEST
+        if req not in shown:
+            shown.clear()                       # one request at a time
+            shown[req] = 0
+        nth = shown[req]
+        shown[req] += 1
+        saved = [o for o in outputs
+                 if (o.get("data", {}).get(self.COMPANION_MIME) or {}).get("app") == "visplot"]
+        if nth >= len(saved):
+            return None
+        data = saved[nth]["data"]
+        state = data[self.COMPANION_MIME]
+        page = state.get("page")
+        if not page or state.get("version") != 1:
+            return None
+        if state.get("call") != self._call_args:
+            log.info("visplot: the saved view was not restored: the call has changed")
+            return None
+        if state.get("data") != _ms_fingerprint(self._ms_path, self._meta):
+            log.info("visplot: the saved view was not restored: the MS has changed")
+            return None
+        # its picture shows until this page sends one
+        png = data.get("image/png")
+        if isinstance(png, str):
+            self._companion_png = png
+            self._companion_saved = state.get("saved")
+        return page
+
+    async def _handle_reattach(self, msg, context=None):
+        """A page has loaded: the snapshot it last sent, and the panels as
+        they are drawn now, in the shape of a Plot answer (``panels``,
+        ``status_text``, the tables' ``*_has_data``, ``grid``) so that the
+        page draws them with the Plot answer's own code.  Nothing is
+        queried: each panel's current image is the one it last drew.
+        ``{"status": "none"}`` when no page has sent a snapshot yet (a
+        first display)."""
+        if isinstance(msg, dict) and msg.get("restored"):
+            # the page's word on a saved view it was given (case C)
+            how = msg.get("restored")
+            if how != "ok":
+                log.info("visplot: the saved view was not restored: %s",
+                         {"structure": "it was saved by a different visplot version"}.get(how, how))
+            return {"status": "ok"}
+        snap = self._page_snapshot
+        if not snap:
+            saved, self._saved_view = self._saved_view, None
+            if saved is not None:
+                return {"status": "restore", "saved": saved, "companion": self._companion_on}
+            return {"status": "none", "companion": self._companion_on}
+        try:
+            panels = {}
+            for slot in self._slots:
+                entry = await self._reattach_panel(slot)
+                if entry is not None:
+                    panels[slot.id] = entry
+            resp = {"status": "ok", "snapshot": snap, "panels": panels,
+                    "status_text": self._status_text(), "companion": self._companion_on}
+            bl_has, ant_has = await asyncio.to_thread(self._rows_with_data)
+            resp["bl_has_data"], resp["ant_has_data"] = bl_has, ant_has
+            resp["scan_has_data"] = await asyncio.to_thread(self._scans_with_data)
+            if self._grid_on and self._grid_source is not None:
+                labels = await asyncio.to_thread(self._grid_source.labels)
+                resp["grid"] = {"n_cells": len(labels), "iterate_by": self._iterate_by}
+                resp["panels_stale"] = True
+            return resp
+        except Exception as exc:
+            log.warning("reattach failed", exc_info=True)
+            return {"status": "error", "message": f"reattach failed: {exc}"}
+
+    async def _reattach_panel(self, slot) -> Optional[dict]:
+        """One slot's entry of the reattach answer: its shown kind's image
+        as last drawn, with the extent it covers, labels, title, state and
+        color controls (the keys of a Plot answer's ``panels[id]``).
+        ``None`` when it has drawn nothing."""
+        panel = slot.active
+        async with panel._render_lock:
+            d = panel._image_source.data
+            images = list(d.get("image") or [])
+            if not images or images[0] is None:
+                return None
+            try:
+                x0, y0 = float(d["x"][0]), float(d["y"][0])
+                x1, y1 = x0 + float(d["dw"][0]), y0 + float(d["dh"][0])
+            except (KeyError, IndexError, TypeError, ValueError):
+                return None
+            spec = panel._panel_spec()
+            entry = {
+                "kind":    slot.kind,
+                "image":   images[0],
+                "x0": x0, "x1": x1, "y0": y0, "y1": y1,
+                "x_label": spec.axis_label("x"),
+                "y_label": spec.axis_label("y"),
+                "title":   panel._effective_title(),
+                "state":   panel._state_data(),
+            }
+            entry["cmap"] = self._cmap_states(panel)
+            entry["colorbar_html"] = await asyncio.to_thread(panel._update_colorbar)
+            if slot.kind == "scatter":
+                entry["legend_html"] = panel._legend_content.text
+        return entry
+
+    async def _handle_save_prefs(self, msg, context=None):
+        """"Save my defaults…" (issue 6): *msg* has ``source``
+        (``"app"`` or ``"panel"``), ``slot`` (the gear tab's panel), ``gui``
+        (what only the page knows) and ``path`` (the *Save to* field; empty
+        or missing: the file in use, ``_prefs_file_in_use``).  Says what was
+        written and where, or why not."""
+        from .prefs import PrefError
+        gui = msg.get("gui") or {}
+        if msg.get("source") == "standalone":
+            # vispanel's gear has no Pin: keep the value in use
+            for p in (gui.get("panels") or {}).values():
+                if isinstance(p, dict) and p.get("pin") is None:
+                    p["pin"] = self._prefs.get("panel", "gear_pin")
+        try:
+            plan, path = self._save_prefs_now(str(msg.get("source", "app")), msg.get("slot"),
+                                              gui, msg.get("path") or None)
+        except (PrefError, OSError) as exc:
+            log.warning("visplot: saving preferences failed", exc_info=True)
+            return {"status": "error", "message": f"Not saved: {exc}"}
+        return {"status": "ok", "path": str(path), "message": self._saved_message(plan, path)}
+
+    def save_prefs(self, path=None, panel=None) -> str:
+        """Save the settings now in use as defaults, as the GUI's "Save my
+        defaults" does (issue 6, ``prefs.py``) -- for notebooks and scripts.
+
+        *path*: the file to write; None, the file in use, as the GUI's
+        *Save to* field starts: the ``prefs=`` (or ``$CUBEVIS_PREFS``)
+        file, else ``~/.config/cubevis/prefs.json``; after a save, the file
+        last written.  A file other than the user file is not read next
+        time unless named (``prefs=`` or ``$CUBEVIS_PREFS``).  *panel*:
+        ``"A"`` / ``"B"`` (by slot) for the
+        panel settings, else the first panel on screen; in Grid none.
+
+        Only what differs from the layer below the file is written
+        (``prefs.save_prefs``).  Python has the settings as last applied
+        (by Plot) and the flag display, theme and time labels as they are
+        now; the grid's Scale, Pages/s and Loop and the gear tabs' Pin are
+        known only to the page, so the values this session started with
+        are used for them -- the GUI's buttons save what the page shows.
+
+        Returns the path written; raises ``prefs.PrefError`` or ``OSError``.
+        """
+        gui = self._gui_from_kernel()
+        plan, written = self._save_prefs_now("panel" if panel else "app", panel, gui, path)
+        log.info("visplot: %s", self._saved_message(plan, written))
+        return str(written)
+
+    def _prefs_file_in_use(self):
+        """The file saving goes to without a path: the ``prefs=`` /
+        ``$CUBEVIS_PREFS`` file, else the user file (also with
+        ``prefs=False`` or a dict); after a save, the file last written."""
+        from .prefs import user_prefs_path
+        return self._prefs.save_path or self._prefs.user_path or user_prefs_path()
+
+    def _gui_from_kernel(self) -> dict:
+        """What ``prefs.assemble_save`` takes from the page, as Python has
+        it (``save_prefs``)."""
+        order = [self._slots[i].id for i in getattr(self, "_slot_display_order", [0, 1])
+                 if i < len(self._slots)]
+        panels = {}
+        for sl in self._slots:
+            obj = sl.raster if sl.kind == "raster" else sl.scatter
+            panels[sl.id] = {"kind": sl.kind,
+                             "time_gaps": getattr(obj, "time_gaps", None),
+                             "freq_gaps": getattr(obj, "freq_gaps", None),
+                             "pin": self._prefs.get("panel", "gear_pin")}
+        rows, cols = self._grid_shape
+        return {"layout": self._layout, "pin_layout": self._pin_layout,
+                "grid": {"rows": rows, "cols": cols, "color": self._grid_color,
+                         "scale": self._prefs.get("grid", "scale"),
+                         "speed": self._prefs.get("grid", "speed"),
+                         "loop": self._prefs.get("grid", "loop")},
+                "panels": panels, "order": order, "open_slot": None, "last_slot": None}
+
+    def _save_prefs_now(self, source, slot, gui, path=None):
+        """Assemble and write (``prefs.assemble_save``, ``prefs.save_prefs``
+        with the layer below as baseline).  *path* None or empty: the file
+        in use.  Returns ``(plan, path written)``."""
+        from pathlib import Path
+        from .prefs import assemble_save, save_prefs, baseline_for, PrefError
+        flags = getattr(self, "_flags", None)
+        kernel = {"theme": self._theme, "time_labels": self._time_labels}
+        if flags is not None:
+            kernel.update(flag_display=flags.display, flag_color=flags.color,
+                          flag_show_flagged=flags.show_flagged,
+                          flag_flagged_color=flags.flagged_color)
+        else:
+            kernel.update({k: self._prefs.get("panel", k) for k in (
+                "flag_display", "flag_color", "flag_show_flagged", "flag_flagged_color")})
+        if path is None or str(path).strip() == "":
+            path = self._prefs_file_in_use()          # agreed 2026-11-30
+        path = Path(os.path.expanduser(str(path).strip()))
+        if path.is_dir():
+            raise PrefError(f"{path} is a directory")
+        plan = assemble_save(source, slot, gui, kernel)
+        save_prefs(path, plan["values"], groups=plan["groups"],
+                   baseline=baseline_for(path, self._prefs.user_path))
+        self._prefs.save_path = path                 # later saves go here too
+        for g, vals in plan["values"].items():      # this session's view of them
+            self._prefs.values[g].update(vals)
+        if plan["skipped"]:
+            log.info("visplot: preferences not saved: %s", "; ".join(plan["skipped"]))
+        return plan, path
+
+    def _saved_message(self, plan, path) -> str:
+        if "app" not in plan["groups"]:             # vispanel's gear: the panel group only
+            what = "the panel's settings"
+        else:
+            what = ("the app's, the grid's and Panel %s's settings" % plan["panel"]
+                    if plan["panel"] else "the app's and the grid's settings (no panel on screen)")
+        msg = f"Saved {what} as defaults in {path}"
+        known = [p for p in (self._prefs.user_path, self._prefs_named) if p is not None]
+        if not any(path.resolve() == p.resolve() for p in known):
+            # only the user file is read without being named (no hidden functionality)
+            msg += f"; to use it, give prefs='{path}' or set CUBEVIS_PREFS"
+        return msg
+
     async def _handle_theme(self, msg, context=None):
         """Adopt a theme change from the Light/Dark toggle and re-shade.
 
@@ -6048,7 +7839,12 @@ for (const dt of other.tools) {
         if "layout" in msg:
             self._grid_on = grid
         if not grid:
-            return await self._handle_plot_panels(msg, context)
+            resp = await self._handle_plot_panels(msg, context)
+            if getattr(self, "_panel_mode", False):
+                # vispanel's Apply (2026-12-05): a new plot is not a
+                # re-render, so start the companion's idle wait here
+                self._panel_rerendered()
+            return resp
 
         msg = dict(msg)
         msg["layout"] = self._layout
@@ -7365,8 +9161,11 @@ cvApplySelectionText(
                 vw_note += (f"<br><span style='color:#f38ba8'>⚠ Panel {slot.id}: "
                             f"{_html.escape(err)}</span>"
                             + _helptext.marker("vp-memory-guard"))
+        # Panel mode (vispanel, 2026-12-03): no layout to name; one line.
+        head = (f"<b>{fname}</b>  |  " if self._panel_mode
+                else f"<b>{fname}</b>  |  Layout: {layout_label}<br>")
         return (
-            f"<b>{fname}</b>  |  Layout: {layout_label}<br>"
+            head +
             f"{field}  |  {spw}  |  {antenna}{narrowed}  |  Col: {col}{flag_note}"
             f"{vw_note}"
         )
@@ -7438,6 +9237,9 @@ cvApplySelectionText(
             drill_js=self._grid_drill_js, play_outer=self._grid_play_js, autoload=autoload,
             on_shown=self._grid_shown, shown_js=self._grid_shown_js,
             app_context=self._app_context, embedded=True, color=self._grid_color,
+            # the grid preferences that exist only in the GUI (issue 6)
+            scale=self._prefs.get("grid", "scale"), speed=self._prefs.get("grid", "speed"),
+            loop=self._prefs.get("grid", "loop"),
             extra_tools=[self._grid_gear],
             idle_text="Press <b>Plot &#9654;</b> to draw the grid")
         self._place_grid_controls()
@@ -7608,6 +9410,55 @@ setTimeout(function () {
             w.tags = ["grid-tab", k]
         return body, widgets
 
+    def _wire_save_prefs(self) -> None:
+        """The "Save my defaults…" button (issue 6): one page function,
+        ``window.__cvSavePrefs(source, slot)``, gathers what only the page
+        knows and sends it to ``_handle_save_prefs``.  The gear tabs also
+        note which panel's tab was opened last (``__cvLastGearSlot``),
+        which the app-level button prefers when no tab is open."""
+        from bokeh.models import CustomJS
+        slot_ids = [sl.id for sl in self._slots]
+        panels = {}
+        for sl in self._slots:
+            r = self._panel_axis_widgets[sl.id]["raster"]
+            sc = self._panel_axis_widgets[sl.id]["scatter"]
+            panels[sl.id] = {"kind": self._panel_kind_switch[sl.id],
+                             "rtg": r.get("tgaps_sel"), "rfg": r.get("fgaps_sel"),
+                             "stg": sc.get("tgaps_sel"), "sfg": sc.get("fgaps_sel"),
+                             "pin": self._panel_pin.get(sl.id),
+                             "tab": self._panel_tabpanels[sl.id]}
+        gw = getattr(self._grid_view, "widgets", None) or {}
+        rows, cols, scale = (gw.get("shape") or [None, None, None])[:3]
+        _play, speed, loop = (gw.get("play") or [None, None, None])[:3]
+        self._app_context.add_init_script(
+            code=_SAVE_PREFS_JS,
+            args={"ctrl": self._pipe["control"], "ids": self._ids,
+                  "notify_div": self._notify_div, "layout_rbg": self._layout_rbg,
+                  "pin_layout_cb": self._pin_layout_cb, "gear_tabs": self._gear_tabs,
+                  "order_src": self._display_order_source, "slot_ids": slot_ids,
+                  "panels": panels, "g_rows": rows, "g_cols": cols, "g_scale": scale,
+                  "g_color": gw.get("color"), "g_speed": speed, "g_loop": loop,
+                  "path_input": self._save_prefs_path},
+            description="save preferences")
+        last = CustomJS(args={"tabs": self._gear_tabs,
+                              "tab_slots": [[self._panel_tabpanels[i], i] for i in slot_ids]},
+                        code=_LAST_GEAR_JS)
+        self._gear_tabs.js_on_change("active", last)
+        self._gear_tabs.js_on_change("tabs", last)
+        # the sidebar's button opens the path row; its Save saves there.
+        # Opened at the bottom of the sidebar the row would be out of sight
+        # (2026-11-30): once laid out, it is scrolled into view and the path
+        # field takes the focus.
+        self._save_prefs_btn.js_on_click(CustomJS(
+            args={"row": self._save_prefs_row, "path_input": self._save_prefs_path},
+            code=_SAVE_PREFS_OPEN_JS))
+        self._save_prefs_cancel.js_on_click(CustomJS(
+            args={"row": self._save_prefs_row}, code="row.visible = false;"))
+        self._save_prefs_go.js_on_click(CustomJS(
+            args={"row": self._save_prefs_row, "path_input": self._save_prefs_path},
+            code="row.visible = false;"
+                 "if (window.__cvSavePrefs) window.__cvSavePrefs('app', null, path_input.value);"))
+
     def _wire_grid(self) -> None:
         """Connect the grid to doPlot (after ``_build_toolbar``): a
         drill-down sets the sidebar to the cell's selection and plots it in
@@ -7754,6 +9605,7 @@ html, body { height: 100%; margin: 0; }
         self._build_grid()
         toolbar                  = self._build_toolbar(toggle_btn)
         self._wire_grid()
+        self._wire_save_prefs()
         side_container, over_container = self._build_plot_area()
 
         # Both containers always in the document; only one visible.
@@ -7821,6 +9673,7 @@ html, body { height: 100%; margin: 0; }
             code=_GRID_LAYOUT_JS,
             args=dict(self._grid_restore_args, grid_area=self._grid_area,
                       grid_container=self._grid_container, plot_area=plot_area,
+                      gear_tabs=self._gear_tabs,
                       grid_parts=[self._grid_section, self._grid_nav, self._grid_readout]),
             description="grid layout",
         )
@@ -9232,6 +11085,28 @@ if (!r.ok) {
             code=_TIME_LABELS_JS))
         _time_labels_col = column(_tl_title, self._time_labels_rbg,
                                   width=_SIDEBAR_WIDTH, margin=(0, 0, 0, 0))
+        # "Save my defaults" (issue 6): the app's, the grid's and a panel's
+        # settings as they are now, for the next visplot (_wire_save_prefs).
+        self._save_prefs_btn = Button(label="Save my defaults\u2026", button_type="default",
+                                      width=_SIDEBAR_WIDTH, stylesheets=[dark],
+                                      margin=(8, 0, 4, 0))
+        # Where to save (agreed 2026-11-30): opened by the button, with the
+        # file this session's preferences came from filled in -- the prefs=
+        # (or $CUBEVIS_PREFS) file, else the user file -- so the user changes
+        # the preferences they named, and sees where they are; once the user
+        # saves elsewhere the field keeps that path.  Python writes it, on
+        # the machine where the GUI is built (no browser download).
+        self._save_prefs_path = TextInput(
+            value=str(self._prefs_file_in_use()),
+            title="Save to", width=_SIDEBAR_WIDTH, stylesheets=[dark])
+        self._save_prefs_go = Button(label="Save", button_type="primary", width=80,
+                                     stylesheets=[dark])
+        self._save_prefs_cancel = Button(label="Cancel", button_type="default", width=80,
+                                         stylesheets=[dark])
+        self._save_prefs_row = column(
+            self._save_prefs_path,
+            row(self._save_prefs_go, self._save_prefs_cancel),
+            visible=False, width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
         self._sidebar_col = column(
             path_div,
             _section("Data"),
@@ -9265,6 +11140,8 @@ if (!r.ok) {
             _section("Panels"),
             self._hover(self._pin_layout_cb, "pin_layout"),
             self._hover(_time_labels_col, "time_labels"),
+            self._hover(self._save_prefs_btn, "save_prefs_app"),
+            self._save_prefs_row,
             self._gear_tabs,
             width       = _SIDEBAR_WIDTH_COL,
             visible     = True,
@@ -9327,6 +11204,11 @@ btn.label        = collapsing ? '⟩' : '⟨';
 """,
         )
         toggle_btn.js_on_click(self._sidebar_toggle_js)
+        # Whether the sidebar starts open: the app preference sidebar_open
+        # (issue 6).  Closed, it is as the toggle leaves it.
+        if not self._prefs.get("app", "sidebar_open"):
+            self._sidebar_col.visible = False
+            toggle_btn.label = "⟩"
 
         # ---- Stage 1c increment 1 (continued): gear/Tabs/Cancel ------------
         #
@@ -9452,7 +11334,7 @@ if (!window.__cvInstallSelectViewGuard) {
                     return null;
                 };
                 const roots0 = (window.Bokeh && Bokeh.index)
-                    ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                     : [];
                 let cbg = null;
                 for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
@@ -9492,7 +11374,7 @@ if (!window.__cvInstallSelectViewGuard) {
                 return null;
             }
             const roots = (window.Bokeh && Bokeh.index)
-                ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                 : [];
             if (!window.__cvSelectViewGuarded) {
                 let found = null;
@@ -9910,7 +11792,9 @@ if (window.__cvApplySizes) { window.__cvApplySizes(); }
             # Pin (2026-10-11, on request): ticked, a successful Plot
             # leaves this tab open, so a panel can be re-plotted over and
             # over (the Ant×Ant quantities, say) without reopening it.
-            pin_cb = CheckboxGroup(labels=["Pin"], active=[],
+            # Its starting state is the panel preference gear_pin (issue 6).
+            pin_cb = CheckboxGroup(labels=["Pin"],
+                                   active=[0] if self._prefs.get("panel", "gear_pin") else [],
                                    width=52, margin=(0, 6, 0, 0),
                                    stylesheets=[dark])
             self._panel_pin[slot.id] = pin_cb
@@ -10219,7 +12103,7 @@ if (sidebarEl && prevScrollTop !== null) {
         # test_checkbox_guard.py reads this expression from the source
         # and resolves names, not attribute lookups.)
         _do_plot_js = (_CV_SET_BUSY_JS + _SELECTION_PAYLOAD_JS + _ITER_SUBSET_JS
-                       + _SCAN_TEXT_JS + _SCAN_ITER_JS) + """
+                       + _SCAN_TEXT_JS + _SCAN_ITER_JS + _APPLY_PANEL_JS) + """
 // Shared with gear_click_js (a separate, non-concatenated CustomJS
 // string, hence a global rather than a local function) -- defining it
 // here too, identically, since switchToTab() below can be the very
@@ -10264,7 +12148,7 @@ if (!window.__cvInstallSelectViewGuard) {
                     return null;
                 };
                 const roots0 = (window.Bokeh && Bokeh.index)
-                    ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                     : [];
                 let cbg = null;
                 for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
@@ -10297,7 +12181,7 @@ if (!window.__cvInstallSelectViewGuard) {
                 return null;
             }
             const roots = (window.Bokeh && Bokeh.index)
-                ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                 : [];
             if (!window.__cvSelectViewGuarded) {
                 let found = null;
@@ -10486,6 +12370,10 @@ function cvSetPanelTab(w, vals) {
 }
 
 function doPlot(reload) {
+    // A page putting back what it showed before a reload (_PAGE_REATTACH_JS)
+    // sets widgets whose callbacks may plot (Iterate by in Grid, a preset):
+    // nothing is plotted while it does -- the kernel already holds the plot.
+    if (window.__cvRestoring) return;
     // Group 3 piece 3 / Chunk 1 (added 2026-07-31): request/response are
     // now per-slot (panels: {id: {...}}) instead of flat raster_y/
     // raster_x/scatter_x/scatter_y globals. See decision 9's "Group 3
@@ -10495,90 +12383,7 @@ function doPlot(reload) {
     // always scatter) — kind is still read from each slot's own switch
     // and sent honestly, but _handle_plot() rejects an actual mismatch
     // rather than this chunk attempting to render one (that's Chunk 2).
-    function buildColorizeArray(colorize_handles) {
-        // Part 5 (2026-09): one entry per scatter layer -- either null
-        // ("stays continuous", the default) or
-        // {coloring: 'categorical', colorize_axis: <name>,
-        //  excluded_categories: [...], category_priority: <name>} -- read
-        // from colorize_controls()'s own staged widgets
-        // (mode_group/axis_select/priority_select/checklists), the
-        // same way sx_sel.value/sy_sel.value are read below. Nothing is
-        // sent live when these widgets change (see
-        // VisibilityScatter.colorize_controls()'s docstring for why) --
-        // this is the ONE place their current values actually leave the
-        // browser, exactly like every other staged control here.
-        return colorize_handles.map(function(h) {
-            if (h.mode_group.active === 2) {
-                // Part 6 (2026-09): "Statistical" -- colored by each
-                // sample's per-baseline Z-Score. Carries no axis/
-                // category state at all (it reuses the ordinary
-                // continuous scaling controls), so the entry is just
-                // the mode itself.
-                return {coloring: 'statistical'};
-            }
-            if (h.mode_group.active !== 1) {
-                return null;  // continuous -- explicit null, not omitted,
-                               // so a layer switched back from categorical
-                               // is unambiguous rather than "unspecified".
-            }
-            const axis_name = h.axis_select.value;
-            const entry = h.checklists[axis_name];
-            if (!entry) {
-                return null;  // defensive only -- axis_select.value should
-                               // always be one of h.checklists' own keys.
-            }
-            // entry = [CheckboxGroup, wrapper Column] (see
-            // VisibilityScatter.colorize_controls): `tags` holds the RAW
-            // category values (labels are display-only), `active` the
-            // checked indices.  Unchecked = excluded.
-            const group = entry[0];
-            const values = group.tags;
-            const selected = new Set(group.active);
-            const excluded = [];
-            for (let i = 0; i < values.length; i++) {
-                if (!selected.has(i)) {
-                    excluded.push(values[i]);
-                }
-            }
-            // Part 5a: how a pixel shared by several categories is
-            // resolved ("rarest" | "majority") -- staged like the rest.
-            return {coloring: 'categorical', colorize_axis: axis_name,
-                    excluded_categories: excluded,
-                    category_priority: h.priority_select.value,
-                    // Part 5b: what unchecked values do -- "hide" | "gray".
-                    excluded_display: h.display_select.value};
-        });
-    }
-
-    function buildPanelPayload(kind_switch, ry_sel, rx_sel, rq_sel, sx_sel, sy_sel,
-                                colorize_handles, ra_sel, rd_sel, rt_sel, rc_sel,
-                                rb_sel, rm_sel, sat_sel, sac_sel, sam_sel,
-                                sd_sel, st_sel, sc_sel, rk_sel, tg_sel, stg_sel,
-                                fg_sel, sfg_sel) {
-        if (kind_switch.active === 0) {
-            return {kind: 'raster', y: ry_sel.value, x: rx_sel.value, qty: rq_sel.value,
-                    averaging: ra_sel.value, detrend: rd_sel.value,
-                    twin: rt_sel.value, cwin: rc_sel.value,
-                    baseline_order: rb_sel ? rb_sel.value : null,
-                    baseline_combine: rm_sel ? rm_sel.value : null,
-                    raster_corr: rk_sel ? rk_sel.value : null,
-                    time_gaps: tg_sel ? tg_sel.value : null,
-                    freq_gaps: fg_sel ? fg_sel.value : null};
-        } else {
-            return {kind: 'scatter', x: sx_sel.value, y: sy_sel.value,
-                     colorize: buildColorizeArray(colorize_handles),
-                     detrend: sd_sel.value, twin: st_sel.value, cwin: sc_sel.value,
-                     avg_time: sat_sel ? sat_sel.value : null,
-                     avg_chan: sac_sel ? sac_sel.value : null,
-                     averaging: sam_sel ? sam_sel.value : null,
-                     time_gaps: stg_sel ? stg_sel.value : null,
-                     freq_gaps: sfg_sel ? sfg_sel.value : null};
-        }
-    }
-    """ + _RASTER_AXES_RULE_JS + """
-    function rasterConflict(kind_switch, ry_sel, rx_sel) {
-        return kind_switch.active === 0 && rasterAxesProblem(ry_sel.value, rx_sel.value) !== null;
-    }
+""" + _PANEL_PAYLOAD_JS + """
 
     // Refuse to send rather than let the server round-trip reject it —
     // same enforcement point as before (Plot ▶, Reload ↺, every preset
@@ -10723,6 +12528,8 @@ function doPlot(reload) {
     const _quiet = !!window.__cvQuietPlot, _done = window.__cvPlayStepDone || null;
     window.__cvQuietPlot = false; window.__cvPlayStepDone = null; window.__cvPlotSent = true;
     if (!_quiet) cvSetBusy(true);
+    // the page as this Plot sends it, for a notebook cell run again (case C)
+    try { const P = ctrl.document && ctrl.document.__cvPage; if (P) P.commitPending(); } catch (e) {}
 
     ctrl.send(ids['plot'], {
         field:       field_sel.value,
@@ -10761,7 +12568,17 @@ function doPlot(reload) {
         // Row height / column width as shown (2026-10-13), for the
         // reproducing call and the status line.
         sizes:       window.__cvSizeSpec ? window.__cvSizeSpec() : null,
-    }, function(resp) {
+    }, function(resp) { cvPlotResponse(resp, _quiet, _done); });
+}
+
+// What a Plot answer does to the page, as a function of its own so that a
+// reloaded page can draw the kernel's current panels the same way
+// (_PAGE_REATTACH_JS, spin-off issue 1).  _quiet: no busy cursor.  _done:
+// called once the answer is painted (with whether a grid page was drawn).
+// opts.restore: putting a page back -- the gear tabs and the Plot button's
+// state are the page's own (restored from its snapshot), not a Plot's.
+function cvPlotResponse(resp, _quiet, _done, opts) {
+        const _restoring = !!(opts && opts.restore);
         // Release the busy state only after this response's own updates
         // have been PAINTED (two animation frames after this callback),
         // and bridge the pan/zoom re-render debounce: the new ranges and
@@ -10852,333 +12669,44 @@ function doPlot(reload) {
                 .finally(_release);
         }
 
-        // Show the kind that rendered, hide the other (both hidden when
-        // this slot is the hidden one in "One" layout).  A figure that
-        // replaces the other kind adopts that figure's size: layout_js
-        // only ever resizes the *visible* kind's figure, so the newly
-        // shown one otherwise comes up at whatever size it was built
-        // with -- e.g. a scatter shown full-width in "One" layout became
-        // a small raster after Scatter -> Raster.
-        function cvShowKind(rLayout, sLayout, rFig, sFig, kind, hide) {
-            const prev = rLayout.visible ? rFig : (sLayout.visible ? sFig : null);
-            const next = (kind === 'raster') ? rFig : sFig;
-            if (!hide && prev && prev !== next) {
-                next.width  = prev.width;
-                next.height = prev.height;
-            }
-            rLayout.visible = !hide && (kind === 'raster');
-            sLayout.visible = !hide && (kind === 'scatter');
-        }
-
-        // Group 3 piece 3, Chunk 2 (added 2026-07-31): pick the correct
-        // kind-specific fig/img_src/state/layout for each slot at
+        // Group 3 piece 3, Chunk 2 (added 2026-07-31): each slot's kind at
         // runtime, from resp.panels[id].kind (what _handle_plot() says
-        // actually rendered this round) — not a construction-time-fixed
-        // binding, since either slot can now show either kind. Falls
-        // back to the raster set if p0/p1 is null (nothing to update
-        // regardless) purely so the destructuring below doesn't throw;
-        // no fields get applied in that case since every read below is
-        // already guarded on p0/p1 being present.
+        // actually rendered this round) -- either slot can show either
+        // kind.  cvApplyPanel picks the figure / image / state of that
+        // kind itself (2026-12-05); the kinds are still read below, by
+        // the gear tabs' reset and pinning.
         const p0_kind  = (p0 && p0.kind === 'scatter') ? 'scatter' : 'raster';
-        const p0_fig   = (p0_kind === 'raster') ? panel0_raster_fig   : panel0_scatter_fig;
-        const p0_img   = (p0_kind === 'raster') ? panel0_raster_img_src : panel0_scatter_img_src;
-        const p0_state = (p0_kind === 'raster') ? panel0_raster_state : panel0_scatter_state;
-
         const p1_kind  = (p1 && p1.kind === 'scatter') ? 'scatter' : 'raster';
-        const p1_fig   = (p1_kind === 'raster') ? panel1_raster_fig   : panel1_scatter_fig;
-        const p1_img   = (p1_kind === 'raster') ? panel1_raster_img_src : panel1_scatter_img_src;
-        const p1_state = (p1_kind === 'raster') ? panel1_raster_state : panel1_scatter_state;
 
-        // Same story for _state_source (full_x0/agg_n_x/...) — without
-        // this, FlagTool keeps computing its 1:1 zoom target from
-        // whatever full_x0/agg_n_x were current as of the last time this
-        // ran, silently stale after any axis change.
-        if (p0 && p0.state != null) { p0_state.data = p0.state; }
-        if (p1 && p1.state != null) { p1_state.data = p1.state; }
-
-        // Color-scaling controls (colormap_sync, 2026-11-18): the
-        // histogram, min/max lines and fields and the scaling dropdown
-        // follow what was just drawn.  Each set of controls has its own
-        // sync source; writing it runs colormap_sync.APPLY_JS.
-        try {
-            const _cm = [[p0, p0_kind, panel0_raster_cmap_sync, panel0_scatter_cmap_sync],
-                         [p1, p1_kind, panel1_raster_cmap_sync, panel1_scatter_cmap_sync]];
-            for (const [p, k, rs, ss] of _cm) {
-                if (!p || !Array.isArray(p.cmap)) continue;
-                const srcs = (k === 'raster') ? rs : ss;
-                for (let i = 0; i < p.cmap.length && i < (srcs || []).length; i++) {
-                    if (srcs[i] && p.cmap[i]) srcs[i].data = {state: [p.cmap[i]]};
-                }
-            }
-        } catch (e) { console.warn('[visplot] color controls refresh failed:', e); }
-
-        // An axis drawn in whole positions (a raster's Baseline axis:
-        // the state's x_cat / y_cat hold its tick texts) has labels
-        // only at whole numbers, so keep its ticks there once zoomed
-        // in; every other axis is left free.  Python sets the same
-        // thing when the figure is built (VisibilityPlot._build); this
-        // keeps it right when the axes change afterwards.
-        function cvIntegerTicks(fig, state) {
-            try {
-                const d = state.data;
-                const utcMode = (d['time_labels'] || ['elapsed'])[0] === 'utc';
-                const apply = (axes, cat, isTime) => {
-                    for (const a of (axes || [])) {
-                        const t = a ? a.ticker : null;
-                        if (!t || t.min_interval === undefined) continue;
-                        const want = (cat && cat[0]) ? 1 : 0;
-                        if (t.min_interval !== want) t.min_interval = want;
-                        // HRS A0: a UTC time axis ticks on whole
-                        // seconds / minutes / hours (base 60).
-                        if (t.base !== undefined) {
-                            const utc = utcMode && isTime && isTime[0];
-                            const b = utc ? 60 : 10;
-                            if (t.base !== b) {
-                                t.base = b;
-                                t.mantissas = utc ? [1, 2, 5, 10, 15, 20, 30] : [1, 2, 5];
-                            }
-                        }
-                        // Every label when there are few (an antenna
-                        // matrix, HRS H7; a small array's baselines).
-                        if (t.desired_num_ticks !== undefined) {
-                            const n = (cat && cat[0]) ? cat[0].length : 0;
-                            const dn = (n > 0 && n <= 30) ? n : 6;
-                            if (t.desired_num_ticks !== dn) t.desired_num_ticks = dn;
-                        }
-                    }
-                };
-                apply([...(fig.below || []), ...(fig.above || [])], d['x_cat'], d['x_is_time']);
-                // Every x label shown and longer than 3 characters (the
-                // antenna names of the matrix): upright, or they collide.
-                // Same rule as visibility_plot.x_label_orientation.
-                const xc = (d['x_cat'] && d['x_cat'][0]) ? d['x_cat'][0] : null;
-                const up = (xc && xc.length > 0 && xc.length <= 30 &&
-                            Math.max(...xc.map(s => String(s).length)) > 3);
-                for (const a of [...(fig.below || []), ...(fig.above || [])]) {
-                    if (!a || a.major_label_orientation === undefined) continue;
-                    const o = up ? 'vertical' : 'horizontal';
-                    if (a.major_label_orientation !== o) a.major_label_orientation = o;
-                }
-                apply([...(fig.left || []), ...(fig.right || [])], d['y_cat'], d['y_is_time']);
-            } catch (e) {
-                console.warn('[visplot] cvIntegerTicks failed', e);
-            }
-        }
-        if (p0 && p0.state != null) { cvIntegerTicks(p0_fig, p0_state); }
-        if (p1 && p1.state != null) { cvIntegerTicks(p1_fig, p1_state); }
-
-        // Update panel 0's figure + axes — whichever kind actually
-        // rendered this round (p0_fig/p0_img), not a fixed one.
-        try {
-            if (p0 && p0.image != null) {
-                p0_img.data['image'] = [p0.image];
-            }
-            if (p0 && p0.x0 != null) {
-                p0_img.data['x']  = [p0.x0];
-                p0_img.data['y']  = [p0.y0];
-                p0_img.data['dw'] = [p0.x1 - p0.x0];
-                p0_img.data['dh'] = [p0.y1 - p0.y0];
-                p0_fig.x_range.start = p0.x0; p0_fig.x_range.end = p0.x1;
-                p0_fig.y_range.start = p0.y0; p0_fig.y_range.end = p0.y1;
-                p0_fig.x_range.reset_start = p0.x0; p0_fig.x_range.reset_end = p0.x1;
-                p0_fig.y_range.reset_start = p0.y0; p0_fig.y_range.reset_end = p0.y1;
-            }
-            // Single emit *after* image and x/y/dw/dh are both settled — a
-            // ColumnDataSource.data mutation is a plain dict write and does
-            // not itself notify the renderer (no Bokeh server here to sync
-            // that automatically), so emitting between the two blocks above
-            // redrew the glyph with the new image but the still-stale
-            // x/y/dw/dh box from the previous axes, positioning the correct
-            // pixels outside the new viewport (all black) even though
-            // p0_fig's ranges/labels/title (driven by their own property
-            // setters, not this CDS) updated correctly. Always emit here —
-            // panel 0's image is always sent, even when axes are
-            // unchanged, to keep the hover renderer active.
-            if (p0 && p0.image != null) {
-                p0_img.change.emit();
-            }
-            if (p0 && p0.x_label != null) p0_fig.below[0].axis_label = p0.x_label;
-            if (p0 && p0.y_label != null) p0_fig.left[0].axis_label  = p0.y_label;
-            // A title going from one line to two (or back) left a strip of
-            // the old one painted in a strip above the new (2026-10-11;
-            // Darrell's "clipped fragment above the title"), redrawn by
-            // every repaint until the panels round the plot are laid out
-            // again.  Nudging the top border does that; a window 'resize'
-            // event, invalidate_layout() or hiding the title for a frame
-            // did not, reliably (checked pixel by pixel headlessly).
-            if (p0 && p0.title != null &&
-                    (String(p0_fig.title.text || '').indexOf(String.fromCharCode(10)) >= 0) !==
-                    (p0.title.indexOf(String.fromCharCode(10)) >= 0)) {
-                const _f = p0_fig;
-                const _nudge = function() {
-                    try {
-                        const b = (_f.min_border_top == null) ? 5 : _f.min_border_top;
-                        _f.min_border_top = b + 1;
-                        requestAnimationFrame(function() { _f.min_border_top = b; });
-                    } catch (e) {}
-                };
-                setTimeout(_nudge, 300);
-                setTimeout(_nudge, 1500);
-            }
-            if (p0 && p0.title   != null) p0_fig.title.text           = p0.title;
-            // A long title arrives on two lines (visibility_plot.wrap_title);
-            // show those a little smaller.  fromCharCode(10) rather than a
-            // newline escape, which this Python string would turn into a
-            // real line break inside the JavaScript.
-            if (p0 && p0.title != null)
-                p0_fig.title.text_font_size =
-                    (p0.title.indexOf(String.fromCharCode(10)) >= 0) ? title_size_two : title_size_one;
-            // Reset this panel's cursor readout (2026-10-05).  A title in
-            // the response means the panel was really re-queried (axes,
-            // quantity, averaging, selection...), so whatever the readout
-            // says describes the previous plot -- e.g. "Amplitude: ..."
-            // left under a panel now showing Phase RMS.  Only the panel
-            // that was replotted, and only the kind that rendered.  The
-            // next mouse move over the plot fills it in again; the cursor
-            // Div has no js_on_change hook (info_panel.wire_info_display),
-            // so this triggers nothing else.
-            if (p0 && p0.title != null) {
-                const cur0 = (p0_kind === 'raster') ? panel0_raster_cursor
-                                                    : panel0_scatter_cursor;
-                if (cur0) cur0.text = cursor_placeholder;
-            }
-
-            // Reveal whichever of this slot's two layout objects matches
-            // what actually rendered, hide the other — the visibility-
-            // toggling mechanism _build_plot_area() sets up (both are
-            // already children of the container; a hidden LayoutDOM
-            // child takes no space, same as "One" mode's pos1 already
-            // relied on before this chunk). Only touched when a panel
-            // response actually arrived, so a request that only updated
-            // the other slot doesn't needlessly re-toggle this one.
-            if (p0) {
-                cvShowKind(panel0_raster_layout, panel0_scatter_layout,
-                           panel0_raster_fig, panel0_scatter_fig,
-                           p0_kind, hide0);
-            }
-            // Legend / colorbar, applied exactly like image/state above:
-            // Python setting a Div's text does nothing in the browser (no
-            // live Bokeh server), so the response is read back out here.
-            // Only .text is written -- each Div carries a
-            // js_on_change("text") hook (info_panel.wire_info_display)
-            // that re-derives which of cursor/legend/colorbar is showing.
-            // A raster has a colorbar only; a scatter has both.
-            if (p0) {
-                if (p0_kind === 'scatter') {
-                    if (p0.legend_html != null)
-                        panel0_scatter_legend_content.text = p0.legend_html;
-                    if (p0.colorbar_html != null)
-                        panel0_scatter_colorbar_content.text = p0.colorbar_html;
-                } else if (p0.colorbar_html != null) {
-                    panel0_raster_colorbar_content.text = p0.colorbar_html;
-                }
-            }
-        } catch(e) { console.warn('panel 0 update failed:', e); }
-
-        // Update panel 1's figure + axes — same pattern as panel 0 above.
-        //
-        // Bug fixed 2026-08-03 (found during testing): this block used to
-        // combine the always-sent image update with the conditionally-
-        // sent range update into a single "if (p1.image != null)" check —
-        // unlike panel 0's block above, which correctly splits them into
-        // two separate conditionals. Since p1.image is *always* sent
-        // (even when axes didn't change, to keep the hover renderer
-        // active), that combined condition was always true — meaning it
-        // always tried to set p1_img.data['x'] = [p1.x0] etc even when
-        // p1.x0/x1/y0/y1 were null (axes unchanged this round), corrupting
-        // the image's position data to NaN and making it disappear. This
-        // was a latent bug since Chunk 2: scatter previously always
-        // re-rendered unconditionally, so x0 was always non-null and this
-        // combined condition was never exercised with a null value —
-        // only exposed once scatter's own change-detection (added the
-        // same day, see self._last_scatter_selection_by_slot) started
-        // correctly sending null range fields for an unchanged scatter
-        // panel. Fixed by splitting into the same two-conditional
-        // structure panel 0 already had correct.
-        try {
-            if (p1 && p1.image != null) {
-                p1_img.data['image'] = [p1.image];
-            }
-            if (p1 && p1.x0 != null) {
-                p1_img.data['x']  = [p1.x0];
-                p1_img.data['y']  = [p1.y0];
-                p1_img.data['dw'] = [p1.x1 - p1.x0];
-                p1_img.data['dh'] = [p1.y1 - p1.y0];
-                p1_fig.x_range.start = p1.x0; p1_fig.x_range.end = p1.x1;
-                p1_fig.y_range.start = p1.y0; p1_fig.y_range.end = p1.y1;
-                // Update reset bounds so the ResetTool returns to new data extents
-                p1_fig.x_range.reset_start = p1.x0; p1_fig.x_range.reset_end = p1.x1;
-                p1_fig.y_range.reset_start = p1.y0; p1_fig.y_range.reset_end = p1.y1;
-            }
-            // Same reasoning as panel 0's emit above: always emit when
-            // image is sent, even if axes/range didn't change, to keep
-            // the hover renderer active.
-            if (p1 && p1.image != null) {
-                p1_img.change.emit();
-            }
-            if (p1 && p1.x_label != null) p1_fig.below[0].axis_label = p1.x_label;
-            if (p1 && p1.y_label != null) p1_fig.left[0].axis_label  = p1.y_label;
-            // A title going from one line to two (or back) left a strip of
-            // the old one painted in a strip above the new (2026-10-11;
-            // Darrell's "clipped fragment above the title"), redrawn by
-            // every repaint until the panels round the plot are laid out
-            // again.  Nudging the top border does that; a window 'resize'
-            // event, invalidate_layout() or hiding the title for a frame
-            // did not, reliably (checked pixel by pixel headlessly).
-            if (p1 && p1.title != null &&
-                    (String(p1_fig.title.text || '').indexOf(String.fromCharCode(10)) >= 0) !==
-                    (p1.title.indexOf(String.fromCharCode(10)) >= 0)) {
-                const _f = p1_fig;
-                const _nudge = function() {
-                    try {
-                        const b = (_f.min_border_top == null) ? 5 : _f.min_border_top;
-                        _f.min_border_top = b + 1;
-                        requestAnimationFrame(function() { _f.min_border_top = b; });
-                    } catch (e) {}
-                };
-                setTimeout(_nudge, 300);
-                setTimeout(_nudge, 1500);
-            }
-            if (p1 && p1.title   != null) p1_fig.title.text           = p1.title;
-            // A long title arrives on two lines (visibility_plot.wrap_title);
-            // show those a little smaller.  fromCharCode(10) rather than a
-            // newline escape, which this Python string would turn into a
-            // real line break inside the JavaScript.
-            if (p1 && p1.title != null)
-                p1_fig.title.text_font_size =
-                    (p1.title.indexOf(String.fromCharCode(10)) >= 0) ? title_size_two : title_size_one;
-            // Reset this panel's cursor readout (2026-10-05).  A title in
-            // the response means the panel was really re-queried (axes,
-            // quantity, averaging, selection...), so whatever the readout
-            // says describes the previous plot -- e.g. "Amplitude: ..."
-            // left under a panel now showing Phase RMS.  Only the panel
-            // that was replotted, and only the kind that rendered.  The
-            // next mouse move over the plot fills it in again; the cursor
-            // Div has no js_on_change hook (info_panel.wire_info_display),
-            // so this triggers nothing else.
-            if (p1 && p1.title != null) {
-                const cur1 = (p1_kind === 'raster') ? panel1_raster_cursor
-                                                    : panel1_scatter_cursor;
-                if (cur1) cur1.text = cursor_placeholder;
-            }
-
-            if (p1) {
-                cvShowKind(panel1_raster_layout, panel1_scatter_layout,
-                           panel1_raster_fig, panel1_scatter_fig,
-                           p1_kind, hide1);
-            }
-            // Same as panel 0's info block above.
-            if (p1) {
-                if (p1_kind === 'scatter') {
-                    if (p1.legend_html != null)
-                        panel1_scatter_legend_content.text = p1.legend_html;
-                    if (p1.colorbar_html != null)
-                        panel1_scatter_colorbar_content.text = p1.colorbar_html;
-                } else if (p1.colorbar_html != null) {
-                    panel1_raster_colorbar_content.text = p1.colorbar_html;
-                }
-            }
-        } catch(e) { console.warn('panel 1 update failed:', e); }
+        // Each panel's part of the answer: cvApplyPanel (_APPLY_PANEL_JS,
+        // 2026-12-05), shared with vispanel's Apply.  It was written out
+        // here twice, once per panel.
+        cvApplyPanel(p0, {
+            name: 'panel 0',
+            raster_fig: panel0_raster_fig, scatter_fig: panel0_scatter_fig,
+            raster_img: panel0_raster_img_src, scatter_img: panel0_scatter_img_src,
+            raster_state: panel0_raster_state, scatter_state: panel0_scatter_state,
+            raster_cmap_sync: panel0_raster_cmap_sync, scatter_cmap_sync: panel0_scatter_cmap_sync,
+            raster_cursor: panel0_raster_cursor, scatter_cursor: panel0_scatter_cursor,
+            raster_layout: panel0_raster_layout, scatter_layout: panel0_scatter_layout,
+            raster_colorbar: panel0_raster_colorbar_content,
+            scatter_colorbar: panel0_scatter_colorbar_content,
+            scatter_legend: panel0_scatter_legend_content,
+            title_size_one: title_size_one, title_size_two: title_size_two,
+            cursor_placeholder: cursor_placeholder}, hide0);
+        cvApplyPanel(p1, {
+            name: 'panel 1',
+            raster_fig: panel1_raster_fig, scatter_fig: panel1_scatter_fig,
+            raster_img: panel1_raster_img_src, scatter_img: panel1_scatter_img_src,
+            raster_state: panel1_raster_state, scatter_state: panel1_scatter_state,
+            raster_cmap_sync: panel1_raster_cmap_sync, scatter_cmap_sync: panel1_scatter_cmap_sync,
+            raster_cursor: panel1_raster_cursor, scatter_cursor: panel1_scatter_cursor,
+            raster_layout: panel1_raster_layout, scatter_layout: panel1_scatter_layout,
+            raster_colorbar: panel1_raster_colorbar_content,
+            scatter_colorbar: panel1_scatter_colorbar_content,
+            scatter_legend: panel1_scatter_legend_content,
+            title_size_one: title_size_one, title_size_two: title_size_two,
+            cursor_placeholder: cursor_placeholder}, hide1);
 
         // Gear/Tabs: hide + fully reset on success (added 2026-07-31,
         // revised same day for the full-title-replacement version).
@@ -11225,7 +12753,8 @@ function doPlot(reload) {
         // matters so the *next* gear click starts from "nothing open"
         // again rather than instantly re-revealing whatever was open last
         // round.
-        if (resp.status === 'ok') {
+        if (resp.status === 'ok' && !_restoring) {
+            try { const P = ctrl.document && ctrl.document.__cvPage; if (P) P.commitDone(); } catch (e) {}
             // Everything set is now drawn: Plot back to green (2026-10-18).
             // After this handler, so values it sets do not count.
             setTimeout(function() { if (typeof window !== 'undefined' && window.__cvPlotPending) window.__cvPlotPending(false); }, 0);
@@ -11299,7 +12828,8 @@ function doPlot(reload) {
                        (t === panel_b_tab && panel_b_pin.active.length > 0);
             });
             gear_tabs.tabs    = still_open;
-            gear_tabs.visible = still_open.length > 0;
+            // not while Grid shows: Panels A and B are hidden (_GRID_LAYOUT_JS)
+            gear_tabs.visible = still_open.length > 0 && !window.__cvGearTabsHidden;
             if (still_open.length > 0 && gear_tabs.active >= still_open.length) gear_tabs.active = 0;
         } else if (resp.status === 'error' && resp.failed_slot != null) {
             // Validation-error auto-switch-to-tab (added 2026-08-03) —
@@ -11324,7 +12854,6 @@ function doPlot(reload) {
                               : null;
             switchToTab(failed_tab, gear_tabs, sidebar, toggle_btn);
         }
-    });
 }
 """
         _rows_cb = CustomJS(
@@ -12898,3 +14427,26 @@ if (x != null && !isNaN(x)) {
             styles={"overflow": "hidden", "background": "#181825"},
         )
         return self._status_col
+
+
+class _VisibilityPanel(VisibilityPlotter):
+    """A ``VisibilityPlotter`` in panel mode (``VisibilityPlotter.panel``,
+    the ``vispanel`` task): one panel and none of the app around it.  A
+    subclass rather than an ``__init__`` argument, so ``visplot``'s
+    signature -- and the layers generated from it -- stay as they are."""
+    _panel_mode = True
+
+    def export(self, plotfile: Optional[str] = None, *, theme: Optional[str] = None,
+               dpi: int = 100) -> str:
+        """Write the panel as a PNG (matplotlib; no browser needed) and
+        return its path.
+
+        What is drawn is the panel as last rendered: after pan/zoom in the
+        browser, the view it was re-rendered at.  ``plotfile`` defaults to
+        a name made from the data and the panel; ``theme`` (``"dark"`` /
+        ``"light"``) re-shades without reading the data again.
+        """
+        panel = self._panel_view_panel()
+        return self._export_png(plotfile=plotfile, theme=theme, dpi=dpi,
+                                viewports=[getattr(panel, "_last_viewport", None)])
+

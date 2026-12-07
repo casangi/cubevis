@@ -73,12 +73,21 @@ class Showable(LayoutDOM,BokehInit):
                 f"display mode. Either file or notebook, but not both."
             )
 
-        # For notebook display, fixed sizing is required. This selects between the
-        # fixed, notebook dimensions and the default browser dimensions based on
-        # the Bokeh output that has been selected.
-        if 'notebook' in active_modes and self._display_config['notebook']['mode'] == 'fixed':
+        # A notebook output has no height of its own, so a notebook GUI needs
+        # a fixed height; its width is either fixed ('fixed') or the cell's
+        # ('stretch_width', 2026-12-02: a fixed 1200 px is wider than a
+        # default JupyterLab output, ~1170 px at a 1600 px window, and the
+        # right of the GUI was cut off).  This selects between the notebook
+        # dimensions and the default browser dimensions based on the Bokeh
+        # output that has been selected.
+        nb_mode = self._display_config['notebook']['mode']
+        if 'notebook' in active_modes and nb_mode == 'fixed':
             self.sizing_mode = None
             self.width = self._display_config['notebook']['width']
+            self.height = self._display_config['notebook']['height']
+        elif 'notebook' in active_modes and nb_mode == 'stretch_width':
+            self.sizing_mode = 'stretch_width'
+            self.width = None
             self.height = self._display_config['notebook']['height']
         else:
             self.sizing_mode = self._display_config['browser']['mode']
@@ -108,9 +117,15 @@ class Showable(LayoutDOM,BokehInit):
                   display_context=None,
                   **kwargs ):
         logger.debug(f"\tShowable::__init__(ui_element={type(ui_element).__name__ if ui_element else None}, {kwargs}): {id(self)}")
+        # notebook_sizing: 'fixed' (notebook_width x notebook_height) or
+        # 'stretch_width' (the cell's width, notebook_height high).
+        if notebook_sizing not in ('fixed', 'stretch_width'):
+            raise ValueError(f"notebook_sizing must be 'fixed' or 'stretch_width', not {notebook_sizing!r}")
 
         self._backend_started = False
         self._display_context = display_context
+        # set_companion(): a second output shown with the GUI in a notebook
+        self._companion = None
 
         # Set default sizing if not provided
         sizing_params = {'sizing_mode', 'width', 'height'}
@@ -521,6 +536,27 @@ class Showable(LayoutDOM,BokehInit):
             self._notebook_rendering = f'{script}\n{div}'
             return self._notebook_rendering
 
+    def set_companion(self, companion):
+        """A second output shown with the GUI in a notebook cell, just before
+        it (notebook_state_design.md, "companion output"): ``companion()``
+        returns ``(bundle, display_id)`` -- a raw mime bundle the app keeps
+        current with ``update_display`` -- or ``None`` for none.  It is what a
+        saved notebook shows where the GUI was (a snapshot of its last view)
+        and what the app reads back; the GUI hides it while it runs."""
+        self._companion = companion
+
+    def _display_companion(self):
+        if self._companion is None:
+            return
+        try:
+            got = self._companion()
+            if got:
+                from IPython.display import display
+                bundle, display_id = got
+                display(bundle, raw=True, display_id=display_id)
+        except Exception:
+            logger.warning("Showable: the companion output was not shown", exc_info=True)
+
     def _repr_mimebundle_(self, include=None, exclude=None):
         """
         MIME bundle representation for Jupyter display.
@@ -543,6 +579,7 @@ class Showable(LayoutDOM,BokehInit):
         if state.notebook:
             html = self._get_notebook_html(start_backend=True)
             if html:
+                self._display_companion()
                 return {
                     'text/html': html
                 }
@@ -584,6 +621,7 @@ class Showable(LayoutDOM,BokehInit):
             logger.debug(f"Showable.show: html is {'None' if html is None else f'{len(html)} chars'}, _notebook_rendering={'set' if self._notebook_rendering else 'unset'}, starts_with={repr(html[:80]) if html else None}")
             if html:
                 logger.debug("Showable.show: calling display(HTML(...))")
+                self._display_companion()
                 display(HTML(html))
             return
 
@@ -616,6 +654,7 @@ class Showable(LayoutDOM,BokehInit):
             transport.redisplay_bridge()
         self._ensure_in_document()
         script, div = components(self)
+        self._display_companion()
         display(HTML(f'{_wait_for_bokehjs(script, self.__class__)}\n{div}'))
 
     def __str__(self):

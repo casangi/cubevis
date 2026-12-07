@@ -23,7 +23,7 @@ still works for layout only; it has no kernel, so Plot does nothing.
 | File | What it does |
 |---|---|
 | `live.sh` | `live.sh <steps.py> <out-prefix> [key=value ...]`: start the server, run the steps, stop the server. `key=value` go to `VisibilityPlotter` (`ms=`, `field=`, `kind=`, `scatter_x=`, `layout=`, ...) |
-| `serve.py` | The server: `VisibilityPlotter(headless=False, enable_flagging=True, ...)` under `exe.Context(SYNC)`. Output in `serve.log`, including the `visplot timing:` lines |
+| `serve.py` | The server: `VisibilityPlotter(headless=False, enable_flagging=True, ...)` (`APP=panel`: `VisibilityPlotter.panel(...)`, one panel, as the vispanel task) under `exe.Context(SYNC)`. Output in `serve.log`, including the `visplot timing:` lines |
 | `record_url.sh` | Used as `$BROWSER`; writes the page URL to `url.txt` |
 | `drive.py` | Opens the URL (`VW` x `VH` px, default 1700 x 1100, 8 s settle) and `exec`s the steps file with `pg` (the page), `out`, `FIND`, `os`, `json`, `time`. Prints console errors / warnings, plus lines containing `SHOWLOG` |
 | `find.js` | `pg.evaluate(FIND, None)`: visible flag-tool figures with their screen boxes, panel name, tool and figure ids |

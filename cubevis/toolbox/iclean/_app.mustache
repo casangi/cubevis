@@ -53,7 +53,7 @@ class InteractiveClean:
     ### over a websocket.  InteractiveCleanNotebook displays in a cell: 'auto'.
     _TRANSPORT = 'websocket'
 
-    def __init__( self, vis, imagename{{# initParams}}, {{name}}={{default}}{{/ initParams}}, iclean_backend="PROD", kernel_name=None ):
+    def __init__( self, vis, imagename{{# initParams}}, {{name}}={{default}}{{/ initParams}}, iclean_backend="PROD", kernel_name=None, prefs=None ):
         ###
         ### iclean_backend can be used to select alternate backends for interactive clean. This could be used
         ### to enable a backend with extended features or it could be used to select a stub backend designed
@@ -79,7 +79,11 @@ class InteractiveClean:
         self._gclean = self._session.deconvolver
         self._gclean_paths = self._session.image_products( )
 
-        self._ui = InteractiveCleanUI(self._session, self._args, transport=self._TRANSPORT)
+        ###
+        ### prefs: the preferences file (or dict, or False), as visplot's prefs= -- iclean's
+        ### are its image colormap and channel vs mask statistics (2026-12-06)
+        ###
+        self._ui = InteractiveCleanUI(self._session, self._args, transport=self._TRANSPORT, prefs=prefs)
 
     def __call__( self ):
         '''Display GUI and process events until the user stops the application.
@@ -194,4 +198,13 @@ class InteractiveCleanNotebook( InteractiveClean ):
             name="iclean-jpy",
             display_context=display_ctx
         )
+        ###
+        ### The companion output (notebook_state_design.md, case B): a picture of the GUI,
+        ### shown with it, which a saved notebook shows where the GUI was.  Not in Colab: its
+        ### kernel can write only the running cell's output.
+        ###
+        from cubevis.utils import is_colab
+        if not is_colab( ):
+            self._ui.enable_companion( )
+            showed.set_companion( self._ui._companion_for_show )
         return showed

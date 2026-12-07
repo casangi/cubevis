@@ -103,6 +103,10 @@ class TransportNotConnectedError(RuntimeError):
 # cubevisjs/src/bokeh/transport/low_level_transport.ts.  Such a page stops
 # reconnecting.  4001 is SUPERSEDED_CLOSE_CODE (_comm_mgr.py).
 REFUSED_CLOSE_CODE = 4002
+# The session ended (2026-12-04): Python sends `__ended__` and closes with
+# this code, so a tab left open stops reconnecting and says so
+# (comm_mgr.ts onEnded).  ENDED_CLOSE_CODE in low_level_transport.ts.
+ENDED_CLOSE_CODE = 4003
 
 
 class HandshakeRefused(Exception):
@@ -581,6 +585,30 @@ class WebSocketTransport(TransportBase):
                 logger.debug(f"Closed WebSocket for {self._comm_mgr_id}")
             except Exception as e:
                 logger.error(f"Error closing WebSocket: {e}")
+            finally:
+                self._connected = False
+                self._initialized = False
+        self._closed = True
+
+    async def end_session(self, reason: str = "") -> None:
+        """Tell the page the session has ended, then close with
+        ENDED_CLOSE_CODE: it stops reconnecting and says so instead of
+        retrying for ever (2026-12-04).  The notice goes first, as a
+        message, for the same reason as supersede(): a close code alone can
+        be lost.  Pages before 2026-12-04 ignore both and retry."""
+        from ...utils import serialize
+        if self._closed:
+            return
+        self._should_run = False
+        if self.websocket and self._connected:
+            try:
+                await self.websocket.send(serialize({'type': '__ended__', 'reason': reason}))
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Could not send __ended__: {e}")
+            try:
+                await self.websocket.close(code=ENDED_CLOSE_CODE, reason="session ended")
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Error closing ended WebSocket: {e}")
             finally:
                 self._connected = False
                 self._initialized = False
@@ -1139,14 +1167,63 @@ class CommsTransport(TransportBase):
                     el.style.cssText = "display:block;height:0;overflow:hidden;margin:0;padding:0";
                 }
 
-                function attachComm(comm) {
+                // claim(): the comm for one page CommMgr.  The first claim
+                // takes this render's comm; later ones get a comm of their own
+                // (newComm), so two copies of the GUI rendered from one bridge
+                // render (the cell output and an Output View restored together,
+                // 2026-12-03) do not share one comm, where comm.onMsg holds
+                // only the last copy's handler and the other got no replies.
+                // `comm` stays for bundles that do not claim (they share it).
+                function attachComm(comm, newComm) {
 
-                    window["cubevis_" + targetId] = { comm, dbg_el: isDebug ? el : null };
+                    let claimed = false;
+                    window["cubevis_" + targetId] = {
+                        comm, dbg_el: isDebug ? el : null,
+                        claim: () => {
+                            if (!claimed) { claimed = true; return comm; }
+                            return newComm ? newComm() : comm;
+                        }
+                    };
 
                     if (isDebug) {
                         el.innerHTML = `<div style="padding:5px;background:#ccf;border:1px solid #2196f3">` +
                                        `✅ Bridge Connected (${targetId})</div>`;
                         console.log("CUBEVIS DEBUG: Comm stored for", targetId, window);
+                    }
+                }
+
+                // The kernel going away (2026-12-06): a restart, a shutdown, a
+                // death.  JupyterLab drops a kernel's comms on the page as soon
+                // as a restart begins, so nothing Python sends then arrives
+                // (checked: not from atexit, not from do_shutdown), and the GUI
+                // stayed enabled, looking live.  The kernel connection says it
+                // here; the page's own script listens for this event, with this
+                // bridge's target (its CommMgr's id), and ends the GUI
+                // (cubevis.bokeh.state._companion, COMPANION_PAGE_JS).
+                function watchKernel(kernel) {
+                    let ended = false;
+                    const end = (why) => {
+                        if (ended) return;
+                        ended = true;
+                        const slot = window["cubevis_" + targetId];
+                        if (slot) slot.ended = why;
+                        window.dispatchEvent(new CustomEvent("cubevis-kernel-ended",
+                                                             { detail: { target_id: targetId, why } }));
+                    };
+                    try {
+                        if (kernel.statusChanged && kernel.statusChanged.connect)
+                            kernel.statusChanged.connect((_k, status) => {
+                                // "starting": a new kernel process -- the bridge
+                                // exists only once its kernel runs, and a restart
+                                // the page did not ask for (another page, the
+                                // server's API) shows only this, not "restarting"
+                                if (["starting", "restarting", "autorestarting", "terminating", "dead"].includes(status))
+                                    end(status);
+                            });
+                        if (kernel.disposed && kernel.disposed.connect)
+                            kernel.disposed.connect(() => end("disposed"));
+                    } catch (e) {
+                        console.debug("cubevis bridge: kernel status not watched", e);
                     }
                 }
 
@@ -1160,10 +1237,14 @@ class CommsTransport(TransportBase):
                     const kernel = model.widget_manager && model.widget_manager.kernel;
                     if (!kernel || typeof kernel.createComm !== "function") return false;
 
-                    const comm = kernel.createComm(targetId);
-                    comm.onMsg = null;   // set by app/notebook code to receive Python->JS
-                    comm.open({ status: "connected" });
-                    attachComm(comm);
+                    const newComm = () => {
+                        const comm = kernel.createComm(targetId);
+                        comm.onMsg = null;   // set by app/notebook code to receive Python->JS
+                        comm.open({ status: "connected" });
+                        return comm;
+                    };
+                    attachComm(newComm(), newComm);
+                    watchKernel(kernel);
                     return true;
                 }
 
@@ -1421,6 +1502,13 @@ class CommsTransport(TransportBase):
         class CommBridge(anywidget.AnyWidget):
             _esm = esm
             target_id = traitlets.Unicode("").tag(sync=True)
+
+            # The widget's display carries repr() as its text/plain, which
+            # is what a front end without the widget shows: GitHub, nbviewer,
+            # or a saved notebook opened again showed "<...CommBridge object
+            # at 0x...>" (2026-11-30).  The bridge has nothing to say there.
+            def __repr__(self):
+                return ""
 
         self._bridge = CommBridge(target_id=self._comm_mgr_id)
 

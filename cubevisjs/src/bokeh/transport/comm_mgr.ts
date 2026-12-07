@@ -113,6 +113,14 @@ export namespace CommMgr {
 
 export interface CommMgr extends CommMgr.Attrs {}
 
+// Failed reconnects in a row before a tab says it lost its Python
+// (showLostStrip, 2026-12-04): about 7 s with the backoff (1, 2, 4 s).
+const LOST_STRIP_AFTER = 3
+// Refused reconnects in a row (nothing listens on 127.0.0.1: the Python is
+// gone; err.refused, low_level_transport.ts connect()) before a tab that
+// was connected says the session ended (2026-12-05).
+const REFUSED_ENDS_AFTER = 3
+
 /**
  * Communications Manager - Bokeh Model
  * 
@@ -128,6 +136,10 @@ export class CommMgr extends Model {
     private transport?: TransportBase
 
     private reconnectAttempts: number = 0
+    // Refused reconnects in a row, and whether this page was ever
+    // connected (REFUSED_ENDS_AFTER, 2026-12-05).
+    private refusedInRow: number = 0
+    private everConnected: boolean = false
     private maxReconnectAttempts: number = 10
     private reconnectDelay: number = 1000  // Start with 1 second
     private maxReconnectDelay: number = 30000  // Max 30 seconds
@@ -140,6 +152,13 @@ export class CommMgr extends Model {
     // it mid-handshake and starting another (each abandoned attempt was a
     // failed handshake on the Python side).
     private connecting?: Promise<void>
+    // The transport chosen when the page loaded ('websocket', 'jupyter' or
+    // 'colab'; 'auto' resolved).  A reconnect makes one of the same kind:
+    // until 2026-11-25 every reconnect was a WebSocket, so a notebook page
+    // whose comm was not ready yet when it first sent (a reload: the bridge
+    // can take a while, JC-3) closed its comm and retried a WebSocket it
+    // has no address for, for ever.
+    private activeTransportType?: string
     // Another page took the session (see onSuperseded()).
     private superseded: boolean = false
     // Identifies this page load to Python in the handshake (`frontend_id`)
@@ -241,6 +260,7 @@ export class CommMgr extends Model {
             if (transportType === 'auto') {
                 transportType = this.detectTransport()
             }
+            this.activeTransportType = transportType
             
             // Create appropriate transport
             if (transportType === 'websocket') {
@@ -256,8 +276,16 @@ export class CommMgr extends Model {
                     if (this.connecting === attempt) this.connecting = undefined
                 }
             } else if (transportType === 'colab' || transportType === 'jupyter') {
-                this.transport = new CommsTransport(this)
-                await this.setupTransport()
+                // Recorded as the attempt under way, as for a WebSocket: a
+                // send() while the comm is looked for (up to 5 s, JC-3) is
+                // queued for flushAllQueues() and does not start a reconnect.
+                const attempt = this.connectComms()
+                this.connecting = attempt
+                try {
+                    await attempt
+                } finally {
+                    if (this.connecting === attempt) this.connecting = undefined
+                }
             } else {
                 throw new Error(`Unknown transport type: ${transportType}`)
             }
@@ -368,6 +396,9 @@ export class CommMgr extends Model {
             // Reset reconnect counter on successful connection
             this.reconnectAttempts = 0
             this.reconnectDelay = 1000
+            this.refusedInRow = 0
+            this.everConnected = true
+            this.hideStrip()
 
             console.debug("WebSocket connected successfully")
 
@@ -375,6 +406,18 @@ export class CommMgr extends Model {
             console.error("WebSocket connection failed:", e)
             throw e
         }
+    }
+
+    /**
+     * Connect a Jupyter / Colab comms transport (the comm the bridge made in
+     * the kernel's output, see CommsTransport.retrieveComm()).
+     */
+    private async connectComms(): Promise<void> {
+        const transport = new CommsTransport(this)
+        this.transport = transport
+        await this.setupTransport(transport)
+        this.reconnectAttempts = 0
+        this.reconnectDelay = 1000
     }
 
     /**
@@ -536,7 +579,16 @@ export class CommMgr extends Model {
                 `will retry when the tab regains focus or the network returns`
             )
             this.state = AppState.ERROR
+            this.showLostStrip(
+                "Python isn't answering; the session may have ended. " +
+                "This tab tries again when it is focused.")
             return
+        }
+        // A few attempts in a row have failed: say so, without claiming the
+        // session ended -- a laptop waking from sleep looks the same until
+        // its Python answers (2026-12-04).
+        if (this.reconnectAttempts >= LOST_STRIP_AFTER) {
+            this.showLostStrip("Lost connection to Python; retrying\u2026")
         }
 
         // Clear any existing timer
@@ -585,8 +637,12 @@ export class CommMgr extends Model {
                 }
                 this.transport = undefined
             }
-            // Attempt to reconnect
-            await this.connectWebSocket(claim)
+            // Attempt to reconnect, with a transport of the kind chosen at load
+            if (this.activeTransportType === 'jupyter' || this.activeTransportType === 'colab') {
+                await this.connectComms()
+            } else {
+                await this.connectWebSocket(claim)
+            }
         })()
         this.connecting = attempt
         attempt.then(
@@ -596,6 +652,20 @@ export class CommMgr extends Model {
             (e) => {
                 if (this.connecting === attempt) this.connecting = undefined
                 console.error("Reconnection attempt failed:", e)
+                // Refused again and again by a port this page was connected
+                // to: its Python is gone, not slow and not across a network
+                // (2026-12-05).  Before the first connection a refusal is
+                // normal: the tab can open before Python's server listens.
+                if (this.activeTransportType === 'websocket' && this.everConnected
+                        && (e as any)?.refused) {
+                    this.refusedInRow += 1
+                    if (this.refusedInRow >= REFUSED_ENDS_AFTER) {
+                        this.onEnded("refused")
+                        return
+                    }
+                } else {
+                    this.refusedInRow = 0
+                }
                 // Try again
                 this.scheduleReconnect()
             }
@@ -670,6 +740,117 @@ export class CommMgr extends Model {
             "The session this page belongs to is no longer running. What it " +
             "shows stays as it was; run the task again for a new session."
         )
+    }
+
+    /**
+     * Python ended the session (2026-12-04): an `__ended__` message, close
+     * code ENDED_CLOSE_CODE, or 1001 ("going away", sent when its server
+     * shuts down -- a Done, Ctrl-C, or the task returning).  A tab left
+     * open after its Python finished used to keep reconnecting with no sign
+     * that anything was wrong.  Stop reconnecting and say so; "Keep
+     * viewing" leaves a thin strip, so what the page shows can still be
+     * read.  In a notebook output the GUI is shuttered as when no kernel
+     * answers, not veiled: a full-window notice would cover the notebook.
+     */
+    onEnded(why: string = ""): void {
+        if (this.state === AppState.STOPPED || this.superseded) {
+            return
+        }
+        console.log(`CommMgr: Python ended the session${why ? " (" + why + ")" : ""}`)
+        this.shouldReconnect = false
+        if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+        }
+        this.state = AppState.STOPPED
+        this.hideStrip()
+        if (this.inNotebook()) {
+            this.disableShowable("Session ended \u2014 run the cell again to restart")
+            return
+        }
+        this.showNotice(
+            "Session ended",
+            (why === "refused"
+                ? "Python is no longer running (its connection is refused). "
+                : "Python has finished this session. ") +
+            "What the page shows stays as " +
+            "it was but no longer updates; run the task again for a new session.",
+            {
+                label: "Keep viewing",
+                title: "Close this notice; the page stays as it is",
+                onClick: () => {
+                    this.hideSupersededNotice()
+                    this.showStrip("Session ended; this page no longer updates.")
+                },
+            }
+        )
+    }
+
+    /** This page is a notebook output (JupyterLab, classic, an Output View). */
+    private inNotebook(): boolean {
+        if (this.activeTransportType === 'jupyter' || this.activeTransportType === 'colab') {
+            return true
+        }
+        return typeof document !== "undefined" &&
+            document.querySelector(".jp-OutputArea, .output_area, .jp-LinkedOutputView") !== null
+    }
+
+    private disableShowable(message: string): void {
+        const roots = this.document?.all_roots ?? this.document?.roots() ?? []
+        for (const root of roots) {
+            if ((root as any).type === "cubevis.bokeh.models._showable.Showable") {
+                (root as any).disabled_message = message;
+                (root as any).disabled = true
+                return
+            }
+        }
+    }
+
+    /** The soft notice of a lost connection: tab pages only. */
+    private showLostStrip(text: string): void {
+        if (this.activeTransportType !== 'websocket' || this.inNotebook()) {
+            return
+        }
+        this.showStrip(text)
+    }
+
+    private stripId(): string {
+        return `cv-strip-${this.comm_mgr_id}`
+    }
+
+    /**
+     * A thin notice at the top of the window that blocks nothing: the lost
+     * connection while it retries, or "Session ended" once the full notice
+     * is dismissed.  Shown again with new text, it is updated in place.
+     */
+    private showStrip(text: string): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        let strip = document.getElementById(this.stripId())
+        if (!strip) {
+            strip = document.createElement("div")
+            strip.id = this.stripId()
+            strip.className = "cv-strip"
+            strip.setAttribute("role", "status")
+            strip.style.cssText = [
+                "position:fixed", "top:6px", "left:50%", "transform:translateX(-50%)",
+                "z-index:2147482000", "padding:4px 12px", "border-radius:6px",
+                "background:#45475a", "color:#f9e2af", "border:1px solid #585b70",
+                "font:12px system-ui,-apple-system,'Segoe UI',sans-serif",
+                "box-shadow:0 2px 8px rgba(0,0,0,0.35)", "pointer-events:none",
+            ].join(";")
+            document.body.append(strip)
+        }
+        strip.textContent = text
+    }
+
+    private hideStrip(): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        const strip = document.getElementById(this.stripId())
+        if (strip) strip.remove()
     }
 
     private supersededNoticeId(): string {

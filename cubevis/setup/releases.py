@@ -8,9 +8,13 @@ to know a release's fingerprint, in order:
 
 1. **What was published**: every build since the switch to pdm-backend
    stamps the package description (the README on PyPI) with the fingerprint
-   of the code it packaged (``pdm_build.py``)::
+   of the code it packaged (``pdm_build.py``), as an HTML comment in the
+   Markdown README::
 
-       .. cubevis-kernel-fingerprint: k2-67f9938a2b6ba9ce4a63
+       <!-- cubevis-kernel-fingerprint: k2-67f9938a2b6ba9ce4a63 -->
+
+   Releases up to 1.1.7 had a reStructuredText README, stamped
+   ``.. cubevis-kernel-fingerprint: k2-...``; both are read.
 
    PyPI's JSON API returns each release's description
    (``https://pypi.org/pypi/cubevis/<version>/json``): the newest releases
@@ -31,7 +35,8 @@ import re
 from typing import Callable, Optional
 
 PYPI = "https://pypi.org/pypi/cubevis"
-MARK = ".. cubevis-kernel-fingerprint:"     # pdm_build.MARK
+MARK = "<!-- cubevis-kernel-fingerprint:"   # pdm_build.MARK (Markdown README)
+RST_MARK = ".. cubevis-kernel-fingerprint:" # pdm_build.RST_MARK (up to 1.1.7)
 NEWEST = 12                                 # releases read at most
 TIMEOUT = 10.0
 _RELEASE = re.compile(r"^\d+(\.\d+)*$")
@@ -40,8 +45,13 @@ _RELEASE = re.compile(r"^\d+(\.\d+)*$")
 def published_fingerprint(description: Optional[str]) -> Optional[str]:
     """The fingerprint a release's description was stamped with, or None."""
     for line in (description or "").splitlines():
+        line = line.strip()
         if line.startswith(MARK):
             fp = line[len(MARK):].strip()
+            fp = fp[:-3].strip() if fp.endswith("-->") else fp
+            return fp or None
+        if line.startswith(RST_MARK):
+            fp = line[len(RST_MARK):].strip()
             return fp or None
     return None
 

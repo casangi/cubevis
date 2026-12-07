@@ -68,4 +68,8 @@ def test_no_network_or_turned_off(monkeypatch):
 def test_the_stamp_line():
     assert R.published_fingerprint(f"Text.\n\n{R.MARK} k2-abc\n") == "k2-abc"
     assert R.published_fingerprint(f"{R.MARK}\n") is None
+    assert R.published_fingerprint(f"Text.\n\n{R.MARK} k2-abc -->\n") == "k2-abc"
+    assert R.published_fingerprint(f"{R.MARK} -->\n") is None
+    # releases up to 1.1.7: a reStructuredText README
+    assert R.published_fingerprint(f"Text.\n\n{R.RST_MARK} k2-old\n") == "k2-old"
     assert R.published_fingerprint(None) is None

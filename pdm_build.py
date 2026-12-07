@@ -7,9 +7,14 @@ computer's kernels by comparing kernel-side fingerprints
 fingerprint has to come from what was *published* -- not from its git tag,
 since the build adds files a checkout does not have (``__version__.py``) --
 so every build records it in the package's long description (the README
-shown on PyPI), as a reStructuredText comment, invisible on the page::
+shown on PyPI), as a comment, invisible on the page.  The README is Markdown
+(since 2026-12-07: PyPI stopped rendering reStructuredText), so the comment
+is an HTML one::
 
-    .. cubevis-kernel-fingerprint: k2-67f9938a2b6ba9ce4a63
+    <!-- cubevis-kernel-fingerprint: k2-67f9938a2b6ba9ce4a63 -->
+
+Releases up to 1.1.7 had a reStructuredText README and carry
+``.. cubevis-kernel-fingerprint: k2-...``; setup reads both.
 
 Setup reads it from PyPI's JSON API (``info.description`` of
 ``https://pypi.org/pypi/cubevis/<version>/json``).  The README file itself is
@@ -22,7 +27,9 @@ from __future__ import annotations
 import importlib.util
 from pathlib import Path
 
-MARK = ".. cubevis-kernel-fingerprint:"
+MARK = "<!-- cubevis-kernel-fingerprint:"   # releases.MARK; closed by " -->"
+END = " -->"
+RST_MARK = ".. cubevis-kernel-fingerprint:"  # releases up to 1.1.7 (README.rst)
 
 
 def kernel_fingerprint(root: Path) -> str:
@@ -36,10 +43,19 @@ def kernel_fingerprint(root: Path) -> str:
     return mod.fingerprint(root=str(root))
 
 
-def stamped(text: str, fp: str) -> str:
-    """*text* with exactly one fingerprint line, at the end."""
-    lines = [l for l in text.rstrip("\n").split("\n") if not l.startswith(MARK)]
-    return "\n".join(lines).rstrip("\n") + f"\n\n{MARK} {fp}\n"
+def stamp_line(fp: str, content_type: str = "text/markdown") -> str:
+    """The fingerprint line for a description of *content_type*."""
+    if content_type == "text/x-rst":
+        return f"{RST_MARK} {fp}"
+    return f"{MARK} {fp}{END}"
+
+
+def stamped(text: str, fp: str, content_type: str = "text/markdown") -> str:
+    """*text* with exactly one fingerprint line (any earlier one, of either
+    form, removed), at the end."""
+    lines = [l for l in text.rstrip("\n").split("\n")
+             if not (l.startswith(MARK) or l.startswith(RST_MARK))]
+    return "\n".join(lines).rstrip("\n") + f"\n\n{stamp_line(fp, content_type)}\n"
 
 
 def pdm_build_initialize(context) -> None:
@@ -57,5 +73,6 @@ def pdm_build_initialize(context) -> None:
         text = readme["text"]   # a wheel built from the sdist: its metadata, stamped again
     else:
         raise RuntimeError("pdm_build.py: [project] readme has neither file nor text")
-    meta["readme"] = {"text": stamped(text, kernel_fingerprint(root)),
-                      "content-type": readme.get("content-type", "text/x-rst")}
+    ctype = readme.get("content-type") or "text/markdown"
+    meta["readme"] = {"text": stamped(text, kernel_fingerprint(root), ctype),
+                      "content-type": ctype}

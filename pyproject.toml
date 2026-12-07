@@ -22,7 +22,7 @@ dependencies = [
 #      requires-python = ">=3.12,<3.14"
 #
 requires-python = ">=3.12"
-readme = "README.rst"
+readme = "README.md"
 license = {text = "LGPL"}
 
 [project.optional-dependencies]
@@ -127,7 +127,7 @@ casa-image = "cubevis.xarray.image._backend:CasaImageBackendEntrypoint"
 [tool.pdm.build]
 # The readme goes into the metadata as text (pdm_build.py stamps it), so the
 # sdist would no longer carry the file by itself.
-source-includes = ["README.rst"]
+source-includes = ["README.md"]
 excludes = [ "cubevis/toolbox/iclean/*.mustache", "cubevis/private/casashell/*.mustache", "cubevis/private/casatasks/*.mustache", "**/*.xml", "**/*.py-*", "**/*~" ]
 
 [tool.pdm.version]

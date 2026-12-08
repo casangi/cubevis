@@ -190,3 +190,16 @@ def test_top_row_is_plot_switch_swap(plotter):
         assert isinstance(top[1], RadioButtonGroup)
         assert top[2] is plotter._swap_btns[i]
 
+
+
+def test_open_gear_keeps_its_plot_toolbar_shown(plotter):
+    # Research item (Darrell, 2026-12-08): while a gear column is open its
+    # panel's toolbars do not auto-hide; closing it restores auto-hide.
+    for sl in plotter._slots:
+        col = plotter._panel_gear_cols[sl.id]
+        cbs = col.js_property_callbacks.get("change:visible", [])
+        tb = [cb for cb in cbs if "autohide" in cb.code]
+        assert len(tb) == 1
+        assert set(tb[0].args["toolbars"]) == {sl.raster.figure.toolbar,
+                                               sl.scatter.figure.toolbar}
+        assert tb[0].args["compact"] is bool(plotter._compact_toolbar)

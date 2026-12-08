@@ -110,8 +110,9 @@ Toolbar
   in a column beside the panel (as in :doc:`vispanel <vispanel_starting>`).
   Changes there apply when *Plot ▶* is pressed — the toolbar's, or the
   one at the top of the column, which is the same button. The column
-  stays open until the gear closes it; opening or closing it does not
-  redraw the plot
+  stays open until the gear closes it, and while it is open that
+  panel's toolbar stays shown; opening or closing it does not redraw
+  the plot
 * Help — holding the pointer over any toolbar or sidebar control shows
   what it does in the status area at the bottom; the *? Help* button
   opens :doc:`visplot_help`.  See *Help in the window*, below

@@ -6370,6 +6370,16 @@ class VisibilityPlotter:
                 icon=_GEAR_ICON_DATA_URI,
                 description=f"Configure {header}: axes, quantity, scaling, averaging",
                 callback=CustomJS(args=dict(col=col, slot_id=slot.id), code=_GEAR_TOGGLE_JS)))
+        # Keep this panel's plot toolbar shown while its gear column is
+        # open (Darrell, 2026-12-08): with compact_toolbar the toolbar
+        # auto-hides as soon as the mouse leaves the plot -- e.g. into the
+        # column -- which hid the gear that closes it.  Closing the column
+        # restores auto-hide.  On "visible" so every way of opening it
+        # (the gear, Plot's cvOpenGear, a restored page) is covered.
+        col.js_on_change("visible", CustomJS(
+            args=dict(col=col, compact=bool(self._compact_toolbar),
+                      toolbars=[slot.raster.figure.toolbar, slot.scatter.figure.toolbar]),
+            code="for (const t of toolbars) t.autohide = compact && !col.visible;"))
         return col, rw, sw, kind_switch
 
     def _build_panel_gear(self):

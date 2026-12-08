@@ -6,6 +6,8 @@ from ._link import (
     RemoteAppLink,
     ExecutionContext,
     DEFAULT_WORKER_TARGET_NAME,
+    RemoteLinkLostError,
+    RemoteLinkOpenError,
 )
 from ._object_registry import ObjectRegistry, UnknownClassError, UnknownHandleError
 from ._persistence import KernelPersistenceManifest
@@ -31,6 +33,8 @@ __all__ = [
     "RemoteAppLink",
     "ExecutionContext",
     "DEFAULT_WORKER_TARGET_NAME",
+    "RemoteLinkLostError",
+    "RemoteLinkOpenError",
     "ObjectRegistry",
     "UnknownClassError",
     "UnknownHandleError",

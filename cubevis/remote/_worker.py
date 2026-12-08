@@ -183,6 +183,9 @@ def ensure_remote_worker(
     transport = KernelCommTransport(mgr.comm_mgr_id, target_name=target_name)
     mgr._transport = transport
     transport.set_message_callback(mgr._route_message)
+    # What initialize() would have wired: a peer's comm_open flushes what
+    # this side holds (transport review RK-6).
+    transport.on_frontend = mgr._on_comms_frontend
 
     # Deliberately NOT using CommMgr.initialize() here (which the P_local
     # side's open_remote_kernel_link() does use) -- initialize() awaits

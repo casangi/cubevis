@@ -741,7 +741,15 @@ class RemoteObjectConnection:
                 {"handle": self._handle, "method": method, "args": [], "kwargs": kwargs,
                  "pre_encoded": True},
                 timeout=budget)
-        reply = await self._watched(send(), method=method, resend=send)
+        from ._link import RemoteLinkLostError
+        try:
+            reply = await self._watched(send(), method=method, resend=send)
+        except RemoteLinkLostError as exc:
+            # The link's read loop ended or the kernel closed the comm
+            # (transport review RK-4/RK-5): it will not come back by itself.
+            msg = f"{exc}. Close this {self._app} and start it again."
+            self._set_state("lost", 0.0, msg)
+            raise RemoteKernelLostError(msg) from exc
         if isinstance(reply, dict) and "error" in reply:
             if (self._restart_worker and not _resent
                     and "WorkerGoneError" in str(reply.get("traceback", ""))):

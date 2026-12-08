@@ -313,10 +313,9 @@ _STATIC_HINTS = {
     "tb_plot": "<b>Plot</b> \u2014 draw both panels with everything as now set in the panel on the left  | Selections, axes, quantities and window settings take effect only when this is pressed; color scaling applies at once  | <b>Orange</b>: something has been changed since the last Plot and is not shown yet  | Pending flags are kept",
     "tb_reload": "<b>Reload</b> \u2014 read the data again and redraw  | Use after something else has changed the data on disk  | <span style=\"color:#f38ba8\"><b>Discards pending (unapplied) flags</b></span>",
     "tb_layout": "<b>Layout</b> \u2014 one panel, or both: side by side or one above the other  | Side by side suits Baseline \u00d7 Time; one above the other gives a waterfall the full width  | Each preset switches to the layout that suits it, unless <b>Pin layout</b> (in the configuration panel) is ticked",
-    "gear_pin": "<b>Pin</b> \u2014 keep this panel's configuration tab open after <b>Plot &#9654;</b>, to try one setting after another (the Ant\u00d7Ant quantities, say)  | Unticked, a successful Plot closes the tab  | \u2715 closes it either way",
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
-    "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps, flag display and Pin, from the panel on screen whose gear tab is open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
+    "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     "autocorr": (
         "<b>Autocorrelations</b> \u2014 baselines from an antenna to itself  | <b>Exclude</b> (default): cross-correlations only; autocorrelations can be far larger and flatten the plots  | <b>Include</b>: both  | <b>Only</b>: autocorrelations alone: bandpass shape and interference per station  | Applied by Plot", "vp-autocorr"),
@@ -498,9 +497,9 @@ _PRESET_BUTTONS = (
     ("antmatrix", "Ant\u00d7Ant", 68,
      ("<b>Antenna \u00d7 antenna</b> \u2014 one cell per baseline, averaged over time and channels, like AIPS LISTR\u2019s matrix; mirrored, so an antenna bad on every baseline is a whole row and column  | Hover a cell for its baseline  | Scatter: Amplitude vs UV Distance, where that antenna\u2019s baselines stand apart  | Flag on Baseline \u00d7 Time once the antenna is found", "vp-preset-antmatrix")),
     ("spectrum", "Spectrum", 74,
-     "<b>Spectrum</b> \u2014 amplitude above phase against frequency, each scan averaged, like AIPS POSSM  | Both panels are scatter plots, one above the other  | Read one baseline at a time: tick one, or step with Baseline \u25c0 \u25b6 (or Antenna \u25c0 \u25b6 for every baseline to one antenna)  | Shows the bandpass shape, edge channels, and a phase slope across the band (a delay)  | Average over time is set to Scan; change it in either panel's gear tab"),
+     "<b>Spectrum</b> \u2014 amplitude above phase against frequency, each scan averaged, like AIPS POSSM  | Both panels are scatter plots, one above the other  | Read one baseline at a time: tick one, or step with Baseline \u25c0 \u25b6 (or Antenna \u25c0 \u25b6 for every baseline to one antenna)  | Shows the bandpass shape, edge channels, and a phase slope across the band (a delay)  | Average over time is set to Scan; change it in either panel's gear settings"),
     ("timeseries", "Time series", 84,
-     "<b>Time series</b> \u2014 amplitude above phase against time, all channels averaged, like AIPS VPLOT  | Both panels are scatter plots, one above the other  | Read one baseline at a time: tick one, or step with Baseline \u25c0 \u25b6 (or Antenna \u25c0 \u25b6)  | Shows phase drifts and jumps, amplitude dropouts, and how steady the gains are scan to scan  | Average over channels is set to All; change it in either panel's gear tab"),
+     "<b>Time series</b> \u2014 amplitude above phase against time, all channels averaged, like AIPS VPLOT  | Both panels are scatter plots, one above the other  | Read one baseline at a time: tick one, or step with Baseline \u25c0 \u25b6 (or Antenna \u25c0 \u25b6)  | Shows phase drifts and jumps, amplitude dropouts, and how steady the gains are scan to scan  | Average over channels is set to All; change it in either panel's gear settings"),
 )
 
 
@@ -1041,6 +1040,9 @@ _SIZES_JS = r"""
         setH(f, h);
         if (w) f.width = w;
       }
+      // the panel's gear column as tall as its plot (it scrolls)
+      const g = slots[display_order_source.data['order'][0][p]].gear;
+      if (g && h && Math.abs((g.height || 0) - h) > 3) g.height = h;
     }
     // A fit computed before the layout settled is redone shortly.
     if (JSON.stringify(rh).indexOf('fit') >= 0) {
@@ -1248,11 +1250,11 @@ ctrl.send(ids['summary'], {slot: slot_id,
     });
 """
 
-# Color a panel's figure title switches to while its gear/Tabs config is
-# open (added 2026-07-31). Reuses the same red/pink accent this file
-# already uses for the raster Y/X axis-conflict warning
-# (raster_axis_conflict_msg's notify_div color) rather than introducing a
-# new ad hoc "attention" color into the palette.
+
+# The app's warning red (#f38ba8): the raster axis-conflict warning and the
+# colorize warning use it.  Named for its first use, the title of a panel
+# whose gear tab was open (2026-07-31 to issue #50, 2026-12-07); kept as the
+# one name for that red (test_colorize_by_axis_part5d_legend_status).
 _EDIT_TITLE_COLOR = "#f38ba8"
 
 # Bokeh's Tabs widget uses its own shadow-DOM CSS classes (not the
@@ -2686,17 +2688,17 @@ try {
     }
 } catch(e) { console.error('[visplot theme] sidebar widgets failed:', e); }
 
-// Gear tab strip ("Panel A"/"Panel B") — previously had no light-mode
-// CSS defined anywhere and was never touched by this callback at all,
-// so it stayed dark regardless of mode (reported directly). Same
-// stylesheets[0].css swap pattern as the widgets loop above, just with
-// dedicated tab CSS since Bokeh's Tabs widget uses different shadow-DOM
-// classes (.bk-header/.bk-tab) than .bk-input/.bk-btn.
+// Each panel's gear column (issue #50; replaced the sidebar's gear tab
+// strip): its background follows the sidebar's.  Its widgets are in
+// `widgets` above.
 try {
-    if (tabs.stylesheets && tabs.stylesheets.length > 0) {
-        tabs.stylesheets[0].css = tabs_css;
+    for (const g of (gear_cols || [])) {
+        const s = Object.assign({}, g.styles);
+        s['background']  = light ? '#f8f8f0' : '#1e1e2e';
+        s['border-left'] = light ? '1px solid #ccc' : '1px solid #45475a';
+        g.styles = s;
     }
-} catch(e) { console.error('[visplot theme] gear tabs failed:', e); }
+} catch(e) { console.error('[visplot theme] gear columns failed:', e); }
 
 // Colormap histogram figures (added to fix a reported light-mode gap —
 // see _style_cmap_column's docstring). Deliberately dimmer than the
@@ -2790,8 +2792,8 @@ def kernel_code_check(remote) -> tuple:
 # "Save my defaults…" (issue 6) -------------------------------------------
 #
 # window.__cvSavePrefs(source, slot): what only the page knows -- the
-# layout buttons, Pin layout, the grid's controls, each panel's kind, gaps
-# and Pin, which panel's tab is open -- sent to _handle_save_prefs, which
+# layout buttons, Pin layout, the grid's controls, each panel's kind and
+# gaps, which panel's gear column is open -- sent to _handle_save_prefs, which
 # adds what Python has (theme, time labels, flag display), chooses the
 # panel (prefs.choose_panel) and writes the file.  The reply goes to the
 # notification line.  Values as the controls show them, before Plot too.
@@ -2800,18 +2802,23 @@ _SAVE_PREFS_JS = """
 window.__cvSavePrefs = function (source, slot, path) {
     const layouts = ['one', 'side', 'over', 'grid'];
     const order = ((order_src.data['order'] || [])[0] || [0, 1]).map(i => slot_ids[i]);
+    // the panel whose gear column is open (issue #50: the first in screen
+    // order when both are), not one hidden by the layout
     let open_slot = null;
-    if (gear_tabs.visible && gear_tabs.tabs.length > 0) {
-        const t = gear_tabs.tabs[gear_tabs.active] || gear_tabs.tabs[0];
-        for (const id of slot_ids) if (panels[id].tab === t) open_slot = id;
+    for (const id of order) {
+        const p = panels[id], g = p.gear;
+        const shown = (!p.rl && !p.sl) || (p.rl && p.rl.visible) || (p.sl && p.sl.visible);
+        if (open_slot == null && g && g.visible && shown) open_slot = id;
     }
     const ps = {};
     for (const id of slot_ids) {
         const p = panels[id], raster = !p.kind || p.kind.active === 0;
         const tg = raster ? p.rtg : p.stg, fg = raster ? p.rfg : p.sfg;
+        // pin: null -- the gear columns have no Pin (issue #50); Python
+        // keeps the value in use (_handle_save_prefs)
         ps[id] = {kind: raster ? 'raster' : 'scatter',
                   time_gaps: tg ? tg.value : null, freq_gaps: fg ? fg.value : null,
-                  pin: p.pin ? p.pin.active.length > 0 : null};
+                  pin: null};
     }
     const num = (w) => (w && w.value !== '' && w.value != null) ? Number(w.value) : null;
     const gui = {
@@ -2850,13 +2857,6 @@ if (row.visible) {
     // after Bokeh has laid out the row that was hidden
     requestAnimationFrame(() => requestAnimationFrame(reveal));
 }
-"""
-
-# The gear tab opened last (a change of tabs or of the active one), for the
-# app-level Save when no tab is open (prefs.choose_panel).
-_LAST_GEAR_JS = """
-const t = tabs.tabs[tabs.active];
-for (const [tab, id] of tab_slots) if (tab === t) window.__cvLastGearSlot = id;
 """
 
 # The companion output's two page-side rules (notebook_state_design.md,
@@ -3609,19 +3609,9 @@ window.__cvGridLayout = function (on) {
     grid_area.visible = !!on;
     plot_area.visible = !on;
     for (const p of grid_parts) p.visible = !!on;
-    // Panels A and B are not shown in Grid: their gear tabs (a pinned one
-    // stayed open, editing a panel off screen -- 2026-11-27) are hidden
-    // while it shows and come back, Pin as it was, when it is left.
-    // __cvGearTabsHidden also keeps the post-Plot code from showing them.
-    if (gear_tabs) {
-        if (on) {
-            window.__cvGearTabsHidden = true;
-            gear_tabs.visible = false;
-        } else if (window.__cvGearTabsHidden) {
-            window.__cvGearTabsHidden = false;
-            gear_tabs.visible = gear_tabs.tabs.length > 0;
-        }
-    }
+    // Panels A and B are not shown in Grid, nor their gear columns (issue
+    // #50: they are beside the panels, in the plot area, which is hidden);
+    // a column open when Grid is chosen is open again when it is left.
     if (!on) {
         // playback is the grid's: it stops when the grid is left
         for (const k in (window.__cvGrid || {})) if (window.__cvGrid[k].stop) window.__cvGrid[k].stop();
@@ -3895,7 +3885,184 @@ def parse_exprange(value) -> object:
 
 # Panel mode's status line (vispanel), px; its gear's width (step 4).
 _PANEL_STATUS_HEIGHT = 22
-_PANEL_GEAR_WIDTH = 330
+_PANEL_GEAR_WIDTH = 300
+
+# A panel's gear tool (issue #50, 2026-12-07; _build_gear_column): open or
+# close the panel's gear column.  Nothing is sent to Python -- the figure
+# beside it is only laid out narrower or wider, with its ranges as they
+# were, so it is not drawn again.  Opening notes the panel for "Save my
+# defaults…" (window.__cvLastGearSlot, prefs.choose_panel).  Args: col,
+# slot_id.
+_GEAR_TOGGLE_JS = """
+// visplot lays every figure out in both the Side by Side and the Over /
+// Under containers, so a toolbar tool has two views and one click runs this
+// twice (see _SUMMARY_JS): a second run within the click would close the
+// column it just opened.
+const now = performance.now();
+if (cb_obj.__cvLastRun != null && now - cb_obj.__cvLastRun < 1000) return;
+cb_obj.__cvLastRun = now;
+col.visible = !col.visible;
+if (col.visible) window.__cvLastGearSlot = slot_id;
+"""
+
+# Orphaned-twin guards (2026-09; see test_checkbox_guard.py and the comments
+# below): with no Bokeh server, a widget's model can get a second view that
+# is never rendered yet still receives property changes; Select,
+# RadioButtonGroup, DataTable, SlickGrid and CheckboxGroup each threw on
+# that.  Seen when the gear tabs were added to a Tabs widget on a gear click
+# (2026-09).  The gear columns that replaced the tabs (issue #50) are in the
+# page from the start, but they are laid out twice (the Side by Side and the
+# Over / Under containers), so the guards are kept: installed at page load
+# (_build_layout) and again by doPlot.  Defines
+# window.__cvInstallSelectViewGuard(); idempotent.
+_VIEW_GUARD_JS = """
+if (!window.__cvInstallSelectViewGuard) {
+    window.__cvInstallSelectViewGuard = function() {
+        // Part 4/5 (2026-09): generalized to also guard RadioButtonGroup
+        // and DataTable -- see gear_click_js's identical definition
+        // (kept here too for the idempotent-either-script-first reason
+        // above) for the full rationale on each.
+        // CheckboxGroup (2026-09): the per-axis colorize checklists and
+        // the info-display "Cursor readout" checkbox are CheckboxGroups
+        // inside dynamically-added gear tabs, so they get the same
+        // orphaned twin.  Unlike the guards below, this one CANNOT patch
+        // a prototype method that runs later: CheckboxGroupView's
+        // `active` handler is an arrow function created inside
+        // connect_signals() (Bokeh 3.10), and it iterates
+        // `enumerate(this._inputs)` -- _inputs is only assigned in
+        // render(), which the orphan never runs, so a click throws
+        // "undefined is not iterable".  What CAN be patched is
+        // connect_signals() itself: give every view a harmless empty
+        // _inputs BEFORE that handler exists (render() replaces it on
+        // the real view).  That has to happen before the tab is added,
+        // so this block is synchronous, not deferred like the ones
+        // below -- possible because the permanent sidebar's
+        // correlation CheckboxGroup is always rendered, so an instance
+        // to reach the shared prototype through always exists.
+        if (!window.__cvCheckboxGroupViewGuarded) {
+            try {
+                const findCbg = function(v) {
+                    if (v.model && v.model.type === 'CheckboxGroup') return v;
+                    if (v._child_views) {
+                        for (const c of v._child_views.values()) {
+                            const f = findCbg(c);
+                            if (f) return f;
+                        }
+                    }
+                    return null;
+                };
+                const roots0 = (window.Bokeh && Bokeh.index)
+                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
+                    : [];
+                let cbg = null;
+                for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
+                if (cbg) {
+                    const cproto = cbg.constructor.prototype;
+                    const orig_connect = cproto.connect_signals;
+                    cproto.connect_signals = function() {
+                        if (this._inputs == null) this._inputs = [];
+                        return orig_connect.apply(this, arguments);
+                    };
+                    window.__cvCheckboxGroupViewGuarded = true;
+                }
+            } catch (e) {
+                console.warn('[visplot] CheckboxGroup view guard not installed:', e);
+            }
+        }
+        if (window.__cvSelectViewGuarded && window.__cvRadioButtonGroupViewGuarded &&
+            window.__cvDataTableViewGuarded && window.__cvSlickGridStyleGuarded &&
+            window.__cvCheckboxGroupViewGuarded) return;
+        setTimeout(function() {
+            function findView(v, want_type, predicate) {
+                if (v.model && v.model.type === want_type &&
+                    (!predicate || predicate(v))) return v;
+                if (v._child_views) {
+                    for (const c of v._child_views.values()) {
+                        const found = findView(c, want_type, predicate);
+                        if (found) return found;
+                    }
+                }
+                return null;
+            }
+            const roots = (window.Bokeh && Bokeh.index)
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
+                : [];
+            if (!window.__cvSelectViewGuarded) {
+                let found = null;
+                for (let i = 0; i < roots.length; i++) {
+                    found = findView(roots[i], 'Select');
+                    if (found) break;
+                }
+                if (found) {
+                    const proto = found.constructor.prototype;
+                    const orig  = proto._update_value;
+                    proto._update_value = function() {
+                        if (!this.input_el) return;
+                        return orig.apply(this, arguments);
+                    };
+                    window.__cvSelectViewGuarded = true;
+                }
+            }
+            if (!window.__cvRadioButtonGroupViewGuarded) {
+                let found = null;
+                for (let i = 0; i < roots.length; i++) {
+                    found = findView(roots[i], 'RadioButtonGroup');
+                    if (found) break;
+                }
+                if (found) {
+                    const proto = found.constructor.prototype;
+                    const orig  = proto._update_active;
+                    proto._update_active = function() {
+                        if (!this._buttons) return;
+                        return orig.apply(this, arguments);
+                    };
+                    window.__cvRadioButtonGroupViewGuarded = true;
+                }
+            }
+            if (!window.__cvDataTableViewGuarded) {
+                let found = null;
+                for (let i = 0; i < roots.length; i++) {
+                    found = findView(roots[i], 'DataTable');
+                    if (found) break;
+                }
+                if (found) {
+                    const proto = found.constructor.prototype;
+                    const orig  = proto.updateSelection;
+                    proto.updateSelection = function() {
+                        if (!this.grid) return;
+                        return orig.apply(this, arguments);
+                    };
+                    const orig_render_table = proto._render_table;
+                    proto._render_table = function() {
+                        if (!this.wrapper_el) return;
+                        return orig_render_table.apply(this, arguments);
+                    };
+                    window.__cvDataTableViewGuarded = true;
+                }
+            }
+            if (!window.__cvSlickGridStyleGuarded) {
+                let found = null;
+                for (let i = 0; i < roots.length; i++) {
+                    found = findView(roots[i], 'DataTable', function(v) { return !!v.grid; });
+                    if (found) break;
+                }
+                if (found) {
+                    const proto = Object.getPrototypeOf(found.grid);
+                    const orig  = proto.getColumnCssRules;
+                    proto.getColumnCssRules = function(idx) {
+                        try {
+                            return orig.call(this, idx);
+                        } catch (e) {
+                            return {left: {style: {}}, right: {style: {}}};
+                        }
+                    };
+                    window.__cvSlickGridStyleGuarded = true;
+                }
+            }
+        }, 0);
+    };
+}
+"""
 
 
 class VisibilityPlotter:
@@ -5927,13 +6094,12 @@ class VisibilityPlotter:
         '''The page's snapshot and reattach (``_PAGE_REATTACH_JS``): an init
         script, after every other, with doPlot's own script for
         ``cvPlotResponse``.  The sources a snapshot carries: the screen
-        order, the gear tabs' saved titles (whole) and the tables' current
+        order and the tables' current
         iteration row (``iter_cur``, iteration_subset.py).'''
         figs = []
         for sl in self._slots:
             figs += [sl.raster.figure, sl.scatter.figure]
         sources = [[self._display_order_source, None]]
-        sources += [[src, None] for src in self._panel_title_state.values()]
         sources += [[src, ["iter_cur"]] for src in (self._spw_source, self._antenna_source,
                                                      self._baseline_source)]
         args = dict(self._plot_js_args, snap_figs=figs, snap_sources=sources,
@@ -6111,36 +6277,50 @@ class VisibilityPlotter:
                       snap_key=self._companion_key),
             description="panel page")
 
-    def _build_panel_gear(self):
-        """Panel mode's gear (step 4, 2026-12-05): slot A's tab of visplot's
-        gear -- the Raster / Scatter switch and each kind's settings (axes,
-        quantity, averaging, gaps, RMS windows, colorize, color scaling;
-        ``_build_raster_config_panel`` / ``_build_scatter_config_panel``)
-        -- with **Apply**, which sends ``{panels: {A: ...}}`` to
-        ``_handle_plot`` (the cell's selection stays: the message names
-        none) and draws the answer with ``cvApplyPanel``, and **Save my
-        defaults…**, which saves the panel group only (source
-        ``"standalone"``, prefs.assemble_save).  Returns ``(gear column,
-        gear button)``; the column starts hidden."""
-        slot = self._slots[0]
-        dark = self._dark()
+    def _build_gear_column(self, slot, dark, *, header, plot_btn, extra=(), tail=(),
+                           height=None):
+        """A panel's gear column (issue #50, 2026-12-07): the panel's
+        configuration beside its plot, opened and closed by the gear tool
+        in the panel's toolbar.  One builder for visplot
+        (one column per slot, beside that slot's panel; it replaced the
+        sidebar's gear tabs) and vispanel (its one panel), so the two
+        cannot drift apart.
+
+        Holds *plot_btn*, the Raster / Scatter switch and *extra* on one
+        top row; the
+        staged-changes note; each kind's settings (axes, quantity,
+        averaging, gaps, RMS windows, colorize, color scaling, info
+        display -- ``_build_raster_config_panel`` /
+        ``_build_scatter_config_panel``); then *tail*.  It stays open after
+        a Plot until the gear closes it (Darrell, 2026-12-07: like
+        vispanel; Pin, the panel's name and its close button dropped).
+        *header* names the panel in the gear tool's tooltip.  Opening or closing it never sends anything to Python:
+        the figure beside it is laid out narrower or wider, its ranges
+        unchanged, so nothing is drawn again.
+
+        Returns ``(column, rw, sw, kind_switch)``: *rw* / *sw* the raster
+        / scatter widget dicts, *kind_switch* the slot's pending kind."""
         if not hasattr(self, "_icon_btn_css"):          # _build_sidebar makes it in the app
             self._icon_btn_css = InlineStyleSheet(css=_ICON_BTN_CSS)
         raster_panel, rw = self._build_raster_config_panel(slot, dark)
         scatter_panel, sw = self._build_scatter_config_panel(slot, dark)
-        self._panel_axis_widgets = {slot.id: {"raster": rw, "scatter": sw}}
         for kind, w in (("raster", rw), ("scatter", sw)):
+            # Wired directly to this panel's own cursor / legend /
+            # colorbar Divs (info_panel.py).  A raster has no legend.
             obj = getattr(slot, kind)
             divs = {"cursor": obj._info_div, "colorbar": obj._colorbar_content}
             if kind == "scatter":
                 divs["legend"] = obj._legend_content
             wire_info_display(divs, w["info_selectors"])
+            # Cheap before a first render: colorbar_html() returns "" then.
             obj._update_colorbar()
             apply_info_defaults(divs, w["info_selectors"])
+
+        # The slot's pending kind: switching only shows the other kind's
+        # settings; Plot reads .active and changes the panel.
         kind_switch = RadioButtonGroup(labels=["Raster", "Scatter"],
                                        active=(0 if slot.kind == "raster" else 1),
                                        width=120, stylesheets=[dark])
-        self._panel_kind_switch = {slot.id: kind_switch}
         raster_panel.visible = (slot.kind == "raster")
         scatter_panel.visible = (slot.kind == "scatter")
         kind_switch.js_on_change("active", CustomJS(
@@ -6148,8 +6328,86 @@ class VisibilityPlotter:
             code="raster_panel.visible = (cb_obj.active === 0);"
                  "scatter_panel.visible = (cb_obj.active === 1);"))
 
-        # no dark sheet: it would hide button_type's green / orange (as Plot ▶)
-        apply_btn = Button(label="Apply", button_type="success", width=80)
+        # Raster/Scatter and the settings below are staged: nothing
+        # changes on screen until Plot is pressed.  Nothing said so, and a
+        # stakeholder clicking Raster concluded the control was broken.
+        note = Div(text="<i>Changes apply when you press "
+                        "<b>Plot &#9654;</b></i>",
+                   stylesheets=[dark], margin=(2, 0, 4, 5))
+        inner = _PANEL_GEAR_WIDTH - 16
+        col = column(
+            # One top row, no panel name and no close button (Darrell,
+            # 2026-12-07): Plot, then the Raster / Scatter switch, then any
+            # extras (visplot's Swap, which vispanel does not have).  The
+            # gear opens and closes the column.
+            row(plot_btn,
+                Tip(kind_switch, tooltip=self._tt("Switch this panel between raster and "
+                                                 "scatter (applied by Plot)")),
+                *extra, styles={"align-items": "center"}, width=inner),
+            note, raster_panel, scatter_panel, *tail,
+            width=_PANEL_GEAR_WIDTH, height=height, visible=False,
+            css_classes=["cv-gear"],
+            styles={"overflow-y": "auto", "overflow-x": "hidden", "padding": "4px 6px",
+                    "background": "#1e1e2e" if self._theme == "dark" else "#f5f5f5",
+                    "border-left": "1px solid #45475a"},
+            stylesheets=[dark])
+        # Every part keeps its own height and the column scrolls, as the
+        # app's sidebar (2026-10-08): Bokeh caps each child of a column at
+        # max-height: 100%, so with the column's fixed height the parts
+        # were squeezed and drawn over each other.
+        for child in col.children:
+            child.styles = {**dict(child.styles or {}), "max-height": "none"}
+        # for the Light / Dark toggle (_THEME_RESTYLE_JS: stylesheets[0])
+        self._gear_theme_widgets = list(getattr(self, "_gear_theme_widgets", [])) + [
+            kind_switch, note,
+            *[w for w in extra if getattr(w, "stylesheets", None)]]
+        # The gear is a toolbar tool, one per kind's figure; either opens
+        # and closes the same column.  The panel opened last is the one
+        # "Save my defaults…" prefers when none is open (prefs.choose_panel).
+        from bokeh.models import CustomAction
+        for kind_panel in (slot.raster, slot.scatter):
+            kind_panel.figure.add_tools(CustomAction(
+                icon=_GEAR_ICON_DATA_URI,
+                description=f"Configure {header}: axes, quantity, scaling, averaging",
+                callback=CustomJS(args=dict(col=col, slot_id=slot.id), code=_GEAR_TOGGLE_JS)))
+        # Keep this panel's plot toolbar shown while its gear column is
+        # open (Darrell, 2026-12-08): with compact_toolbar the toolbar
+        # auto-hides as soon as the mouse leaves the plot -- e.g. into the
+        # column -- which hid the gear that closes it.  Closing the column
+        # restores auto-hide.  On "visible" so every way of opening it
+        # (the gear, Plot's cvOpenGear, a restored page) is covered.
+        col.js_on_change("visible", CustomJS(
+            args=dict(col=col, compact=bool(self._compact_toolbar),
+                      toolbars=[slot.raster.figure.toolbar, slot.scatter.figure.toolbar]),
+            code="for (const t of toolbars) t.autohide = compact && !col.visible;"))
+        return col, rw, sw, kind_switch
+
+    def _build_panel_gear(self):
+        """Panel mode's gear (step 4, 2026-12-05; the shared
+        ``_build_gear_column`` since 2026-12-07) with **Plot ▶**, which
+        sends ``{panels: {A: ...}}`` to ``_handle_plot`` (the cell's
+        selection stays: the message names none) and draws the answer
+        with ``cvApplyPanel``, and **Save my defaults…**, which saves the
+        panel group only (source ``"standalone"``, prefs.assemble_save).
+        Returns the gear column; it starts hidden."""
+        slot = self._slots[0]
+        dark = self._dark()
+        # no dark sheet: it would hide button_type's green / orange
+        # Called Plot ▶ as visplot's (2026-12-07; was "Apply"): the same
+        # button in both, sending the same payload (_PANEL_PAYLOAD_JS).
+        apply_btn = Button(label="Plot \u25b6", button_type="success", width=72)
+        save_btn = Button(label="Save my defaults\u2026", width=150, stylesheets=[dark])
+        path_input = TextInput(value=str(self._prefs_file_in_use()), title="Save to",
+                               sizing_mode="stretch_width", stylesheets=[dark])
+        save_go = Button(label="Save", width=60, stylesheets=[dark])
+        save_row = column(path_input, save_go, visible=False, sizing_mode="stretch_width")
+        fig_h = int(getattr(self._panel_view_panel().figure, "height", None) or 500)
+        gear_col, rw, sw, kind_switch = self._build_gear_column(
+            slot, dark, header="Panel", plot_btn=apply_btn,
+            tail=(save_btn, save_row), height=fig_h)
+        self._panel_axis_widgets = {slot.id: {"raster": rw, "scatter": sw}}
+        self._panel_kind_switch = {slot.id: kind_switch}
+
         # the widgets the page reads (the dicts also hold Python-only objects)
         rw = {k: rw[k] for k in ("y_sel", "x_sel", "q_sel", "avg_sel", "detrend_sel",
                                  "twin_sel", "cwin_sel", "border_sel", "bcombine_sel",
@@ -6179,11 +6437,6 @@ class VisibilityPlotter:
                   + _PANEL_APPLY_JS)))
         self._attach_panel_pending(apply_btn, kind_switch, rw, sw)
 
-        save_btn = Button(label="Save my defaults\u2026", width=150, stylesheets=[dark])
-        path_input = TextInput(value=str(self._prefs_file_in_use()), title="Save to",
-                               sizing_mode="stretch_width", stylesheets=[dark])
-        save_go = Button(label="Save", width=60, stylesheets=[dark])
-        save_row = column(path_input, save_go, visible=False, sizing_mode="stretch_width")
         save_btn.js_on_event("button_click", CustomJS(
             args=dict(row=save_row, path_input=path_input), code=_SAVE_PREFS_OPEN_JS))
         save_go.js_on_event("button_click", CustomJS(
@@ -6191,31 +6444,6 @@ class VisibilityPlotter:
                       kind_switch=kind_switch, rw=rw, sw=sw, path_input=path_input,
                       status_div=self._status_div),
             code=_PANEL_SAVE_PREFS_JS))
-
-        fig_h = int(getattr(self._panel_view_panel().figure, "height", None) or 500)
-        gear_col = column(
-            row(apply_btn, kind_switch), raster_panel, scatter_panel, save_btn, save_row,
-            width=_PANEL_GEAR_WIDTH, height=fig_h, visible=False,
-            styles={"overflow-y": "auto", "padding": "4px 6px",
-                    "background": "#1e1e2e" if self._theme == "dark" else "#f5f5f5",
-                    "border-left": "1px solid #45475a"},
-            stylesheets=[dark])
-        # Every part keeps its own height and the column scrolls, as the
-        # app's sidebar (2026-10-08): Bokeh caps each child of a column at
-        # max-height: 100%, so with the column's fixed height the parts
-        # were squeezed and Save drawn over the scatter settings.
-        for child in gear_col.children:
-            child.styles = {**dict(child.styles or {}), "max-height": "none"}
-        # The gear is a toolbar tool, as in visplot (2026-12-06: a button
-        # by the status line, under the colorbar, went unseen).  One per
-        # kind's figure; either opens and closes the same column.
-        from bokeh.models import CustomAction
-        for kind_panel in (slot.raster, slot.scatter):
-            kind_panel.figure.add_tools(CustomAction(
-                icon=_GEAR_ICON_DATA_URI,
-                description="Configure this panel: axes, quantity, scaling, averaging",
-                callback=CustomJS(args=dict(col=gear_col),
-                                  code="col.visible = !col.visible;")))
         return gear_col
 
     def _attach_panel_pending(self, apply_btn, kind_switch, rw, sw) -> None:
@@ -7655,11 +7883,11 @@ for (const dt of other.tools) {
         written and where, or why not."""
         from .prefs import PrefError
         gui = msg.get("gui") or {}
-        if msg.get("source") == "standalone":
-            # vispanel's gear has no Pin: keep the value in use
-            for p in (gui.get("panels") or {}).values():
-                if isinstance(p, dict) and p.get("pin") is None:
-                    p["pin"] = self._prefs.get("panel", "gear_pin")
+        # The gear columns have no Pin (issue #50, 2026-12-07; vispanel's
+        # never had one): a page sends pin null, and the value in use is kept.
+        for p in (gui.get("panels") or {}).values():
+            if isinstance(p, dict) and p.get("pin") is None:
+                p["pin"] = self._prefs.get("panel", "gear_pin")
         try:
             plan, path = self._save_prefs_now(str(msg.get("source", "app")), msg.get("slot"),
                                               gui, msg.get("path") or None)
@@ -8811,10 +9039,10 @@ if (!window.__cvPlotPending) {
 window.__cvPlotBtn = plot_btn;
 window.__cvPlotPending(true);
 """)
-        # Not data or panel settings: the layout buttons and the tabs'
-        # Pin checkboxes act at once.
+        # Not data or panel settings: the layout buttons act at once, and
+        # the gear columns are containers, not controls.
         skip = {"status_div", "notify_div", "plot_btn", "reload_btn", "sidebar",
-                "toggle_btn", "gear_tabs", "layout_rbg", "panel_a_pin", "panel_b_pin"}
+                "toggle_btn", "layout_rbg", "panel_a_gear", "panel_b_gear"}
         seen = set()
         # The grid's tab (gridplot G3) is staged like a gear tab.
         items = list(js_args.items()) + [
@@ -9413,9 +9641,10 @@ setTimeout(function () {
     def _wire_save_prefs(self) -> None:
         """The "Save my defaults…" button (issue 6): one page function,
         ``window.__cvSavePrefs(source, slot)``, gathers what only the page
-        knows and sends it to ``_handle_save_prefs``.  The gear tabs also
-        note which panel's tab was opened last (``__cvLastGearSlot``),
-        which the app-level button prefers when no tab is open."""
+        knows and sends it to ``_handle_save_prefs``.  The gear tools also
+        note which panel's gear column was opened last
+        (``__cvLastGearSlot``), which the app-level button prefers when no
+        column is open."""
         from bokeh.models import CustomJS
         slot_ids = [sl.id for sl in self._slots]
         panels = {}
@@ -9425,8 +9654,8 @@ setTimeout(function () {
             panels[sl.id] = {"kind": self._panel_kind_switch[sl.id],
                              "rtg": r.get("tgaps_sel"), "rfg": r.get("fgaps_sel"),
                              "stg": sc.get("tgaps_sel"), "sfg": sc.get("fgaps_sel"),
-                             "pin": self._panel_pin.get(sl.id),
-                             "tab": self._panel_tabpanels[sl.id]}
+                             "gear": self._panel_gear_cols[sl.id],
+                             "rl": sl.raster.layout, "sl": sl.scatter.layout}
         gw = getattr(self._grid_view, "widgets", None) or {}
         rows, cols, scale = (gw.get("shape") or [None, None, None])[:3]
         _play, speed, loop = (gw.get("play") or [None, None, None])[:3]
@@ -9434,17 +9663,14 @@ setTimeout(function () {
             code=_SAVE_PREFS_JS,
             args={"ctrl": self._pipe["control"], "ids": self._ids,
                   "notify_div": self._notify_div, "layout_rbg": self._layout_rbg,
-                  "pin_layout_cb": self._pin_layout_cb, "gear_tabs": self._gear_tabs,
+                  "pin_layout_cb": self._pin_layout_cb,
                   "order_src": self._display_order_source, "slot_ids": slot_ids,
                   "panels": panels, "g_rows": rows, "g_cols": cols, "g_scale": scale,
                   "g_color": gw.get("color"), "g_speed": speed, "g_loop": loop,
                   "path_input": self._save_prefs_path},
             description="save preferences")
-        last = CustomJS(args={"tabs": self._gear_tabs,
-                              "tab_slots": [[self._panel_tabpanels[i], i] for i in slot_ids]},
-                        code=_LAST_GEAR_JS)
-        self._gear_tabs.js_on_change("active", last)
-        self._gear_tabs.js_on_change("tabs", last)
+        # The panel whose gear was opened last (window.__cvLastGearSlot) is
+        # noted by the gear tool itself (_GEAR_TOGGLE_JS).
         # the sidebar's button opens the path row; its Save saves there.
         # Opened at the bottom of the sidebar the row would be out of sight
         # (2026-11-30): once laid out, it is scrolled into view and the path
@@ -9673,7 +9899,6 @@ html, body { height: 100%; margin: 0; }
             code=_GRID_LAYOUT_JS,
             args=dict(self._grid_restore_args, grid_area=self._grid_area,
                       grid_container=self._grid_container, plot_area=plot_area,
-                      gear_tabs=self._gear_tabs,
                       grid_parts=[self._grid_section, self._grid_nav, self._grid_readout]),
             description="grid layout",
         )
@@ -9697,6 +9922,12 @@ html, body { height: 100%; margin: 0; }
         self._app_context.add_init_script(
             code=_CV_SET_BUSY_JS,
             description="busy cursor helper",
+        )
+        # The orphaned-twin view guards (_VIEW_GUARD_JS) from the start:
+        # the gear columns (issue #50) are in the page from load.
+        self._app_context.add_init_script(
+            code=_VIEW_GUARD_JS + "window.__cvInstallSelectViewGuard();",
+            description="view guards",
         )
         body = row(
             sidebar_col, plot_area, self._grid_area,
@@ -11027,36 +11258,9 @@ if (!r.ok) {
         # any effect once Chunk 1 landed, while the gear-driven per-slot
         # panels correctly drove Plot ▶.
 
-        # ---- Group 3 piece 1: gear/Tabs skeleton (built here, before
-        # self._sidebar_col, so it can be included directly in that
-        # column's children like every other sidebar section — no
-        # post-construction .children mutation, matching this method's
-        # existing pattern). One TabPanel per self._slots entry (placeholder
-        # content only — no Kind selector, no wiring to
-        # _activate_slot_kind() yet, that's a later Stage 1c increment).
-        # Hidden by default; a gear click (added further below, once
-        # toggle_btn exists) reveals it and activates that slot's tab. Per
-        # decision 9 (see visplot-grid-iteration-notes.md): one TabPanel
-        # pre-built per slot, not a shared retargeted drawer, so each
-        # slot's in-progress config is preserved when switching away and
-        # back, via Bokeh's native inactive-tab state retention.
-        _tabs_dark = InlineStyleSheet(css=_DARK_TABS_CSS)
-        # ---- Revised 2026-07-31: Tabs widget starts genuinely empty -------
-        # (tabs=[]), not pre-populated with both slots' TabPanels. Per
-        # feedback: pre-populating both meant the *header strip* always
-        # showed both "Panel A"/"Panel B" labels the moment either gear was
-        # clicked, even for the slot the user never asked to touch — the
-        # gear tool wasn't actually narrowing what's revealed, just
-        # toggling one shared widget's overall visibility. Each gear now
-        # injects only its own (still singly-instantiated, never rebuilt)
-        # TabPanel into tabs.tabs on click — see the gear CustomJS below.
-        self._gear_tabs = Tabs(
-            tabs=[],
-            active=0,
-            visible=False,
-            width=_SIDEBAR_WIDTH_COL,
-            stylesheets=[_tabs_dark],
-        )
+        # The panels' configuration (the gear) is no longer in the sidebar:
+        # since issue #50 (2026-12-07) each panel's gear column sits beside
+        # its plot, as in vispanel (_build_gear_column, built further below).
 
         # ---- Assemble sidebar column --------------------------------------- #
         # css_classes enables light-mode switching via a CSS class toggle
@@ -11123,14 +11327,8 @@ if (!r.ok) {
             antenna_col, baseline_col, time_inp, uv_inp,
             # "Axes" header removed (Group 3 piece 2, 2026-07-31) along
             # with self._raster_axis_section/_scatter_axis_section that
-            # used to sit under it — axis controls now live inside each
-            # tab's per-slot config panel instead. self._gear_tabs is
-            # hidden by default, so a lone "Axes" label with nothing
-            # visibly under it would have looked broken rather than just
-            # collapsed.
-            # Flagging BEFORE the gear tabs: the tabs grow when a panel's
-            # configuration is opened, and anything laid out after them was
-            # drawn on top of the expanded tab content.
+            # used to sit under it — axis controls now live in each
+            # panel's gear column, beside the panel (issue #50).
             *([self._flags.build_widgets(self._pipe["flag"], self._ids["flag"],
                                          section=_section("Flagging"),
                                          width=_SIDEBAR_WIDTH,
@@ -11142,7 +11340,6 @@ if (!r.ok) {
             self._hover(_time_labels_col, "time_labels"),
             self._hover(self._save_prefs_btn, "save_prefs_app"),
             self._save_prefs_row,
-            self._gear_tabs,
             width       = _SIDEBAR_WIDTH_COL,
             visible     = True,
             sizing_mode = "stretch_height",
@@ -11210,488 +11407,44 @@ btn.label        = collapsing ? '⟩' : '⟨';
             self._sidebar_col.visible = False
             toggle_btn.label = "⟩"
 
-        # ---- Stage 1c increment 1 (continued): gear/Tabs/Cancel ------------
+        # ---- Each panel's gear column (issue #50, 2026-12-07) ---------------
         #
-        # Revised 2026-07-31 (second pass), per feedback on the "[Panel X] "
-        # prefix version: that prefix collided visually with this app's own
-        # existing title convention, which already uses square brackets for
-        # axis info (e.g. "Amplitude [Time vs Channel] pol=XX") — stacking
-        # "[Panel A]" in front of that read as two unrelated uses of the
-        # same bracket notation. It was also not attention-grabbing enough
-        # given the title is otherwise unstyled black-on-dark text.
+        # Was a tab per panel in a Tabs widget at the bottom of this
+        # sidebar ("Panel A" / "Panel B"), added on a gear click, with the
+        # panel's title turned red while it was open and Pin to keep it
+        # open after Plot.  Now each panel's configuration is a column
+        # beside its own plot (_build_gear_column, shared with vispanel),
+        # which the gear opens and closes and which stays open until it is
+        # closed (Darrell, 2026-12-07: no Pin, no red title -- the column
+        # beside the panel says which panel it configures).  Its Plot ▶
+        # is the toolbar's: the same CustomJS (attached in _build_toolbar,
+        # where it is made) and the same look (mirrored there).  The
+        # columns are laid out beside the panels in _build_plot_area.
         #
-        # Replaced with: on gear click, the figure's title is fully
-        # *replaced* (not prefixed) with a plain "Panel A"/"Panel B" label
-        # in a distinct red (_EDIT_TITLE_COLOR, reusing the same accent this
-        # file already uses for the raster axis-conflict warning, so it's
-        # not a new ad hoc color). Bokeh's Title annotation is plain
-        # text — it does not support per-substring rich/HTML styling — so a
-        # full-title color change is the most expressive signal actually
-        # available here; a real risk (colorblind users, grayscale
-        # screenshots) if this were the *only* signal, but it isn't: the
-        # panel identity is still spelled out as literal text, not
-        # color-only.
-        #
-        # A user who starts editing a panel is now explicitly in an
-        # unfinished state for that panel until either a successful Plot ▶
-        # (see doPlot() below) or the new Cancel button inside each tab,
-        # which restores that slot's original title text+color and removes
-        # its tab, "as if the gear had never been clicked."
-        #
-        # Cross-callback shared state: each slot gets its own small
-        # ColumnDataSource (self._panel_title_state[slot.id]) holding the
-        # pre-edit title text+color, written once by the gear click and
-        # read by both Cancel and doPlot()'s success handler — same
-        # cross-callback-state idiom already used elsewhere in this class
-        # (e.g. _state_source for FlagTool). A plain Python dict would not
-        # be shared live across separately-serialized CustomJS callbacks;
-        # a ColumnDataSource is an actual client-side model instance, so
-        # mutations by one callback are visible to the others.
-        self._panel_title_state = {}
-        self._panel_tabpanels   = {}
-        # Group 3 (added 2026-07-31): per-slot, per-kind config panels.
-        # self._panel_axis_widgets[slot.id][kind] -> dict of widget refs
-        # (y_sel/x_sel/q_sel/conflict_div/cmap_widgets for raster;
-        # x_sel/y_sel/cmap_widgets for scatter) — read at Plot-press time
-        # by _handle_plot()'s rewrite (piece 3, not yet built). Keyed by
-        # slot.id, not named _a/_b attributes, so this scales to more than
-        # two slots without restructuring — same convention as
-        # self._panel_title_state/self._panel_tabpanels above.
-        # self._panel_kind_switch[slot.id] -> that slot's Raster/Scatter
-        # RadioButtonGroup; its .active value at Plot-press time is the
-        # slot's "pending kind" — no separate tracking variable needed,
-        # since the switch only ever changes which config panel is
-        # visible (client-side, no comm) until Plot ▶ reads it.
+        # self._panel_axis_widgets[slot.id][kind] -> that slot's widget
+        # dicts, read by doPlot; self._panel_kind_switch[slot.id] -> its
+        # Raster / Scatter switch (the pending kind, read at Plot).
         self._panel_axis_widgets = {}
         self._panel_kind_switch  = {}
-        # self._panel_pin[slot.id] -> that tab's "Pin" CheckboxGroup
-        # (2026-10-11): ticked, a successful Plot leaves the tab open.
-        self._panel_pin          = {}
-        # Swap buttons — one per tab (added 2026-08-03). A plain list, not
-        # a dict, since neither swap_js's logic nor the later
-        # side_container/over_container patching care which slot's tab a
-        # given button lives in — both buttons do the identical thing.
+        self._panel_gear_cols    = {}
+        self._gear_plot_btns     = []
+        # Swap buttons -- one per gear column (added 2026-08-03).  Both do
+        # the identical thing; side_container / over_container are patched
+        # into their CustomJS after _build_plot_area.
         self._swap_btns = []
         self._swap_js_objects = []
 
-        gear_click_js = """
-// Shared with switchToTab() below (a separate, non-concatenated
-// CustomJS string, hence defined as a global rather than a local
-// function) -- see the 2026-09 tabs-orphan investigation notes at this
-// function's only call site in this script for the full mechanism and
-// why this is the right fix rather than another timing workaround.
-if (!window.__cvInstallSelectViewGuard) {
-    window.__cvInstallSelectViewGuard = function() {
-        // Part 4 (2026-09), found via a real forEach crash: the same
-        // orphaned-twin problem this guard exists for also hits
-        // RadioButtonGroup, not just Select -- colorize_controls()
-        // puts one inside a dynamically-added gear tab for the first
-        // time, and Bokeh's RadioButtonGroupView._update_active() does
-        // `this._buttons.forEach(...)` with no existence check, same
-        // shape as the pre-guard Select crash on a missing input_el.
-        //
-        // Part 5 (2026-09), found via real SlickGrid crashes when
-        // checking a category checklist box: the SAME orphaned-twin
-        // problem hits DataTable too, in TWO distinct ways -- see the
-        // two DataTable-specific blocks below for each one's own
-        // rationale. colorize_controls()'s per-axis checklist tables
-        // are this app's first DataTables living inside a dynamically-
-        // added gear tab (the permanent sidebar's own SPW table is
-        // never inside one, which is why it never hit this).
-        //
-        // Independent flags (not one) so whichever widget type has an
-        // instance available on a given call gets patched now, and the
-        // others still get a chance on a later call -- a fresh scatter
-        // panel can add a RadioButtonGroup/DataTable before any Select
-        // has rendered, or vice versa on a raster-only panel.
-        // CheckboxGroup (2026-09): the per-axis colorize checklists and
-        // the info-display "Cursor readout" checkbox are CheckboxGroups
-        // inside dynamically-added gear tabs, so they get the same
-        // orphaned twin.  Unlike the guards below, this one CANNOT patch
-        // a prototype method that runs later: CheckboxGroupView's
-        // `active` handler is an arrow function created inside
-        // connect_signals() (Bokeh 3.10), and it iterates
-        // `enumerate(this._inputs)` -- _inputs is only assigned in
-        // render(), which the orphan never runs, so a click throws
-        // "undefined is not iterable".  What CAN be patched is
-        // connect_signals() itself: give every view a harmless empty
-        // _inputs BEFORE that handler exists (render() replaces it on
-        // the real view).  That has to happen before the tab is added,
-        // so this block is synchronous, not deferred like the ones
-        // below -- possible because the permanent sidebar's
-        // correlation CheckboxGroup is always rendered, so an instance
-        // to reach the shared prototype through always exists.
-        if (!window.__cvCheckboxGroupViewGuarded) {
-            try {
-                const findCbg = function(v) {
-                    if (v.model && v.model.type === 'CheckboxGroup') return v;
-                    if (v._child_views) {
-                        for (const c of v._child_views.values()) {
-                            const f = findCbg(c);
-                            if (f) return f;
-                        }
-                    }
-                    return null;
-                };
-                const roots0 = (window.Bokeh && Bokeh.index)
-                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                    : [];
-                let cbg = null;
-                for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
-                if (cbg) {
-                    const cproto = cbg.constructor.prototype;
-                    const orig_connect = cproto.connect_signals;
-                    cproto.connect_signals = function() {
-                        if (this._inputs == null) this._inputs = [];
-                        return orig_connect.apply(this, arguments);
-                    };
-                    window.__cvCheckboxGroupViewGuarded = true;
-                }
-            } catch (e) {
-                console.warn('[visplot] CheckboxGroup view guard not installed:', e);
-            }
-        }
-        if (window.__cvSelectViewGuarded && window.__cvRadioButtonGroupViewGuarded &&
-            window.__cvDataTableViewGuarded && window.__cvSlickGridStyleGuarded &&
-            window.__cvCheckboxGroupViewGuarded) return;
-        // Deferred: the just-added tab's views build asynchronously
-        // (Bokeh's own lazy_initialize()/build_views() are awaited
-        // internally), so none may exist yet at the point this is
-        // called. A macrotask boundary (setTimeout 0) runs after any
-        // pending view-construction microtasks/promises have settled,
-        // by which point at least the one view that WILL render must
-        // already exist for the user to have anything to click.
-        setTimeout(function() {
-            function findView(v, want_type, predicate) {
-                if (v.model && v.model.type === want_type &&
-                    (!predicate || predicate(v))) return v;
-                if (v._child_views) {
-                    for (const c of v._child_views.values()) {
-                        const found = findView(c, want_type, predicate);
-                        if (found) return found;
-                    }
-                }
-                return null;
-            }
-            const roots = (window.Bokeh && Bokeh.index)
-                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                : [];
-            if (!window.__cvSelectViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'Select');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_value;
-                    proto._update_value = function() {
-                        // The orphaned twin every Select-containing tab
-                        // gets the first time it's added to a Tabs widget
-                        // (unavoidable in this no-Bokeh-server app -- see
-                        // the full explanation at the call site below)
-                        // never attaches to the DOM, so it has no
-                        // input_el. It's otherwise harmless -- the view
-                        // that DOES render always re-syncs via its own
-                        // render() -- this guard just stops Bokeh's
-                        // default _update_value() from assuming input_el
-                        // exists unconditionally.
-                        if (!this.input_el) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvSelectViewGuarded = true;
-                }
-            }
-            if (!window.__cvRadioButtonGroupViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'RadioButtonGroup');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_active;
-                    proto._update_active = function() {
-                        // Same rationale as the Select guard above --
-                        // the orphaned twin's render() never ran, so
-                        // _buttons (populated there) is still
-                        // undefined when a property change tries to
-                        // sync it.
-                        if (!this._buttons) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvRadioButtonGroupViewGuarded = true;
-                }
-            }
-            if (!window.__cvDataTableViewGuarded) {
-                // Any DataTableView instance at all works here -- this
-                // patches the shared constructor prototype, not the
-                // specific instance found, so it doesn't matter whether
-                // THIS one is itself an orphaned twin (unlike the
-                // SlickGrid block below, which needs a instance whose
-                // own .grid is real).
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto.updateSelection;
-                    proto.updateSelection = function() {
-                        // Confirmed via Bokeh 3.10's actual shipped
-                        // bokeh-tables.js: updateSelection() ends with
-                        // `this.grid.setSelectedRows([...])`, with no
-                        // existence check on this.grid -- the orphaned
-                        // twin's render() (where `this.grid = new
-                        // SlickGrid(...)` happens) never ran, so a
-                        // ColumnDataSource.selected change (checking a
-                        // checklist box) tries to sync a grid that was
-                        // never built: "Cannot read properties of
-                        // undefined (reading 'setSelectedRows')" --
-                        // exactly the reported crash. The real, rendered
-                        // twin always has its own working .grid and
-                        // re-syncs correctly; this guard only silences
-                        // the orphan's attempt.
-                        if (!this.grid) return;
-                        return orig.apply(this, arguments);
-                    };
-                    // Second, independent crash on the same class of
-                    // bug, found one round later (Part 5 addendum):
-                    // "SlickGrid requires a valid container, undefined
-                    // does not exist in the DOM." Confirmed via the
-                    // same bokeh-tables.js: render() sets
-                    // this.wrapper_el unconditionally, but
-                    // _after_render() (a separate Bokeh lifecycle hook)
-                    // calls _render_table(), which constructs
-                    // `new SlickGrid(this.wrapper_el, ...)` --
-                    // this.wrapper_el is undefined on the orphaned twin,
-                    // so this throws INSIDE the SlickGrid constructor
-                    // itself, before there is even a `this.grid` for
-                    // the updateSelection guard above to check. Same
-                    // fix shape: skip building the grid entirely for
-                    // an instance that was never given a real wrapper
-                    // element; the real, rendered twin is unaffected.
-                    const orig_render_table = proto._render_table;
-                    proto._render_table = function() {
-                        if (!this.wrapper_el) return;
-                        return orig_render_table.apply(this, arguments);
-                    };
-                    window.__cvDataTableViewGuarded = true;
-                }
-            }
-            if (!window.__cvSlickGridStyleGuarded) {
-                // Needs an instance whose OWN .grid is real (not an
-                // orphaned twin) -- this reaches into SlickGrid's own
-                // prototype (a third-party library bundled inside
-                // Bokeh, accessed via view.grid, not a Bokeh model/view
-                // itself), which only exists on an instance that
-                // actually finished constructing one.
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable', function(v) { return !!v.grid; });
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = Object.getPrototypeOf(found.grid);
-                    const orig  = proto.getColumnCssRules;
-                    proto.getColumnCssRules = function(idx) {
-                        // Confirmed via Bokeh 3.10's actual shipped
-                        // bokeh-tables.js: SlickGrid caches a <style>
-                        // element it created and injected into
-                        // (this._options.shadowRoot || document.head) at
-                        // grid-construction time, then later looks it up
-                        // again via (this._options.shadowRoot ||
-                        // document).styleSheets -- throwing "SlickGrid
-                        // Cannot find stylesheet." if it's missing. An
-                        // orphaned twin's shadow root gets discarded
-                        // once the real view takes over, but something
-                        // (a resize/layout pass) still runs this lookup
-                        // against the orphan's now-stale shadowRoot
-                        // reference, which no longer resolves to
-                        // anything in the current document. Column CSS
-                        // rules are only used for frozen-column border
-                        // positioning, which this app's checklist tables
-                        // never use -- a harmless empty fallback lets
-                        // the layout pass finish instead of throwing.
-                        try {
-                            return orig.call(this, idx);
-                        } catch (e) {
-                            return {left: {style: {}}, right: {style: {}}};
-                        }
-                    };
-                    window.__cvSlickGridStyleGuarded = true;
-                }
-            }
-        }, 0);
-    };
-}
-
-const idx = tabs.tabs.indexOf(my_panel);
-if (idx === -1) {
-    // First time opening this round: remember the real title text+color
-    // so Cancel can fully undo this. (A successful Plot needs only the
-    // color restored — Python already resends fresh title *text* on
-    // success, see doPlot() below.)
-    //
-    // Also remember WHICH KIND was actually clicked (added 2026-08-02,
-    // fixing a bug found during testing): if the user changes the
-    // Raster/Scatter switch within this same open tab before pressing
-    // Plot, the switch takes effect at Plot time, but the figure that
-    // was actually reddened here is whichever one *this* gear instance
-    // is bound to — which may no longer match whatever kind ends up
-    // active after the Plot press. The success handler needs to restore
-    // color on the figure that was actually edited, not guess from the
-    // post-Plot kind.
-    orig_source.data['text']  = [fig.title != null ? fig.title.text : null];
-    orig_source.data['color'] = [fig.title != null ? fig.title.text_color : null];
-    orig_source.data['kind']  = [kind];
-    orig_source.change.emit();
-
-    if (fig.title != null) {
-        fig.title.text       = panel_label;
-        fig.title.text_color = edit_color;
-        // Explicit emit — same idiom as r_img_src.change.emit() elsewhere
-        // in this file: property assignment alone doesn't reliably force
-        // a repaint in every case here (no Bokeh server driving this).
-        fig.title.change.emit();
-    }
-    // Figure-level emit too, added alongside the Cancel-path fix attempt
-    // for consistency — see cancel_click_js for the reasoning.
-    fig.change.emit();
-
-    // 2026-09 investigation, resolved: this always builds TWO views for
-    // every widget in a tab's subtree the first time that tab's
-    // TabPanel is added to tabs.tabs (confirmed via SelectView.
-    // initialize/render instrumentation against a REAL gear-tool click
-    // -- three different timing-based workarounds tried here first
-    // (setv() batching, deferring active, deferring the entire
-    // mutation) ALL failed to prevent it, because it isn't a timing
-    // race at all. Root confirmed cause: this app has no Bokeh server,
-    // so every panel/kind widget combination must exist from
-    // construction time -- there's no other opportunity to create
-    // them later on demand. Bokeh's TabsView reliably builds two views
-    // for a TabPanel's subtree the first time it's added, via two
-    // independent internal listeners (one direct, one via a
-    // "transitive change" dependency path) -- this is simply how
-    // Bokeh handles a previously-detached, pre-existing model entering
-    // an active view tree in this no-server architecture, not
-    // something fixable by sequencing this code differently.
-    //
-    // The second (orphaned) view is otherwise completely harmless --
-    // it never attaches to the DOM, never becomes visible, and the
-    // view that DOES render always calls _update_value() again from
-    // its own render(), so nothing goes out of sync. The ONLY problem
-    // is SelectView._update_value() unconditionally assuming
-    // this.input_el exists, with no guard for the orphaned case --
-    // confirmed live (via prototype instrumentation against a real
-    // gear click + real axis change) that guarding just that one
-    // method fully resolves the crash. See __cvInstallSelectViewGuard()
-    // defined once, above.
-    window.__cvInstallSelectViewGuard();
-    tabs.tabs = tabs.tabs.concat([my_panel]);
-    tabs.active = tabs.tabs.length - 1;
-} else {
-    // Already open — just bring it to front, don't rebuild/reset it.
-    tabs.active = idx;
-}
-tabs.visible = true;
-
-if (!sidebar.visible) {
-    sidebar.visible  = true;
-    toggle_btn.label = '⟨';
-}
-
-// Scroll the sidebar so the revealed Tabs widget is actually visible,
-// rather than appearing off-screen at whatever scroll position the user
-// happened to be at (reported: gear click while scrolled to the bottom
-// of the global axis sections left only a sliver of the tab visible).
-// The Tabs widget is the last child of the sidebar column, so scrolling
-// to the container's full scrollHeight puts it in view. Deferred via
-// setTimeout — same reasoning as the Cancel-button title fix earlier:
-// the DOM hasn't reflowed to reflect tabs.visible=true yet in this same
-// synchronous tick, so scrollHeight read right now would be stale.
-//
-// Revised: a plain document.querySelector('.cv-sidebar') reportedly found
-// nothing (no visible effect at all, consistent with the `if (sidebarEl)`
-// guard silently skipping). Bokeh 3.x commonly renders each root's content
-// inside a Shadow DOM for style encapsulation, which a plain top-level
-// querySelector cannot see across — it returns null rather than erroring,
-// so the failure was silent. __cvFindEl recursively searches into every
-// shadow root it finds instead of assuming everything is in the light DOM.
-setTimeout(function() {
-    function __cvFindEl(root, selector) {
-        const found = root.querySelector(selector);
-        if (found) return found;
-        const all = root.querySelectorAll('*');
-        for (let i = 0; i < all.length; i++) {
-            if (all[i].shadowRoot) {
-                const inner = __cvFindEl(all[i].shadowRoot, selector);
-                if (inner) return inner;
-            }
-        }
-        return null;
-    }
-    const sidebarEl = __cvFindEl(document, '.cv-sidebar');
-    if (sidebarEl) {
-        sidebarEl.scrollTop = sidebarEl.scrollHeight;
-    }
-}, 0);
-"""
-        cancel_click_js = """
-if (fig.title != null) {
-    fig.title.text       = orig_source.data['text'][0];
-    fig.title.text_color = orig_source.data['color'][0];
-    fig.title.change.emit();
-}
-fig.change.emit();
-
-// Defer the tabs.tabs removal to the next tick (added after title-emit
-// alone made no difference). Gear's title-set is immediately followed by
-// tabs.tabs.concat(...) (adding a tab) and renders fine; Cancel's is
-// immediately followed by tabs.tabs.filter(...) (removing one) and does
-// not, until something else (mouse movement) forces a later repaint. The
-// difference in symptoms points at the *removal* specifically — likely a
-// heavier Tabs-view rebuild competing with the figure's own pending
-// title-layout invalidation in the same synchronous tick, with one of
-// the two invalidations getting dropped rather than both completing.
-// Pushing the removal to a fresh tick via setTimeout(..., 0) is the
-// standard workaround for two same-tick layout-invalidating updates
-// racing like this; if this doesn't resolve it either, the same-tick
-// collision theory is wrong and the next step is reconstructing a new
-// Title object outright rather than mutating the existing one in place.
-setTimeout(function() {
-    tabs.tabs = tabs.tabs.filter(p => p !== my_panel);
-    if (tabs.tabs.length === 0) {
-        tabs.visible = false;
-    } else {
-        tabs.active = 0;
-    }
-}, 0);
-"""
-        # Swap button — added 2026-08-03. Clicking either slot's button
-        # does the identical thing (swap is its own inverse, and with
-        # exactly two positions there's only ever one possible action —
-        # no "which target" question the way a future N-panel dropdown
-        # will need), so this is one shared code string reused by two
-        # separate Button/CustomJS instances (one per tab) below, not
-        # duplicated logic. Genuinely zero-recompute: reorders
-        # self._display_order_source (the live, client-side-mutable
-        # tracker — self._slot_display_order itself is Python-side and
-        # fixed, only ever read at construction) and rebuilds the
-        # container's children from the two already-fully-rendered pairs
-        # of layout objects — no comm round-trip, no re-render, matching
-        # the recompute-cost concern this whole feature exists for.
+        # Swap -- added 2026-08-03; since issue #50 it reorders the two
+        # panels' boxes (plot + gear column) rather than their four layouts.
+        # Zero-recompute: reorders self._display_order_source (the live
+        # tracker) and rebuilds the containers' children from the two
+        # already-rendered boxes -- no comm round-trip, no re-render.
         swap_js = """
 const order   = display_order_source.data['order'][0].slice();
 const swapped = [order[1], order[0]];
 display_order_source.data = {order: [swapped]};
 
-const slot0_pair = [slot0_raster_layout, slot0_scatter_layout];
-const slot1_pair = [slot1_raster_layout, slot1_scatter_layout];
-const first_pair  = (swapped[0] === 0) ? slot0_pair : slot1_pair;
-const second_pair = (swapped[0] === 0) ? slot1_pair : slot0_pair;
-const new_children = first_pair.concat(second_pair);
+const new_children = (swapped[0] === 0) ? [slot0_box, slot1_box] : [slot1_box, slot0_box];
 
 // Whole-array reassignment, not in-place mutation — same pattern
 // already proven correct for tabs.tabs (Bokeh List-valued properties
@@ -11701,321 +11454,40 @@ over_container.children = new_children;
 // Sizes belong to screen positions (row_height lists, 2026-10-13).
 if (window.__cvApplySizes) { window.__cvApplySizes(); }
 """
-        # Fixed 2026-07-31 as part of the Group 1/2 rework: previously
-        # paired via (self._slots[0], self._raster), (self._slots[1],
-        # self._scatter) — documented at the time as a "positional shim"
-        # that "stops being correct the moment kind-switching is wired
-        # up," since self._raster/self._scatter resolve by kind across
-        # *both* slots and could point at the wrong slot entirely once a
-        # future Kind selector lets either slot hold either kind. That
-        # shim is no longer needed: self._slots[i].active (Stage 1b.5)
-        # already gives "whichever object *this specific slot* currently
-        # shows," which is what gear/Cancel actually need — genuinely
-        # correct per-slot resolution now, not a shim scoped to today's
-        # fixed defaults.
+
         for slot in self._slots:
-            orig_source = ColumnDataSource(data={"text": [""], "color": [None], "kind": [None]})
-            self._panel_title_state[slot.id] = orig_source
-
-            # Labelled with the same "\u2715" a window's own close button
-            # uses (2026-09, on request) rather than "Cancel" -- the tab
-            # doesn't discard any staged value (see the tooltip below and
-            # cancel_click_js's own comment), so "close" was always the
-            # more honest word for what this does; the icon now matches.
-            # self._icon_btn_css (the same compact stylesheet the
-            # iteration prev/next buttons already use) trims Bokeh's
-            # default button padding, which otherwise left a visibly
-            # oversized border around a single glyph (reported).
-            cancel_btn = Button(
-                label       = "\u2715",
-                button_type = "default",
-                margin      = (0, 0, 0, 0),
-                stylesheets = [dark, self._icon_btn_css],
-                **_IterButtons.BTN_DIMS,
-            )
-
-            # Group 3 piece 1: per-slot Raster/Scatter switch + both
-            # config panels. RadioButtonGroup to match the visual language
-            # already established by the Layout control (One/Side/Over) —
-            # same kind of switch, same place a user would expect it.
-            #
-            # Purely a navigation control, not a trigger: switching only
-            # toggles which of the two panels below is visible
-            # (client-side, no comm), exactly like the "batched, not
-            # immediate" reading confirmed when this was discussed —
-            # actually switching the slot's kind only happens later, when
-            # Plot ▶ is pressed and _handle_plot()'s rewrite (piece 3)
-            # reads whichever kind this switch is showing at that moment.
-            # No separate "pending kind" variable to keep in sync — the
-            # switch's own .active value at Plot-press time *is* the
-            # pending kind.
-            raster_panel, raster_widgets = \
-                self._build_raster_config_panel(slot, dark)
-            scatter_panel, scatter_widgets = \
-                self._build_scatter_config_panel(slot, dark)
-            self._panel_axis_widgets[slot.id] = {
-                "raster": raster_widgets, "scatter": scatter_widgets,
-            }
-            for _kind, _w in (("raster", raster_widgets),
-                              ("scatter", scatter_widgets)):
-                # Wired directly to this panel's own three widgets -- no
-                # separate sidebar copy exists to keep in sync (see
-                # info_panel.py's module docstring).  divs is keyed by
-                # ITEM_KEYS[_kind] -- a raster's dict simply has no
-                # "legend" entry, so its checklist (built with a
-                # shorter ITEM_LABELS[_kind]) never looks one up.
-                _panel = getattr(slot, _kind)
-                _divs = {"cursor": _panel._info_div,
-                        "colorbar": _panel._colorbar_content}
-                if _kind == "scatter":
-                    _divs["legend"] = _panel._legend_content
-                wire_info_display(_divs, _w["info_selectors"])
-                # Populates the colorbar Div for the initial paint.  Cheap
-                # even for the two initially-inactive/deferred panels:
-                # _panel_spec().status is "empty" until a real render has
-                # happened, and colorbar_html() returns "" on that check
-                # before touching anything that would cost a histogram.
-                # The legend needs no equivalent call -- _rerender()
-                # already updates it after every render, construction's
-                # included.
-                _panel._update_colorbar()
-                apply_info_defaults(_divs, _w["info_selectors"])
-
-            kind_switch = RadioButtonGroup(
-                labels=["Raster", "Scatter"],
-                active=(0 if slot.kind == "raster" else 1),
-                width=120,
-                stylesheets=[dark],
-            )
-            self._panel_kind_switch[slot.id] = kind_switch
-
-            # Pin (2026-10-11, on request): ticked, a successful Plot
-            # leaves this tab open, so a panel can be re-plotted over and
-            # over (the Ant×Ant quantities, say) without reopening it.
-            # Its starting state is the panel preference gear_pin (issue 6).
-            pin_cb = CheckboxGroup(labels=["Pin"],
-                                   active=[0] if self._prefs.get("panel", "gear_pin") else [],
-                                   width=52, margin=(0, 6, 0, 0),
-                                   stylesheets=[dark])
-            self._panel_pin[slot.id] = pin_cb
-
-            raster_panel.visible  = (slot.kind == "raster")
-            scatter_panel.visible = (slot.kind == "scatter")
-            kind_switch.js_on_change("active", CustomJS(
-                args={"raster_panel": raster_panel,
-                      "scatter_panel": scatter_panel},
-                code="""
-// Capture scroll position before toggling — reported: switching
-// Raster<->Scatter shifted the visible sidebar content unexpectedly.
-// Root cause: nothing here calls scrollTo() directly; the raster panel
-// (min/max + extra fields) is taller than the scatter panel, so toggling
-// which is .visible changes the sidebar column's total content height.
-// When that happens while already scrolled near the bottom, the browser
-// clamps scrollTop to the new (smaller) max on its own — an incidental
-// side effect of the height change, not an intentional scroll, but it
-// looks and feels like one. Explicitly restoring the pre-toggle
-// scrollTop afterward cancels that clamp out, so the view only moves
-// when the content still extends that far after the change (the
-// unavoidable case: if the user was scrolled somewhere the shorter
-// content genuinely doesn't reach anymore, the browser will still clamp
-// — nothing can prevent that without leaving dead space in the layout).
-//
-// Revised: a plain document.querySelector('.cv-sidebar') reportedly found
-// nothing here either (the original unmitigated clamp behavior showed
-// through unchanged, consistent with the guard below silently skipping).
-// Same Shadow DOM issue as the gear-click fix — see that comment.
-function __cvFindEl(root, selector) {
-    const found = root.querySelector(selector);
-    if (found) return found;
-    const all = root.querySelectorAll('*');
-    for (let i = 0; i < all.length; i++) {
-        if (all[i].shadowRoot) {
-            const inner = __cvFindEl(all[i].shadowRoot, selector);
-            if (inner) return inner;
-        }
-    }
-    return null;
-}
-const sidebarEl = __cvFindEl(document, '.cv-sidebar');
-const prevScrollTop    = sidebarEl ? sidebarEl.scrollTop    : null;
-const prevScrollHeight = sidebarEl ? sidebarEl.scrollHeight : null;
-
-raster_panel.visible  = (cb_obj.active === 0);
-scatter_panel.visible = (cb_obj.active === 1);
-
-if (sidebarEl && prevScrollTop !== null) {
-    // Deferred by a tick — same reasoning as the gear-click scroll fix
-    // above and the earlier Cancel-button title fix: the DOM hasn't
-    // reflowed to reflect the new .visible state yet in this same
-    // synchronous tick, so measuring/restoring scroll right now would be
-    // fighting a reflow that hasn't happened.
-    //
-    // Asymmetric on purpose (added after further feedback): restoring the
-    // exact prior scrollTop is correct when content *shrinks* (switching
-    // to Scatter, fewer fields than Raster) — confirmed working. It's
-    // wrong when content *grows* (switching to Raster): restoring the old
-    // position leaves whatever newly appeared below it (e.g. min/max)
-    // still off-screen, unrevealed. So: scroll to the bottom instead when
-    // scrollHeight increased, same idea as the gear-click fix — reveal
-    // what just appeared, rather than pin to where the view was before it
-    // existed. Compares against the actual new scrollHeight after reflow,
-    // not which kind was selected, so this stays correct even if a
-    // future panel's relative heights change.
-    setTimeout(function() {
-        if (sidebarEl.scrollHeight > prevScrollHeight) {
-            sidebarEl.scrollTop = sidebarEl.scrollHeight;
-        } else {
-            sidebarEl.scrollTop = prevScrollTop;
-        }
-    }, 0);
-}
-""",
-            ))
-
-            swap_btn = Button(
-                label       = "Swap",
-                button_type = "default",
-                width       = 60,
-                stylesheets = [dark],
-            )
+            swap_btn = Button(label="Swap", button_type="default", width=60,
+                              stylesheets=[dark])
             swap_js_obj = CustomJS(
                 args={
                     "display_order_source": self._display_order_source,
-                    "slot0_raster_layout":  self._slots[0].raster.layout,
-                    "slot0_scatter_layout": self._slots[0].scatter.layout,
-                    "slot1_raster_layout":  self._slots[1].raster.layout,
-                    "slot1_scatter_layout": self._slots[1].scatter.layout,
-                    "side_container": None,   # patched in after _build_plot_area
-                    "over_container": None,   # patched in after _build_plot_area
+                    "slot0_box": None,        # patched in after _build_plot_area
+                    "slot1_box": None,
+                    "side_container": None,
+                    "over_container": None,
                 },
                 code=swap_js,
             )
             swap_btn.js_on_click(swap_js_obj)
-            # Stored so side_container/over_container can be patched in
-            # after _build_plot_area() creates them (same "construct now,
-            # patch args in later" pattern already used for layout_js,
-            # presets, and the sidebar toggle) — the button itself
-            # (self._swap_btns) isn't otherwise needed after construction,
-            # but kept too in case something later needs to reference it
-            # (e.g. disabling it, should that ever become relevant).
             self._swap_btns.append(swap_btn)
             self._swap_js_objects.append(swap_js_obj)
+            # no dark sheet: it would hide button_type's green / orange
+            gear_plot = Button(label="Plot \u25b6", button_type="success", width=72)
+            self._gear_plot_btns.append(gear_plot)
+            gear_col, raster_widgets, scatter_widgets, kind_switch = self._build_gear_column(
+                slot, dark, header=f"Panel {slot.id}", plot_btn=gear_plot,
+                extra=(Tip(swap_btn, tooltip=self._tt(
+                    "Swap this panel's screen position with the other panel "
+                    "\u2014 instant, no replot")),),
+                height=int(slot.active.figure.height or _PANEL_HEIGHT))
+            self._panel_axis_widgets[slot.id] = {
+                "raster": raster_widgets, "scatter": scatter_widgets,
+            }
+            self._panel_kind_switch[slot.id] = kind_switch
+            self._panel_gear_cols[slot.id] = gear_col
+            self._gear_theme_widgets.append(swap_btn)
 
-            tab_panel = TabPanel(
-                child=column(
-                    # Row 1: mode selection with the close button at the
-                    # far right (2026-09, on request — previously grouped
-                    # with Swap on the row below; moved up to sit level
-                    # with Raster/Scatter, mirroring where a window's own
-                    # close control sits relative to its other chrome).
-                    # justify-content:space-between needs only these two
-                    # children to push them to opposite ends — no Spacer
-                    # model needed. Fits comfortably on one row now that
-                    # the close button is icon-sized (24px, was 80px as
-                    # "Cancel") — the two-row split below was originally
-                    # forced by 120+80+60=260px (added 2026-08-03,
-                    # overflowing _SIDEBAR_WIDTH as one row); Swap alone
-                    # still gets its own row rather than crowding back in.
-                    row(
-                        Tip(kind_switch,
-                            tooltip=self._tt("Switch this panel between "
-                                              "raster and scatter")),
-                        # Pin sits just left of the close button.
-                        row(self._hover(pin_cb, "gear_pin"),
-                            Tip(cancel_btn,
-                                tooltip=self._tt("Close this panel's "
-                                                  "configuration tab")),
-                            styles={"align-items": "center"}),
-                        styles={"justify-content": "space-between",
-                               "align-items": "center"},
-                        width=_SIDEBAR_WIDTH,
-                    ),
-                    row(Tip(swap_btn,
-                            tooltip=self._tt("Swap this panel's screen "
-                                              "position with the other "
-                                              "panel — instant, no "
-                                              "replot"))),
-                    # Raster/Scatter and the axis choices below are staged:
-                    # nothing changes on screen until Plot is pressed.
-                    # Nothing said so, and a stakeholder clicking Raster
-                    # concluded the control was broken.
-                    Div(text="<i>Changes apply when you press "
-                             "<b>Plot &#9654;</b></i>",
-                        stylesheets=[dark],
-                        margin=(2, 0, 4, 5)),
-                    raster_panel,
-                    scatter_panel,
-                ),
-                title=f"Panel {slot.id}",
-            )
-            self._panel_tabpanels[slot.id] = tab_panel
-
-            # Fixed 2026-07-31: reported as a testing-blocking bug — after
-            # switching a slot's kind via Chunk 2, the gear tool vanished
-            # entirely rather than just mistargeting. Root cause: gear was
-            # only ever added to slot.active.figure, evaluated once at
-            # construction — so only whichever figure was active *then*
-            # ever got a gear in its toolbar. The other figure (which
-            # becomes the visible one after a switch) never had one added
-            # at all; there was nothing to retarget, it was just missing.
-            #
-            # Fixed by adding one gear per KIND per slot (two, not one) —
-            # each bound to its own figure, sharing the same tab_panel/
-            # orig_source/cancel_btn (only one tab per slot, regardless of
-            # which of its two gears opened it). Since only the currently
-            # *visible* figure's toolbar is ever actually clickable, this
-            # also incidentally resolves the earlier-flagged "gear title
-            # targets the wrong (hidden) figure" gap — there is no wrong
-            # figure to target anymore, each gear only ever fires from the
-            # one it's actually attached to, which is only reachable when
-            # visible.
-            #
-            # Cancel needed a matching fix: it used to bind to a single
-            # fixed slot.active.figure too, which would restore the wrong
-            # figure's title after a switch. Now determined dynamically at
-            # click time from which of the slot's two layout objects is
-            # currently .visible (Chunk 2 already keeps this correctly
-            # up to date) — reuses existing state rather than adding a new
-            # "which figure did the open gear session target" tracker.
-            cancel_btn.js_on_click(CustomJS(
-                args={
-                    "tabs":           self._gear_tabs,
-                    "my_panel":       tab_panel,
-                    "raster_fig":     slot.raster.figure,
-                    "scatter_fig":    slot.scatter.figure,
-                    "orig_source":    orig_source,
-                },
-                # Determines the target figure from orig_source's tracked
-                # 'kind' field (written by gear_click_js at capture time)
-                # rather than checking layout visibility — same fix and
-                # same reasoning as the doPlot() success handler below:
-                # precise and direct rather than relying on "the visible
-                # figure hasn't changed since gear was clicked" staying
-                # true, which is more fragile to depend on implicitly.
-                code="const fig = (orig_source.data['kind'][0] === 'scatter') "
-                     "? scatter_fig : raster_fig;\n" + cancel_click_js,
-            ))
-
-            for kind, kind_panel in (("raster", slot.raster), ("scatter", slot.scatter)):
-                gear = CustomAction(
-                    icon=_GEAR_ICON_DATA_URI,
-                    description=f"Configure Panel {slot.id}",
-                    callback=CustomJS(
-                        args={
-                            "sidebar":     self._sidebar_col,
-                            "toggle_btn":  toggle_btn,
-                            "tabs":        self._gear_tabs,
-                            "my_panel":    tab_panel,
-                            "panel_label": f"Panel {slot.id}",
-                            "fig":         kind_panel.figure,
-                            "kind":        kind,
-                            "orig_source": orig_source,
-                            "edit_color":  _EDIT_TITLE_COLOR,
-                        },
-                        code=gear_click_js,
-                    ),
-                )
-                kind_panel.figure.add_tools(gear)
+            for kind_panel in (slot.raster, slot.scatter):
                 # "Describe this plot" (HRS A3): beside the gear.
                 kind_panel.figure.add_tools(CustomAction(
                     icon=_SUMMARY_ICON_DATA_URI,
@@ -12102,193 +11574,16 @@ if (sidebarEl && prevScrollTop !== null) {
         # (A bare module-level name rather than _abs.SELECTION_PAYLOAD_JS:
         # test_checkbox_guard.py reads this expression from the source
         # and resolves names, not attribute lookups.)
-        _do_plot_js = (_CV_SET_BUSY_JS + _SELECTION_PAYLOAD_JS + _ITER_SUBSET_JS
-                       + _SCAN_TEXT_JS + _SCAN_ITER_JS + _APPLY_PANEL_JS) + """
-// Shared with gear_click_js (a separate, non-concatenated CustomJS
-// string, hence a global rather than a local function) -- defining it
-// here too, identically, since switchToTab() below can be the very
-// first place a gear tab ever opens (e.g. an axis conflict detected on
-// the first Plot press, before the user has manually clicked any gear
-// icon). Idempotent: whichever of this script or gear_click_js runs
-// first is the one that actually sets window.__cvInstallSelectViewGuard;
-// the other's identical definition here is a no-op.
-if (!window.__cvInstallSelectViewGuard) {
-    window.__cvInstallSelectViewGuard = function() {
-        // Part 4/5 (2026-09): generalized to also guard RadioButtonGroup
-        // and DataTable -- see gear_click_js's identical definition
-        // (kept here too for the idempotent-either-script-first reason
-        // above) for the full rationale on each.
-        // CheckboxGroup (2026-09): the per-axis colorize checklists and
-        // the info-display "Cursor readout" checkbox are CheckboxGroups
-        // inside dynamically-added gear tabs, so they get the same
-        // orphaned twin.  Unlike the guards below, this one CANNOT patch
-        // a prototype method that runs later: CheckboxGroupView's
-        // `active` handler is an arrow function created inside
-        // connect_signals() (Bokeh 3.10), and it iterates
-        // `enumerate(this._inputs)` -- _inputs is only assigned in
-        // render(), which the orphan never runs, so a click throws
-        // "undefined is not iterable".  What CAN be patched is
-        // connect_signals() itself: give every view a harmless empty
-        // _inputs BEFORE that handler exists (render() replaces it on
-        // the real view).  That has to happen before the tab is added,
-        // so this block is synchronous, not deferred like the ones
-        // below -- possible because the permanent sidebar's
-        // correlation CheckboxGroup is always rendered, so an instance
-        // to reach the shared prototype through always exists.
-        if (!window.__cvCheckboxGroupViewGuarded) {
-            try {
-                const findCbg = function(v) {
-                    if (v.model && v.model.type === 'CheckboxGroup') return v;
-                    if (v._child_views) {
-                        for (const c of v._child_views.values()) {
-                            const f = findCbg(c);
-                            if (f) return f;
-                        }
-                    }
-                    return null;
-                };
-                const roots0 = (window.Bokeh && Bokeh.index)
-                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                    : [];
-                let cbg = null;
-                for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
-                if (cbg) {
-                    const cproto = cbg.constructor.prototype;
-                    const orig_connect = cproto.connect_signals;
-                    cproto.connect_signals = function() {
-                        if (this._inputs == null) this._inputs = [];
-                        return orig_connect.apply(this, arguments);
-                    };
-                    window.__cvCheckboxGroupViewGuarded = true;
-                }
-            } catch (e) {
-                console.warn('[visplot] CheckboxGroup view guard not installed:', e);
-            }
-        }
-        if (window.__cvSelectViewGuarded && window.__cvRadioButtonGroupViewGuarded &&
-            window.__cvDataTableViewGuarded && window.__cvSlickGridStyleGuarded &&
-            window.__cvCheckboxGroupViewGuarded) return;
-        setTimeout(function() {
-            function findView(v, want_type, predicate) {
-                if (v.model && v.model.type === want_type &&
-                    (!predicate || predicate(v))) return v;
-                if (v._child_views) {
-                    for (const c of v._child_views.values()) {
-                        const found = findView(c, want_type, predicate);
-                        if (found) return found;
-                    }
-                }
-                return null;
-            }
-            const roots = (window.Bokeh && Bokeh.index)
-                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                : [];
-            if (!window.__cvSelectViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'Select');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_value;
-                    proto._update_value = function() {
-                        if (!this.input_el) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvSelectViewGuarded = true;
-                }
-            }
-            if (!window.__cvRadioButtonGroupViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'RadioButtonGroup');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_active;
-                    proto._update_active = function() {
-                        if (!this._buttons) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvRadioButtonGroupViewGuarded = true;
-                }
-            }
-            if (!window.__cvDataTableViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto.updateSelection;
-                    proto.updateSelection = function() {
-                        if (!this.grid) return;
-                        return orig.apply(this, arguments);
-                    };
-                    const orig_render_table = proto._render_table;
-                    proto._render_table = function() {
-                        if (!this.wrapper_el) return;
-                        return orig_render_table.apply(this, arguments);
-                    };
-                    window.__cvDataTableViewGuarded = true;
-                }
-            }
-            if (!window.__cvSlickGridStyleGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable', function(v) { return !!v.grid; });
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = Object.getPrototypeOf(found.grid);
-                    const orig  = proto.getColumnCssRules;
-                    proto.getColumnCssRules = function(idx) {
-                        try {
-                            return orig.call(this, idx);
-                        } catch (e) {
-                            return {left: {style: {}}, right: {style: {}}};
-                        }
-                    };
-                    window.__cvSlickGridStyleGuarded = true;
-                }
-            }
-        }, 0);
-    };
-}
-
-// Shared by both the early client-side conflict guard inside doPlot()
-// below and the server-error response handling further down (added
-// 2026-08-03, factored out once it became clear both needed the exact
-// same "open + focus this tab, expanding the sidebar if needed" logic —
-// see the two call sites for why each one exists). Deliberately does
-// NOT touch gear_tabs.tabs' other entries or hide/reset anything —
-// whatever else is open stays open, exactly as decision 9 called for.
-function switchToTab(target_tab, gear_tabs, sidebar, toggle_btn) {
-    if (target_tab == null) return;
-    const idx = gear_tabs.tabs.indexOf(target_tab);
-    if (idx === -1) {
-        // 2026-09 investigation, resolved -- see gear_click_js's
-        // identical call and full rationale in that script for why
-        // three timing-based attempts here (setv() batch, deferred
-        // active, deferred entire mutation) were each invalidated
-        // rather than superseded, and why the real fix is
-        // __cvInstallSelectViewGuard() instead: the double view-build
-        // this is guarding against is expected/unavoidable in this
-        // no-Bokeh-server app, not a race to prevent.
-        window.__cvInstallSelectViewGuard();
-        gear_tabs.tabs = gear_tabs.tabs.concat([target_tab]);
-        gear_tabs.active = gear_tabs.tabs.length - 1;
-    } else {
-        gear_tabs.active = idx;
-    }
-    gear_tabs.visible = true;
-    if (!sidebar.visible) {
-        sidebar.visible  = true;
-        toggle_btn.label = '⟨';
-    }
+        _do_plot_js = (_CV_SET_BUSY_JS + _VIEW_GUARD_JS + _SELECTION_PAYLOAD_JS
+                       + _ITER_SUBSET_JS + _SCAN_TEXT_JS + _SCAN_ITER_JS
+                       + _APPLY_PANEL_JS) + """
+// A panel's gear column opened (issue #50, 2026-12-07): by a raster's
+// impossible Y / X pair refused before sending, or a Plot that failed on
+// one panel (resp.failed_slot), so the reason is in front of the user.
+// The columns replaced the sidebar's gear tabs and switchToTab().
+function cvOpenGear(col) {
+    if (col == null) return;
+    col.visible = true;
 }
 
 // Busy state (2026-09, revised).  Everything that has to change together
@@ -12399,7 +11694,8 @@ function doPlot(reload) {
     // failed_slot/switchToTab mechanism below never got a chance to run
     // for this specific error — same underlying UX problem as that
     // feature was built for, just reached via a different, client-only
-    // path. Fixed by calling the same switchToTab() helper here too.
+    // path. Fixed by calling the same switchToTab() helper here too
+    // (cvOpenGear since issue #50: the panel's gear column opens).
     // Grid (gridplot G3): only the grid's own panel is sent -- its tab
     // is what Plot reads; Panels A and B are drawn when shown again.
     const _inGrid = (layout_rbg.active === 3) && (typeof grid_tmpl !== 'undefined') && !!grid_tmpl;
@@ -12410,11 +11706,11 @@ function doPlot(reload) {
         return;
     }
     if (!_inGrid && rasterConflict(panel0_kind_switch, panel0_ry_sel, panel0_rx_sel)) {
-        switchToTab(panel_a_tab, gear_tabs, sidebar, toggle_btn);
+        cvOpenGear(panel_a_gear);
         return;
     }
     if (!_inGrid && rasterConflict(panel1_kind_switch, panel1_ry_sel, panel1_rx_sel)) {
-        switchToTab(panel_b_tab, gear_tabs, sidebar, toggle_btn);
+        cvOpenGear(panel_b_gear);
         return;
     }
 
@@ -12673,10 +11969,7 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
         // runtime, from resp.panels[id].kind (what _handle_plot() says
         // actually rendered this round) -- either slot can show either
         // kind.  cvApplyPanel picks the figure / image / state of that
-        // kind itself (2026-12-05); the kinds are still read below, by
-        // the gear tabs' reset and pinning.
-        const p0_kind  = (p0 && p0.kind === 'scatter') ? 'scatter' : 'raster';
-        const p1_kind  = (p1 && p1.kind === 'scatter') ? 'scatter' : 'raster';
+        // kind itself (2026-12-05).
 
         // Each panel's part of the answer: cvApplyPanel (_APPLY_PANEL_JS,
         // 2026-12-05), shared with vispanel's Apply.  It was written out
@@ -12708,151 +12001,36 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
             title_size_one: title_size_one, title_size_two: title_size_two,
             cursor_placeholder: cursor_placeholder}, hide1);
 
-        // Gear/Tabs: hide + fully reset on success (added 2026-07-31,
-        // revised same day for the full-title-replacement version).
-        // resp.status already came back from _handle_plot() as 'ok' or
-        // 'error' — previously unused here.
-        //
-        // Text used to need no manual handling here, on the assumption
-        // that p0.title/p1.title above always superseded whatever plain
-        // "Panel A"/"Panel B" label a gear click had put there. That
-        // assumption was wrong (bug found during testing, fixed
-        // 2026-08-02): p0.title/p1.title are only sent when
-        // _handle_plot() decides that panel's axes actually changed —
-        // if a gear tab was open but nothing about that panel's own axes
-        // changed before Plot was pressed, no fresh title arrives, and
-        // text stays stuck on the placeholder even though color gets
-        // unconditionally restored below. Now falls back to
-        // panel_a_state/panel_b_state's captured original text whenever
-        // a fresh title wasn't actually applied to the edited figure
-        // this round — see the fuller comment at the fallback check
-        // itself, below, for the exact condition (also covers the
-        // related kind-switch-mid-session case). text_color still needs
-        // the same explicit restore it always did: the gear click set it
-        // to _EDIT_TITLE_COLOR and nothing else ever touches it,
-        // so on success it must be explicitly restored from that slot's
-        // own captured pre-edit color (self._panel_title_state[slot.id],
-        // same source Cancel reads from) — but only for a slot that's
-        // actually currently open (tabs.tabs membership), so a slot the
-        // user never touched this round doesn't get its color needlessly
-        // reset.
-        //
-        // Fixed 2026-08-02 (bug found during testing, not previously
-        // reported): this used to target p0_fig/p1_fig — whichever kind
-        // the response says actually rendered this round. That's wrong
-        // if the user changed the Raster/Scatter switch *within* the
-        // same open tab before pressing Plot: the figure that was
-        // actually reddened is whichever the gear was originally clicked
-        // on, which can differ from what's active after the switch takes
-        // effect. Now reads panel_a_state/panel_b_state's tracked 'kind'
-        // field (written by gear_click_js at capture time) to pick the
-        // correct figure directly, independent of what this round's
-        // response says rendered.
-        //
-        // Resetting tabs.tabs to [] (not just tabs.visible = false)
-        // matters so the *next* gear click starts from "nothing open"
-        // again rather than instantly re-revealing whatever was open last
-        // round.
+        // The gear columns (issue #50, 2026-12-07) stay as they are after
+        // a Plot -- open until closed, like vispanel's -- so a success
+        // only marks the page drawn.  (The sidebar's gear tabs they
+        // replaced closed here unless pinned, and put back the panel
+        // title a gear click had turned red.)
         if (resp.status === 'ok' && !_restoring) {
             try { const P = ctrl.document && ctrl.document.__cvPage; if (P) P.commitDone(); } catch (e) {}
             // Everything set is now drawn: Plot back to green (2026-10-18).
             // After this handler, so values it sets do not count.
             setTimeout(function() { if (typeof window !== 'undefined' && window.__cvPlotPending) window.__cvPlotPending(false); }, 0);
-            // A pinned tab stays open: what its close button restores is
-            // now the panel as just plotted (kind and title).
-            function keepPinned(state, shown_kind, raster_fig, scatter_fig) {
-                const f = (shown_kind === 'scatter') ? scatter_fig : raster_fig;
-                state.data = {
-                    text:  [f.title != null ? f.title.text : null],
-                    color: [f.title != null ? f.title.text_color : null],
-                    kind:  [shown_kind],
-                };
-            }
-            if (gear_tabs.tabs.indexOf(panel_a_tab) !== -1) {
-                const edited_kind = panel_a_state.data['kind'][0];
-                const edited_fig  = (edited_kind === 'scatter')
-                    ? panel0_scatter_fig : panel0_raster_fig;
-                if (edited_fig.title != null) {
-                    // Fixed 2026-08-02 (bug found during testing): text
-                    // was only ever restored as a side effect of the
-                    // unconditional "if (p0.title != null) p0_fig.title.text
-                    // = p0.title" line above — which only fires when
-                    // _handle_plot() actually sent a fresh title, i.e.
-                    // when this panel's own axes genuinely changed. If
-                    // the gear tab was open but nothing about that
-                    // panel's axes actually changed before Plot was
-                    // pressed, no fresh title arrives — color still gets
-                    // unconditionally restored below, but text was left
-                    // stuck on the gear's placeholder ("Panel A") with
-                    // nothing to replace it. Also covers the kind-switch
-                    // case: if p0_kind (what actually rendered this
-                    // round) differs from edited_kind (what was actually
-                    // gear-clicked), the response describes a different
-                    // figure entirely, so p0.title never applied to
-                    // edited_fig regardless of whether it's non-null.
-                    // Falls back to orig_source's captured original text
-                    // in either case — correct because if nothing
-                    // changed, the pre-edit title is still accurate.
-                    const p0_title_applied = (p0 && p0.title != null && p0_kind === edited_kind);
-                    if (!p0_title_applied) {
-                        edited_fig.title.text = panel_a_state.data['text'][0];
-                    }
-                    edited_fig.title.text_color = panel_a_state.data['color'][0];
-                    edited_fig.title.change.emit();
-                }
-                if (panel_a_pin.active.length > 0) keepPinned(panel_a_state, p0 ? p0_kind : edited_kind,
-                                                       panel0_raster_fig, panel0_scatter_fig);
-            }
-            if (gear_tabs.tabs.indexOf(panel_b_tab) !== -1) {
-                const edited_kind = panel_b_state.data['kind'][0];
-                const edited_fig  = (edited_kind === 'scatter')
-                    ? panel1_scatter_fig : panel1_raster_fig;
-                if (edited_fig.title != null) {
-                    // Same fix as panel A above.
-                    const p1_title_applied = (p1 && p1.title != null && p1_kind === edited_kind);
-                    if (!p1_title_applied) {
-                        edited_fig.title.text = panel_b_state.data['text'][0];
-                    }
-                    edited_fig.title.text_color = panel_b_state.data['color'][0];
-                    edited_fig.title.change.emit();
-                }
-                if (panel_b_pin.active.length > 0) keepPinned(panel_b_state, p1 ? p1_kind : edited_kind,
-                                                       panel1_raster_fig, panel1_scatter_fig);
-            }
-            // Pinned tabs (2026-10-11) stay open; the others close.
-            // A pinned tab's panel shows its real title (restored above),
-            // and keepPinned() made that the title its close button
-            // restores, so closing it later leaves the plot as it is.
-            const still_open = gear_tabs.tabs.filter(function(t) {
-                return (t === panel_a_tab && panel_a_pin.active.length > 0) ||
-                       (t === panel_b_tab && panel_b_pin.active.length > 0);
-            });
-            gear_tabs.tabs    = still_open;
-            // not while Grid shows: Panels A and B are hidden (_GRID_LAYOUT_JS)
-            gear_tabs.visible = still_open.length > 0 && !window.__cvGearTabsHidden;
-            if (still_open.length > 0 && gear_tabs.active >= still_open.length) gear_tabs.active = 0;
         } else if (resp.status === 'error' && resp.failed_slot != null) {
             // Validation-error auto-switch-to-tab (added 2026-08-03) —
             // decision 9's originally-settled design, last piece built.
             // resp.failed_slot (tagged by every _handle_plot() error
             // path — the kind-mismatch guard, the raster Y/X conflict
             // check, and both kinds' exception handlers) tells us which
-            // slot actually caused the failure. Deliberately does NOT
-            // hide/reset gear_tabs the way the success branch does — the
-            // open tabs stay open, exactly as decision 9 called for;
-            // switchToTab() only makes sure the right one is in front.
+            // slot actually caused the failure; that panel's gear column
+            // opens (cvOpenGear, issue #50; was switchToTab() on the
+            // sidebar's gear tabs), the others stay as they are.
             //
             // In practice this branch only fires for errors that
             // actually reach _handle_plot() — the raster Y/X conflict is
             // caught earlier, client-side, before any request is even
             // sent (see doPlot()'s own guard above, which calls
-            // switchToTab() directly for that case) — but the
+            // cvOpenGear() directly for that case) — but the
             // kind-mismatch guard and both kinds' exception handlers
             // still route through here.
-            const failed_tab = (resp.failed_slot === panel0_id) ? panel_a_tab
-                              : (resp.failed_slot === panel1_id) ? panel_b_tab
-                              : null;
-            switchToTab(failed_tab, gear_tabs, sidebar, toggle_btn);
+            cvOpenGear((resp.failed_slot === panel0_id) ? panel_a_gear
+                       : (resp.failed_slot === panel1_id) ? panel_b_gear
+                       : null);
         }
 }
 """
@@ -12904,7 +12082,6 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
             "col_sel":    self._col_select,
             "status_div": self._status_div,
             "notify_div": self._notify_div,
-            "gear_tabs":  self._gear_tabs,
             # Busy feedback (2026-09, reported: a categorical render can
             # take long enough that the user has no indication anything
             # is happening between pressing Plot and the panels
@@ -12914,28 +12091,18 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
             # from the other while the first is still in flight.
             "plot_btn":   plot_btn,
             "reload_btn": reload_btn,
-            # Needed for validation-error auto-switch-to-tab (added
-            # 2026-08-03): if the sidebar was collapsed when a failure
-            # happens, gear_tabs.visible=true alone wouldn't be enough to
-            # actually show it — the whole sidebar (gear_tabs' parent)
-            # needs expanding too, same as gear_click_js already does.
             "sidebar":    self._sidebar_col,
             "toggle_btn": sidebar_toggle_btn,
-            # Positional shim (same scope noted in _build_sidebar): slot A
-            # is currently "the raster position", slot B "the scatter
-            # position", per self._slots' construction order.
-            "panel_a_tab":   self._panel_tabpanels[self._slots[0].id],
-            "panel_a_pin":   self._panel_pin[self._slots[0].id],
-            "panel_b_pin":   self._panel_pin[self._slots[1].id],
-            "panel_b_tab":   self._panel_tabpanels[self._slots[1].id],
-            "panel_a_state": self._panel_title_state[self._slots[0].id],
-            "panel_b_state": self._panel_title_state[self._slots[1].id],
+            # Each slot's gear column (issue #50), opened by cvOpenGear when
+            # that panel's settings stop a Plot.
+            "panel_a_gear":  self._panel_gear_cols[self._slots[0].id],
+            "panel_b_gear":  self._panel_gear_cols[self._slots[1].id],
             # Group 3 piece 3 / Chunk 1 (added 2026-07-31): per-slot
             # request-building args, replacing the old flat ry_sel/
             # rx_sel/rq_sel/sx_sel/sy_sel/raster_axis_conflict_msg args
             # (removed above — no longer read by doPlot()). panel0/panel1
             # map to self._slots[0]/self._slots[1] — same positional
-            # convention as panel_a_tab/panel_b_tab above, just named for
+            # convention as panel_a_gear/panel_b_gear above, just named for
             # request-building rather than display-state. Each includes
             # both kinds' widgets (not just the currently-active one)
             # since the switch could be on either — doPlot() reads
@@ -13068,6 +12235,20 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
         )
         plot_btn.js_on_click(plot_js)
         reload_btn.js_on_click(reload_js)
+        # Each gear column's Plot ▶ (issue #50) IS the toolbar's: the same
+        # CustomJS -- one doPlot, the same payload (every panel, the
+        # sidebar's selection), so the two cannot behave differently --
+        # and the same look: green / orange (pending) and disabled while a
+        # Plot is out follow the toolbar's button.
+        for _gp in self._gear_plot_btns:
+            _gp.js_on_click(plot_js)
+        if self._gear_plot_btns:
+            _mirror = CustomJS(
+                args={"src": plot_btn, "dst": list(self._gear_plot_btns)},
+                code="for (const b of dst) { b.button_type = src.button_type; "
+                     "b.disabled = src.disabled; }")
+            plot_btn.js_on_change("button_type", _mirror)
+            plot_btn.js_on_change("disabled", _mirror)
 
         # Store for use in _preset_js callbacks
         self._do_plot_js   = _do_plot_js
@@ -13862,6 +13043,7 @@ doPlot();
                                                          self._baseline_iter)]
                                 + list(getattr(self, "_grid_sidebar_widgets", []))
                                 + _all_axis_widgets
+                                + list(getattr(self, "_gear_theme_widgets", []))
                                 + self._flags.themed_widgets(),
                 # Colormap histogram figures + reset-button icons (added
                 # to fix a reported light-mode gap: these previously had
@@ -13875,15 +13057,8 @@ doPlot();
                 # icon color isn't reachable via `stylesheets` at all.
                 "cmap_figs":    _all_cmap_figs,
                 "cmap_icons":   _all_cmap_icons,
-                # Gear tab strip ("Panel A"/"Panel B") -- previously not
-                # included in the toggle at all, so it stayed dark
-                # regardless of mode (reported directly: the header/tab
-                # area, unlike everything else, never responded to the
-                # toggle). Uses Bokeh's shadow-DOM tab classes
-                # (.bk-header/.bk-tab), not the .bk-input/.bk-btn ones
-                # widget_css targets, so it needs its own CSS strings
-                # below rather than reusing widget_css.
-                "tabs":         self._gear_tabs,
+                # Each panel's gear column (issue #50): its background.
+                "gear_cols":    list(self._panel_gear_cols.values()),
                 # CSS content passed in from the Python-side constants
                 # rather than duplicated as inline JS template literals
                 # (which is what this replaced) -- single source of
@@ -14102,6 +13277,7 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
                 _panel.figure.height = _h
                 if _w is not None:
                     _panel.figure.width = _w
+            self._panel_gear_cols[_slot.id].height = _h     # as _SIZES_JS
 
         # ---- Linked cursor Spans ----------------------------------------- #
         # Generalized to N panels (added 2026-07-31, closing the KNOWN GAP
@@ -14246,15 +13422,29 @@ if (x != null && !isNaN(x)) {
         # All four layout objects as children — see the Chunk 2 comment at
         # the top of this method for why (visibility toggling, not
         # container.children reassignment, selects which is shown).
+        #
+        # Each slot's two layouts are in a box with its gear column beside
+        # them (issue #50, 2026-12-07): the box is what the containers hold
+        # and Swap reorders.  The box shows while either of its layouts
+        # does ("One" hides the second slot's layouts, Grid the whole plot
+        # area), so an open gear column never shows without its panel.
+        self._slot_boxes = {}
+        for sl in self._slots:
+            plots = column(sl.raster.layout, sl.scatter.layout, sizing_mode="stretch_width")
+            box = row(plots, self._panel_gear_cols[sl.id], sizing_mode="stretch_width",
+                      visible=(sl.raster.layout.visible or sl.scatter.layout.visible))
+            follow = CustomJS(args={"box": box, "rl": sl.raster.layout, "sl": sl.scatter.layout},
+                              code="box.visible = rl.visible || sl.visible;")
+            sl.raster.layout.js_on_change("visible", follow)
+            sl.scatter.layout.js_on_change("visible", follow)
+            self._slot_boxes[sl.id] = box
         side_container = row(
-            pos0_slot.raster.layout, pos0_slot.scatter.layout,
-            pos1_slot.raster.layout, pos1_slot.scatter.layout,
+            self._slot_boxes[pos0_slot.id], self._slot_boxes[pos1_slot.id],
             sizing_mode = "stretch_width",
             visible     = (self._layout in ("one", "side")),
         )
         over_container = column(
-            pos0_slot.raster.layout, pos0_slot.scatter.layout,
-            pos1_slot.raster.layout, pos1_slot.scatter.layout,
+            self._slot_boxes[pos0_slot.id], self._slot_boxes[pos1_slot.id],
             sizing_mode = "stretch_width",
             visible     = (self._layout == "over"),
         )
@@ -14269,6 +13459,8 @@ if (x != null && !isNaN(x)) {
         for sjs in self._swap_js_objects:
             sjs.args["side_container"] = side_container
             sjs.args["over_container"] = over_container
+            sjs.args["slot0_box"] = self._slot_boxes[self._slots[0].id]
+            sjs.args["slot1_box"] = self._slot_boxes[self._slots[1].id]
 
         # Panel sizes (2026-10-13): window.__cvApplySizes, see _SIZES_JS.
         from ..gridplot.panel_sizes import FIT_MIN_HEIGHT
@@ -14279,7 +13471,8 @@ if (x != null && !isNaN(x)) {
                 "slots": [{"raster_fig": sl.raster.figure,
                            "raster_layout": sl.raster.layout,
                            "scatter_fig": sl.scatter.figure,
-                           "scatter_layout": sl.scatter.layout}
+                           "scatter_layout": sl.scatter.layout,
+                           "gear": self._panel_gear_cols[sl.id]}
                           for sl in self._slots],
                 "display_order_source": self._display_order_source,
                 "layout_rbg": self._layout_rbg,

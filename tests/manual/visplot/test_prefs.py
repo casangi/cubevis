@@ -517,8 +517,8 @@ class TestConstructor:
             assert vp._prefs.sources == []
 
     def test_gui_only_preferences(self, ms):
-        # gear_pin and sidebar_open act on the GUI as it is built
-        from bokeh.models import CheckboxGroup
+        # sidebar_open acts on the GUI as it is built; gear_pin is accepted
+        # and does nothing since the gear columns have no Pin (issue #50)
         from cubevis.toolbox.visplot import VisibilityPlotter
         prefs = {"app": {"sidebar_open": False}, "panel": {"gear_pin": True},
                  "grid": {"scale": "per cell", "speed": 4, "loop": False}}
@@ -530,15 +530,13 @@ class TestConstructor:
             assert (scale.value, speed.value, loop.active) == ("per cell", "4", [])
             assert vp._sidebar_col.visible is False
             assert vp._sidebar_toggle_btn.label == "⟩"
-            pins = list(vp._panel_pin.values())
-            assert pins and all(isinstance(p, CheckboxGroup) and p.active == [0] for p in pins)
+            assert not hasattr(vp, "_panel_pin")
         finally:
             vp.close()
         vp = VisibilityPlotter(ms=ms, prefs=False)
         try:
             vp._build_layout()
             assert vp._sidebar_col.visible is not False
-            assert all(p.active == [] for p in vp._panel_pin.values())
         finally:
             vp.close()
 

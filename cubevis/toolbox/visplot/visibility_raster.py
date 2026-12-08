@@ -1155,13 +1155,20 @@ class VisibilityRaster(VisibilityPlot):
         if self._agg is None:
             return
 
-        img32 = self._shade_viewport(self._x_range, self._y_range)
+        # At the viewport on screen (issue #48): the full extent here
+        # replaced a zoomed panel's image with the whole raster.
+        if self._current_viewport is not None:
+            vx0, vx1, vy0, vy1 = self._current_viewport
+            xr, yr = (vx0, vx1), (vy0, vy1)
+        else:
+            xr, yr = self._x_range, self._y_range
+        img32 = self._shade_viewport(xr, yr)
         new_data = {
             "image": [img32],
-            "x":     [self._x_range[0]],
-            "y":     [self._y_range[0]],
-            "dw":    [self._x_range[1] - self._x_range[0]],
-            "dh":    [self._y_range[1] - self._y_range[0]],
+            "x":     [xr[0]],
+            "y":     [yr[0]],
+            "dw":    [xr[1] - xr[0]],
+            "dh":    [yr[1] - yr[0]],
         }
         if self._image_source is None:
             self._image_source = ColumnDataSource(data=new_data)
@@ -2040,6 +2047,24 @@ window.__cvSetBusy(false);
             self._detail = None
         img32 = self._shade_viewport((x0, x1), (y0, y1))
         self._current_viewport = (x0, x1, y0, y1)
+        # Keep _image_source what the browser shows, as the scatter does
+        # (_push_image).  Plot ▶ with the axes unchanged answers with
+        # _image_source's image and no extent (the browser keeps its
+        # zoom), so a full-extent image left here was drawn into the
+        # zoomed box: the picture looked reset to the full view while
+        # the ranges -- and so flagging -- stayed zoomed (issue #48).
+        # Theme switches, reattach and the scaling handlers read it too.
+        new_data = {
+            "image": [img32],
+            "x":     [x0],
+            "y":     [y0],
+            "dw":    [x1 - x0],
+            "dh":    [y1 - y0],
+        }
+        if self._image_source is None:
+            self._image_source = ColumnDataSource(data=new_data)
+        else:
+            self._image_source.data = new_data
         return {
             "image": img32,
             "x0": x0, "x1": x1,

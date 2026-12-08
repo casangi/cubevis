@@ -297,45 +297,28 @@ def test_info_divs_carry_the_clearfix_width_override(plotter):
                 assert ".bk-clearfix" in css and "!important" in css
 
 
-def test_close_button_replaces_cancel(plotter):
+def test_gear_column_has_no_close_glyph_in_page(plotter):
     from bokeh.embed import file_html
     from bokeh.resources import CDN
     html = file_html(plotter._app_context.ui, CDN, "t")
-    assert '"Cancel"' not in html
-    assert "\u2715" in html or "\\u2715" in html
+    # The gear column has neither Cancel nor a close button since the
+    # issue #50 refinement (the Save-prefs row's own "Cancel" is separate).
+    assert "\u2715" not in html and "\\u2715" not in html
 
 
-def test_close_button_is_on_the_same_row_as_the_kind_switch(plotter):
-    # 2026-09, on request: previously grouped with Swap on a row below;
-    # now shares the Raster/Scatter switch's row, pushed to the far
-    # right via justify-content:space-between (no Spacer model needed).
-    from bokeh.models import Button, RadioButtonGroup
+def test_gear_column_has_no_close_button_or_name(plotter):
+    # Issue #50 refinement (Darrell, 2026-12-07): the gear column beside
+    # each panel has no "Panel A" name and no close button -- the gear
+    # opens and closes it.  Its first row is the Raster / Scatter switch.
+    from bokeh.models import Button, Div, RadioButtonGroup
     for sid in ("A", "B"):
-        tp = plotter._panel_tabpanels[sid]
-        top_row = tp.child.children[0]
-        kids = _row_widgets(top_row)
+        col = plotter._panel_gear_cols[sid]
+        kids = _row_widgets(col.children[0])
         assert any(isinstance(k, RadioButtonGroup) for k in kids)
-        assert any(isinstance(k, Button) and k.label == "\u2715" for k in kids)
-        assert top_row.styles.get("justify-content") == "space-between"
-        # Swap is no longer on this row -- it has its own, one below.
-        assert not any(isinstance(k, Button) and k.label == "Swap" for k in kids)
-
-
-def test_close_button_uses_the_compact_icon_stylesheet(plotter):
-    # Same stylesheet the existing prev/next iteration buttons already
-    # use (2026-09, on request -- the default Button padding looked
-    # oversized around a single glyph).
-    from bokeh.models import Button, RadioButtonGroup
-    found = 0
-    for sid in ("A", "B"):
-        tp = plotter._panel_tabpanels[sid]
-        top_row = tp.child.children[0]
-        for w in _row_widgets(top_row):
-            if isinstance(w, Button) and w.label == "\u2715":
-                assert plotter._icon_btn_css in w.stylesheets
-                assert w.width == 24 and w.height == 24
-                found += 1
-    assert found == 2
+        assert not any(isinstance(m, Button) and m.label == "\u2715"
+                       for m in col.references())
+        assert not any(isinstance(m, Div) and "Panel " + sid in (m.text or "")
+                       for m in col.references())
 
 
 def test_all_cb_reflective_write_guard_is_present_in_the_built_page(plotter):
@@ -361,9 +344,8 @@ def _unwrap(tip_or_widget):
 
 
 def _row_widgets(r):
-    """The widgets of a row, looking one level into nested rows: since the
-    gear-tab pin (H7, 2026-10-11) the close button sits in a small row with
-    the pin, at the right end of the top row."""
+    """The widgets of a row, looking one level into nested rows (a
+    Tip-wrapped switch or a small sub-row counts as its widgets)."""
     out = []
     for c in r.children:
         w = _unwrap(c)

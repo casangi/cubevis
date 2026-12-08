@@ -60,7 +60,7 @@ Toolbar
 
 * **Plot ▶** — run the query against the selected data and (re)render.
   It turns **orange** when something has been changed (a selection, an
-  axis, a gear-tab setting) that is not drawn yet, and green again once
+  axis, a gear setting) that is not drawn yet, and green again once
   the plot shows it
 * **Reload ↺** — force re-read from disk (equivalent in spirit to
   ``plotms``'s Reload checkbox, used when the MS has changed on disk)
@@ -106,11 +106,12 @@ Toolbar
 * Height — the height of each row of plots: *default* (the layout's),
   *fit* (share the window), or a size in pixels (``row_height``). Applies at once and
   stays when the layout or preset changes
-* Gear (each panel's toolbar) — opens that panel's configuration tab
-  in the sidebar; changes there apply when *Plot ▶* is pressed. A
-  successful Plot closes the tab unless its *Pin* checkbox (left of the
-  tab's ✕) is ticked, which keeps it open to try one setting after
-  another
+* Gear (each panel's toolbar) — opens or closes that panel's settings,
+  in a column beside the panel (as in :doc:`vispanel <vispanel_starting>`).
+  Changes there apply when *Plot ▶* is pressed — the toolbar's, or the
+  one at the top of the column, which is the same button. The column
+  stays open until the gear closes it; opening or closing it does not
+  redraw the plot
 * Help — holding the pointer over any toolbar or sidebar control shows
   what it does in the status area at the bottom; the *? Help* button
   opens :doc:`visplot_help`.  See *Help in the window*, below
@@ -130,11 +131,11 @@ Sidebar
 * **Data selection** — data column, field, SPW, correlation,
   autocorrelations (*Exclude* by default), scan, antennas and baselines,
   time range, UV range
-* **Panels** — *Pin layout*, *Time labels* (UTC or elapsed), and each
-  panel's configuration tab (opened with its gear)
+* **Panels** — *Pin layout*, *Time labels* (UTC or elapsed), *Save my
+  defaults…*
 
-Each panel's configuration tab (its gear) holds the controls below; they
-apply when *Plot ▶* is pressed.
+Each panel's settings (its gear, beside the panel) hold the controls
+below; they apply when *Plot ▶* is pressed.
 
 * **Raster** — X/Y axis choice, quantity, *Correlation shown* (first
   ticked, the parallel hands averaged, or one product: two panels on RR
@@ -220,7 +221,7 @@ baseline or antenna that looks unlike its neighbours.
 
 * **What is drawn** is the grid's own panel, *⚙ Grid panel* in the
   sidebar's Grid section (or the gear in the grid's toolbar): the same
-  choices as a panel's gear tab, raster or scatter.  It starts as a copy
+  choices as a panel's gear settings, raster or scatter.  It starts as a copy
   of the first panel; a preset pressed in Grid sets it.
   ``grid_panel=`` sets it from the start.
 * **Iterate by** chooses the axis, and *then* a second one (Antenna, then
@@ -568,7 +569,7 @@ Not yet available:
 
 * Correlation as a raster axis (removed from the axis lists; each
   raster shows one correlation, or the parallel hands averaged, chosen
-  in its gear tab and named in its title)
+  in its gear settings and named in its title)
 * Flagging on the antenna × antenna matrix (refused, with the reason)
 * More than two panels (the Grid layout repeats one)
 * Flagging in the Grid layout's plots (tap one and flag in the panel)

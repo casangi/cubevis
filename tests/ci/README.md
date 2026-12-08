@@ -37,6 +37,9 @@ A test is a quick test because a suite names it, not because of where it is.  To
   and with `backend="remote"`, compared step by step through the GUI's
   handlers.  This is the guard against local changes breaking remote
   plotting.
+* **visplot-panels** -- each panel's gear column beside its plot (issue
+  #50) and a zoomed raster keeping its picture through Plot (#48), on the
+  tiny MS.
 * **syntax** (lint) -- `compileall` only.  A stricter checker can be
   another `[[lint]]` entry; JavaScript kept in Python strings is not
   checked by any of them.

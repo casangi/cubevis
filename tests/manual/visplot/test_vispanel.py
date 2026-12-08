@@ -339,16 +339,17 @@ def test_gear_is_built(kind, tmp_path):
         sw = [m for m in ui.select({"type": RadioButtonGroup}) if m.labels == ["Raster", "Scatter"]]
         assert len(sw) == 1 and sw[0].active == (0 if kind == "raster" else 1)
         labels = {b.label for b in ui.select({"type": Button})}
-        assert {"Apply", "Save my defaults\u2026", "Save"} <= labels
+        # its Plot ▶ is named as visplot's (issue #50; was "Apply")
+        assert {"Plot \u25b6", "Save my defaults\u2026", "Save"} <= labels
         # the gear is a toolbar tool on both kinds' figures (2026-12-06)
         from bokeh.models import CustomAction
         slot = p._slots[0]
         for fig in (slot.raster.figure, slot.scatter.figure):
             gears = [t for t in fig.tools if isinstance(t, CustomAction)
-                     and t.description.startswith("Configure this panel")]
+                     and t.description.startswith("Configure Panel")]
             assert len(gears) == 1
-        # Apply's green / orange is not hidden by the dark sheet
-        apply_btn = next(b for b in ui.select({"type": Button}) if b.label == "Apply")
+        # Plot's green / orange is not hidden by the dark sheet
+        apply_btn = next(b for b in ui.select({"type": Button}) if b.label == "Plot \u25b6")
         assert apply_btn.button_type == "success" and not apply_btn.stylesheets
         for cbs in p._app_context.init_scripts:
             _node_check(cbs[0].code, tmp_path)

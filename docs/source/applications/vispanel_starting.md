@@ -72,7 +72,7 @@ vispanel(vis="twhya_calibrated.ms", preset="waterfall")
 The gear in the panel's toolbar (it shows while the pointer is over the
 plot) opens the panel's settings beside it: a **Raster / Scatter** switch,
 the axes and quantity, scaling, averaging and gaps -- the same settings as
-a panel's tab in `visplot`. **Apply** draws them; it turns orange while a
+a panel's gear in `visplot`, built by the same code. **Plot ▶** draws them; it turns orange while a
 change is not drawn yet, and green again once it is (or when the change is
 undone). The data selection is not among them: it is fixed when the panel
 is made.

@@ -20,7 +20,7 @@ Three groups:
 ``panel``
     Defaults for every plot panel (Panels A and B, and a panel shown on
     its own once that exists): time labels, gaps, colormaps, flag display,
-    whether the gear tab's Pin starts ticked.  Raster-only and
+    (gear_pin, read but unused since issue #50).  Raster-only and
     scatter-only settings are named by kind (``raster_cmap``), not kept
     in groups of their own: a panel can switch kind, and most settings
     mean the same for both.
@@ -221,7 +221,8 @@ PREFS: Dict[str, Dict[str, Pref]] = {
         "flag_color":         Pref("#ff00ff", _color, "color of pending flags", "flag_color"),
         "flag_show_flagged":  Pref(False, _bool, "show data already flagged", "flag_show_flagged"),
         "flag_flagged_color": Pref("#7f849c", _color, "color of data already flagged", "flag_flagged_color"),
-        "gear_pin":           Pref(False, _bool, "the gear tab's Pin starts ticked"),
+        "gear_pin":           Pref(False, _bool, "no effect since issue #50 (the gear columns "
+                                    "have no Pin); read so older files still load"),
     },
     # interactive clean (2026-12-06): how its image is shown, never what is
     # cleaned -- the iteration and automask values come from the call

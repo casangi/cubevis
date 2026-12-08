@@ -134,14 +134,11 @@ def _do_plot_js() -> str:
                         _find_plotter(), "_RASTER_AXES_RULE_JS")}),
                 "_APPLY_PANEL_JS": _module_level_str(
                     _find_plotter(), "_APPLY_PANEL_JS"),
+                # 2026-12-07 (issue #50): the guards are one constant, used
+                # by doPlot and by an init script at page load.
+                "_VIEW_GUARD_JS": _module_level_str(_find_plotter(), "_VIEW_GUARD_JS"),
             })
     raise RuntimeError("_do_plot_js not found")
-
-
-def _gear_click_js_guard_block() -> str:
-    """The OTHER copy of the installer (gear_click_js), as text."""
-    src = _find_plotter().read_text()
-    return src
 
 
 _HARNESS = r"""
@@ -235,13 +232,15 @@ def test_checkbox_orphan_guard():
     assert out["idempotent"] is True
 
 
-def test_both_copies_of_the_installer_carry_the_checkbox_guard():
-    # __cvInstallSelectViewGuard is defined in gear_click_js AND _do_plot_js
-    # (whichever runs first wins); an edit to one must not miss the other.
+def test_one_copy_of_the_installer_carries_the_checkbox_guard():
+    # Was two copies (gear_click_js and _do_plot_js) until the gear tabs went
+    # (issue #50, 2026-12-07); now one constant, _VIEW_GUARD_JS, installed at
+    # page load and by doPlot.
     src = _find_plotter().read_text()
-    assert src.count("window.__cvInstallSelectViewGuard = function()") == 2
-    assert src.count("window.__cvCheckboxGroupViewGuarded = true;") == 2
-    assert src.count("cproto.connect_signals = function()") == 2
+    assert src.count("window.__cvInstallSelectViewGuard = function()") == 1
+    assert src.count("window.__cvCheckboxGroupViewGuarded = true;") == 1
+    assert src.count("cproto.connect_signals = function()") == 1
+    assert "_VIEW_GUARD_JS + \"window.__cvInstallSelectViewGuard();\"" in src
 
 
 if __name__ == "__main__":

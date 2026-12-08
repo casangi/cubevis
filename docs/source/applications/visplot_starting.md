@@ -138,7 +138,7 @@ grid's size, time labels and gaps, colormaps, how pending flags are shown
 -- can be saved as your defaults, so that every later session starts that
 way. Defaults never change what data is read or how it is computed.
 
-**Save my defaults…**, in the sidebar's gear tab, saves what the window
+**Save my defaults…**, in the sidebar's *Panels* section, saves what the window
 shows now. Its *Save to* field starts at the preference file in use; only
 what differs from the built-in defaults (or, for another file, from your
 own file) is written, so later changes to the built-in defaults still

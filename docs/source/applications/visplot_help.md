@@ -275,7 +275,7 @@ scatter's with X = Time.
   it marks the same time on the other, and over a time in a closed gap
   it shows nothing.
 * Zooming in reads finer cells, as with the gaps shown.
-* Each panel has its own setting, in its gear tab (for a scatter, shown
+* Each panel has its own setting, in its gear settings (for a scatter, shown
   when X is Time). Applied by **Plot**.
 * From Python or the `visplot` task: `time_gaps="closed"` sets every
   panel, `panels=[dict(time_gaps="closed"), None]` one panel.
@@ -297,7 +297,7 @@ in frequency), or a scatter's with X = Frequency.
   and zooming work in real frequency.
 * A Channel axis drawn as a channel index (one window, or windows that
   share their channels) has no gaps, and the setting does nothing there.
-* Each panel has its own setting, in its gear tab (for a raster, shown
+* Each panel has its own setting, in its gear settings (for a raster, shown
   when an axis is Channel; for a scatter, when X is Frequency). Applied
   by **Plot**.
 * From Python or the `visplot` task: `freq_gaps="closed"` sets every

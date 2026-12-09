@@ -51,6 +51,7 @@ Layout (schema 3)::
      "kernels":      {NAME: {"environment", "workdir", "env", "launcher",
                              "launch_timeout", "fingerprint", "checked_on",
                              "capabilities", "capability_errors", "casa_data",
+                             "devel_of",
                              "status", "last_checked", "last_error"}}}
 
 A **network** is setup's own bookkeeping (design 7c): a route (the login

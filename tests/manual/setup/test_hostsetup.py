@@ -152,6 +152,13 @@ def test_visplot_takes_a_setup_kernels_own_name(tmp_path, monkeypatch):
         V._resolve_kernel_name("tw")
     with pytest.raises(ValueError, match="set up with cubevis: tw"):
         V._resolve_kernel_name("nope")
+    # A setup kernel named cubevis-...: its Jupyter kernel is cubevis-cubevis-...
+    st.add_kernel("cubevis-devel", environment="e")
+    S.save(st)
+    d2 = d.parent / "cubevis-cubevis-devel"
+    d2.mkdir()
+    (d2 / "kernel.json").write_text((d / "kernel.json").read_text())
+    assert V._resolve_kernel_name("cubevis-devel") == "cubevis-cubevis-devel"
 
 
 def test_defaults_come_from_the_users_ssh_configuration(ctx, tmp_path, monkeypatch):
@@ -1087,3 +1094,12 @@ def test_help_lists_every_command():
     for line in ("python -m cubevis.setup kernel NAME [--workdir DIR] [--env VARS] [--environment ENV]",
                  "python -m cubevis.setup HOST --kernel NAME", "python -m cubevis.setup status"):
         assert line in text, text
+
+
+def test_kernel_names_without_cubevis_in_front(ctx):
+    assert H.new_kernel_name_problem("cubevis-devel") and H.new_kernel_name_problem("Cubevis")
+    assert H.new_kernel_name_problem("zuul06-visplot") is None
+    c = ctx()
+    n = {"cluster": None}
+    assert H.default_kernel_name(c.st, n, "zuul06", "/home/jo/cubevis-tests") == "tests"
+    assert H.default_kernel_name(c.st, n, "zuul06", "/home/jo/cubevis") == "zuul06"

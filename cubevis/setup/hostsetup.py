@@ -1773,6 +1773,17 @@ def set_pythonhome(c: Ctx, names, on: bool) -> None:
                              + (f"set ({launcher.home_of(e) or 'when known'})" if on else "not set"))
 
 
+def new_kernel_name_problem(name: str) -> Optional[str]:
+    """Why *name* cannot be a new kernel's, or None.  Its Jupyter kernel is
+    ``cubevis-NAME``: a name starting with ``cubevis-`` would make
+    ``cubevis-cubevis-...``, a fourth name to keep apart (Darrell,
+    2026-12-09).  Kernels named so before keep working."""
+    if name.lower().startswith("cubevis-") or name.lower() == "cubevis":
+        return (f"{name!r}: its Jupyter kernel would be cubevis-{name} -- a kernel's Jupyter "
+                "kernel is cubevis-NAME, so choose a name without cubevis in front")
+    return None
+
+
 def default_kernel_name(st, n: dict, node: str, workdir: Optional[str]) -> str:
     """A kernel is named for what it is for: its working directory's name
     (``.../casa/visplot`` -> ``visplot``); in the home directory, the
@@ -1781,13 +1792,15 @@ def default_kernel_name(st, n: dict, node: str, workdir: Optional[str]) -> str:
     base = None
     if workdir:
         base = re.sub(r"[^A-Za-z0-9_.-]", "-", posixpath.basename(workdir.rstrip("/")))
-        base = base.strip("-._") or None
+        base = re.sub(r"(?i)^cubevis-", "", base).strip("-._") or None
+        if base and base.lower() == "cubevis":
+            base = None
     base = base or n.get("cluster") or node
     return _unique(base, st.section("kernels"))
 
 
 def kernel_step(c: Ctx, node: str, env: str, rep: dict, name: Optional[str],
-                host_text: str) -> bool:
+                host_text: str, settings: Optional[dict] = None) -> bool:
     """The kernel's working directory and variables, then its name (default
     from the directory), its launcher written and run once.  *name* given
     (``--kernel NAME``): that kernel, added or changed.  On a cluster, the
@@ -1816,7 +1829,10 @@ def kernel_step(c: Ctx, node: str, env: str, rep: dict, name: Optional[str],
     k = dict(kernels.get(name) or {}) if name else {}
     if k and k.get("environment") != env:
         ui.note(f"kernel {name} now uses environment {env} (it used {k.get('environment')})")
-    if not k and cl and (cl.get("workdir") or cl.get("env")):
+    if not k and settings:
+        # Another kernel's directory and variables offered (--devel's twin).
+        k = {"workdir": settings.get("workdir"), "env": dict(settings.get("env") or {})}
+    elif not k and cl and (cl.get("workdir") or cl.get("env")):
         k = {"workdir": cl.get("workdir"), "env": dict(cl.get("env") or {})}
         ui.say(f"Cluster {cl_name}'s defaults are offered below (from its first kernel).")
     while True:
@@ -1826,6 +1842,9 @@ def kernel_step(c: Ctx, node: str, env: str, rep: dict, name: Optional[str],
                          default_kernel_name(st, n, node, k.get("workdir")), key="kernel")
             try:
                 S.check_name("kernel", ans)
+                why = new_kernel_name_problem(ans) if ans not in kernels else None
+                if why:
+                    raise S.StateError(why)
             except S.StateError as exc:
                 ui.note(str(exc))
                 if ui.yes or "kernel" in ui.answers:
@@ -1892,7 +1911,8 @@ def use_kernel(c: Ctx, name: str, host_text: str) -> bool:
            + f"Another kernel here: python -m cubevis.setup {host_text} --kernel NAME. "
            f"Its working directory, variables or environment, later: python -m cubevis.setup "
            f"kernel {name} --workdir DIR (--env, --environment; no option asks). "
-           "python -m cubevis.setup status lists them all.")
+           "python -m cubevis.setup status lists them all; python -m cubevis.setup status "
+           f"{name} shows this one's names, its environment there and how to change it.")
     return True
 
 
@@ -1920,6 +1940,42 @@ def forget_kernel(c: Ctx, name: str) -> None:
             pass
 
 
+def add_devel_kernel(c: Ctx, node: str, name: str, rep: dict, host_text: str) -> bool:
+    """``--devel``, at kernel *name* whose code differs: a kernel beside it
+    (``NAME-devel``, asked) in this computer's development environment,
+    started with *name*'s directory and variables (asked, as defaults);
+    *name* is left as it is.  Recorded as its twin (``devel_of``), so the
+    next ``--devel`` does not offer another.  True when the new one works."""
+    ui, st = c.ui, c.st
+    net = st.nodes()[node]["network"]
+    x = devel_environment(c, rep, net)
+    if x is None or not x["current"]:
+        ui.fail(f"this computer's development environment on {node} does not have this "
+                "checkout's code: no devel kernel")
+        return False
+    env = record_environment(c, node, x["cand"], x["r"])
+    kernels = st.section("kernels")
+    default = _unique(f"{name}-devel", kernels)
+    while True:
+        new = ui.ask("A name for the devel kernel", default, key="devel_kernel").strip()
+        try:
+            S.check_name("kernel", new)
+            if new_kernel_name_problem(new):
+                raise S.StateError(new_kernel_name_problem(new))
+            if new in kernels:
+                raise S.StateError(f"there is a kernel {new!r} already: another name")
+            break
+        except S.StateError as exc:
+            ui.note(str(exc))
+            if ui.yes or "devel_kernel" in ui.answers:
+                return False
+    ok = kernel_step(c, node, env, rep, new, host_text, settings=kernels[name])
+    if new in st.section("kernels"):
+        st.section("kernels")[new]["devel_of"] = name
+        c.save()
+    return ok
+
+
 def environment_gone(c: Ctx, node: str, name: str, rep: dict, host_text: str,
                      gone: bool = True) -> bool:
     """Kernel *name*'s environment is gone from *node* (removed by hand, or
@@ -1940,9 +1996,29 @@ def environment_gone(c: Ctx, node: str, name: str, rep: dict, host_text: str,
                + (f" Its environment is setup's development environment: python -m cubevis.setup "
                   f"{host_text} --devel brings it this checkout's code."
                   if is_devel(e.get("marker")) and not c.devel else ""))
-    a = ui.ask_choice(f"Kernel {name}: [r]eplace its environment (choose another; the kernel's "
-                      "name, directory and variables stay), [f]orget the kernel, or [k]eep it "
-                      "as it is?", "r", ("r", "f", "k"), key="env_gone" if gone else "env_differs")
+    if not gone and c.devel:
+        twin = next((kn for kn, kv in st.section("kernels").items()
+                     if kv.get("devel_of") == name), None)
+        if twin is not None:
+            ui.say(f"Kernel {twin} runs this checkout's code beside it (--devel); {name} is kept "
+                   "as it is, for the release it has.")
+            return True
+        ui.say(f"With --devel, a kernel beside it can run this checkout's code in the "
+               f"development environment (its directory and variables offered), leaving {name} "
+               "as it is.")
+        a = ui.ask_choice(f"Kernel {name}: [a]dd a devel kernel beside it, [r]eplace its "
+                          "environment (the next question lists the environments there and can have "
+                          "setup make a new one; the kernel's name, directory and variables "
+                          "stay), [f]orget the kernel, or [k]eep it as it is?", "a",
+                          ("a", "r", "f", "k"), key="env_differs")
+        if a == "a":
+            return add_devel_kernel(c, node, name, rep, host_text)
+    else:
+        a = ui.ask_choice(f"Kernel {name}: [r]eplace its environment (the next question "
+                          "lists the environments there and can have setup make a new one; the "
+                          "kernel's name, directory and variables stay), [f]orget the kernel, or "
+                          "[k]eep it as it is?", "r", ("r", "f", "k"),
+                          key="env_gone" if gone else "env_differs")
     if a == "f":
         forget_kernel(c, name)
         ui.ok(f"kernel {name} forgotten")
@@ -2111,6 +2187,8 @@ def cmd_host(c: Ctx, text: str, kernel: Optional[str] = None,
     if kernel is not None:
         try:
             S.check_name("kernel", kernel)
+            if kernel not in st.section("kernels") and new_kernel_name_problem(kernel):
+                raise S.StateError(new_kernel_name_problem(kernel))
         except S.StateError as exc:
             ui.fail(str(exc))
             return 1

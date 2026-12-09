@@ -4555,6 +4555,16 @@ with pdm, copy it, install it -- in an environment setup can update.
     Never offered for cleanup.  A kernel on it whose code differs, without
     `--devel`, is told `setup HOST --devel`; `development_advice` names
     `--devel` first.  `.pdm-build/` (the backend's staging) is ignored.
+  * **A devel kernel beside a release one** (Darrell's first real run,
+    zuul06: `--devel` should not default to replacing `zuul06-visplot`'s
+    environment): with `--devel`, a kernel whose code differs is offered
+    `[a]dd a devel kernel beside it` (the default; then `[r]eplace`,
+    `[f]orget`, `[k]eep`): `NAME-devel` (asked), in the development
+    environment, its directory and variables offered from NAME
+    (`kernel_step(settings=...)`), recorded with `devel_of: NAME`; NAME is
+    left as it is.  The next `--devel` says the twin runs this checkout's
+    code and asks nothing.  `setup HOST --devel --kernel NEW` does the same
+    without touching the others.
 * **Tests**: `test_devel.py` (new), `test_envmake.py` (names, pip runs,
   `put`, update in place), `test_cli.py` (`--devel` refusals; the rig: made,
   rerun without a build, other code -> the hint -> updated in place).
@@ -4563,3 +4573,37 @@ with pdm, copy it, install it -- in an environment setup can update.
   moved to it ([r]eplace, then its number), a kernel-side edit, `--devel`
   again (seconds).  Needs pdm, or pip with network for the build backend.
 
+
+## 84. A kernel's names, in one place (2026-12-09)
+
+Darrell, after running the visplot tests with `CUBEVIS_TEST_KERNEL=cubevis-devel`
+(a setup kernel whose Jupyter kernel is `cubevis-cubevis-devel`): too many
+names.  There are four: the conda environment on the node (its directory;
+what `mamba env list` shows), setup's record of it (`state.json`), the setup
+kernel (`kernel_name=`), and its Jupyter kernel (`cubevis-KERNEL[-NODE]`, with
+the menu label "cubevis KERNEL on NODE").  Decided (Darrell): one name to
+type, no new doubled prefixes, one place that shows the rest.
+
+* **One name to type**: `resolve_kernel_name` (`cubevis/remote/_remote_object.py`)
+  now maps a setup kernel whose own name starts with `cubevis-` to its Jupyter
+  kernel too (before, only names without the prefix were mapped: every remote
+  test failed with "no Jupyter kernel named 'cubevis-devel'").  visplot,
+  interactive clean, `RemoteReductionContext` and the tests' helpers all go
+  through it.
+* **No doubled prefixes**: a new kernel's name may not start with `cubevis-`
+  (`hostsetup.new_kernel_name_problem`: the name question, `--kernel NEW`,
+  the devel kernel); the default name drops it from a directory's name.
+  Kernels named so before keep working.
+* **One place**: `python -m cubevis.setup status NAME` -- NAME a kernel (setup's
+  name or its Jupyter kernel's) or an environment (its directory, conda name
+  or setup's name): what to pass as `kernel_name=`, its Jupyter kernels and
+  menu labels, where it runs and starts, its devel twin, its status; its
+  environment's directory, conda name, what it is (setup's for a release:
+  shared, kept as made; the development environment; the user's own), what
+  it holds, setup's name for it, and how to change it on the node (`TOOL
+  activate PREFIX`, or `PREFIX/bin/python -m pip install ...`, with the
+  warning that a release environment is shared).  `status` shows each
+  kernel's environment by its directory and each environment's kernels;
+  setup's closing lines for a kernel name `status NAME`.
+* **Tests**: `test_hostsetup.py` (the resolver, the name rule), `test_cli.py`
+  (`status NAME`, the refusal).

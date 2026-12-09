@@ -194,7 +194,10 @@ def resolve_kernel_name(kernel_name: str) -> str:
     except Exception:
         pass
     alias = f"cubevis-{kernel_name}"
-    if not kernel_name.startswith("cubevis-") and known(alias):
+    # A setup kernel whose own name starts with cubevis- (``cubevis-devel``)
+    # has the Jupyter kernel cubevis-cubevis-devel (Darrell, 2026-12-08).
+    if (kernel_name in setup_kernels or not kernel_name.startswith("cubevis-")) \
+            and known(alias):
         log.info("kernel_name=%r: Jupyter kernel %s (python -m cubevis.setup)", kernel_name, alias)
         return alias
     if kernel_name in setup_kernels:
@@ -741,15 +744,7 @@ class RemoteObjectConnection:
                 {"handle": self._handle, "method": method, "args": [], "kwargs": kwargs,
                  "pre_encoded": True},
                 timeout=budget)
-        from ._link import RemoteLinkLostError
-        try:
-            reply = await self._watched(send(), method=method, resend=send)
-        except RemoteLinkLostError as exc:
-            # The link's read loop ended or the kernel closed the comm
-            # (transport review RK-4/RK-5): it will not come back by itself.
-            msg = f"{exc}. Close this {self._app} and start it again."
-            self._set_state("lost", 0.0, msg)
-            raise RemoteKernelLostError(msg) from exc
+        reply = await self._watched(send(), method=method, resend=send)
         if isinstance(reply, dict) and "error" in reply:
             if (self._restart_worker and not _resent
                     and "WorkerGoneError" in str(reply.get("traceback", ""))):

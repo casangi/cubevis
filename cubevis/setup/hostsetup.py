@@ -2331,7 +2331,7 @@ def check_kernel(c: Ctx, name: str) -> bool:
 # --------------------------------------------------------------------------
 
 def cmd_kernel(c: Ctx, name: str, workdir: Optional[str] = None, env_vars: Optional[str] = None,
-               environment: Optional[str] = None) -> int:
+               environment: Optional[str] = None, forget: bool = False) -> int:
     """``python -m cubevis.setup kernel NAME [--workdir DIR] [--env VARS]
     [--environment ENV]``: change one kernel without going through its host
     again.  With no option, its working directory and variables are asked
@@ -2346,6 +2346,21 @@ def cmd_kernel(c: Ctx, name: str, workdir: Optional[str] = None, env_vars: Optio
                 + (f" (kernels: {', '.join(sorted(kernels))})" if kernels else
                    " (python -m cubevis.setup HOST sets one up)"))
         return 1
+    if forget:
+        # --forget: its record, its Jupyter kernels here, its environment's
+        # record when no other kernel uses it; nothing on the node (setup's
+        # environment there: --cleanup HOST).
+        e = st.section("environments").get(kernels[name].get("environment")) or {}
+        if not ui.ask_yn(f"Forget kernel {name}?", True, key="forget"):
+            return 1
+        forget_kernel(c, name)
+        c.save()
+        ui.ok(f"kernel {name} forgotten")
+        if e.get("marker") and e.get("prefix"):
+            ui.say(f"Its environment, {e['prefix']}, is still there; python -m cubevis.setup "
+                   "--cleanup HOST lists setup's environments there and removes the ones you "
+                   "choose (never one a kernel uses).")
+        return 0
     k = kernels[name]
     envs_ = st.section("environments")
     new_env = environment or k.get("environment")

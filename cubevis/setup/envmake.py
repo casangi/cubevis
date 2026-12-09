@@ -609,6 +609,8 @@ def act_remove():
                     os.unlink(p)
                 except OSError:
                     pass
+            import shutil
+            shutil.rmtree(os.path.join(REQUEST["config_dir"], "wheels", n), ignore_errors=True)
     answer(ok=gone, removed=gone, rc=r.returncode, output=out,
            error=None if gone else "%s is still there after %s env remove" % (prefix, os.path.basename(tool)))
 

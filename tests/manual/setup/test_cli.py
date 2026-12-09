@@ -1337,6 +1337,15 @@ def test_rig_devel_makes_then_updates_this_computers_development_environment(hom
     assert m["devel"] is True and len(m["updated"]) == 1 and ".whl[visplot" in m["updated"][0]["spec"]
     assert S.load().section("kernels")["compute"]["status"] == "ok"
 
+    # Retesting from scratch: forget the kernel, then --cleanup removes the
+    # development environment (and its wheel) like any of setup's own.
+    r = _run(home, "--yes", "kernel", "compute", "--forget")
+    assert r.returncode == 0 and "kernel compute forgotten" in _flat(r), r.stdout
+    r = _run(home, "--yes", "--answer", "remove=1", "--cleanup", HOST)
+    assert r.returncode == 0 and "removed ~/miniforge3/envs/cubevis-devel-gui1" in _flat(r), r.stdout
+    assert _made() == []
+    assert _as_alice("ls ~/.config/cubevis/wheels").stdout.split() == []
+
 
 @needs_rig
 @needs_ssh
@@ -1408,6 +1417,11 @@ def test_status_of_one_kernel_gives_all_its_names(home):
     assert "kernel zuul06-visplot: environment /c/envs/cubevis-1.1.8" in _flat(r)
     r = _run(home, "status", "nope")
     assert r.returncode == 1 and "no kernel or environment 'nope'" in _flat(r)
+    r = _run(home, "--yes", "kernel", "other", "--forget")
+    assert r.returncode == 0 and "kernel other forgotten" in _flat(r), r.stdout
+    assert "--cleanup HOST lists setup's environments" in _flat(r)
+    st = S.load()
+    assert "other" not in st.section("kernels") and "cubevis-1.1.8-zuul06" in st.section("environments")
 
 
 def test_a_new_kernel_name_starting_with_cubevis_is_refused(home):

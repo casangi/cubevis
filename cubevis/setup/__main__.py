@@ -6,6 +6,7 @@
                                                   directory and variables are asked), or
                                                   change one there; a host set up before
                                                   offers another kernel at the end too
+    python -m cubevis.setup kernel NAME --forget  forget a kernel (its Jupyter kernels too)
     python -m cubevis.setup kernel NAME [--workdir DIR] [--env VARS] [--environment ENV]
                                                   change one kernel: its working directory,
                                                   variables ('none' for none) or environment
@@ -577,6 +578,9 @@ def main(argv=None) -> int:
                     help="its variables, NAME=value separated by spaces ('none' for none)")
     pk.add_argument("--environment", metavar="ENV", help="another environment of setup's "
                                                          "(python -m cubevis.setup status)")
+    pk.add_argument("--forget", action="store_true",
+                    help="forget the kernel: its record and its Jupyter kernels here (its "
+                         "environment on the node stays: --cleanup HOST removes setup's)")
     pn.add_argument("--inside-here", action="store_true",
                     help="add where this computer is now to the network's inside ranges, "
                          "after checking that its nodes answer directly from here")
@@ -641,7 +645,7 @@ def main(argv=None) -> int:
         elif a.cmd == "kernel":
             from .hostsetup import cmd_kernel
             rc = cmd_kernel(c, a.kname, workdir=a.workdir, env_vars=a.env_vars,
-                            environment=a.environment)
+                            environment=a.environment, forget=a.forget)
         elif a.cmd == "host":
             rc = (cmd_cleanup(c, a.host) if a.cleanup
                   else cmd_host(c, a.host, a.kernel, twofactor=a.twofactor,

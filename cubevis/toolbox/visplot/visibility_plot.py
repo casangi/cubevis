@@ -1720,8 +1720,14 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
 }}, 300);
 """,
         )
-        self._fig.x_range.js_on_change("end", rerender_js)
-        self._fig.y_range.js_on_change("end", rerender_js)
+        # Start as well as end (issue #48): a box zoom dragged out to the
+        # right or top edge of the plot moves only the start, and with
+        # "end" alone it was never redrawn -- Python went on holding the
+        # previous view while the browser showed another.  A change of
+        # both arrives as two calls; the debounce above makes them one.
+        for rng in (self._fig.x_range, self._fig.y_range):
+            rng.js_on_change("start", rerender_js)
+            rng.js_on_change("end", rerender_js)
         self._fig.js_on_change("width", rerender_js)
         self._fig.js_on_change("height", rerender_js)
 

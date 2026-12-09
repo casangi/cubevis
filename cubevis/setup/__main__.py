@@ -28,6 +28,11 @@
                                                   where its conda environment is on the node
                                                   and how to change it yourself
     python -m cubevis.setup check [NAME]          test logins and kernels; change nothing
+    python -m cubevis.setup update-data [HOST]    the newest CASA data in the environments setup
+                                                  gave a copy of it (on HOST; without it,
+                                                  everywhere); then offers this computer's too
+                                                  (--local: yes, --no-local: no; update-data
+                                                  local: only this computer's)
     python -m cubevis.setup network NAME          go through a network's logins again
     python -m cubevis.setup network NAME --inside-here
                                                   go directly from where this computer is
@@ -66,12 +71,26 @@ from .hostsetup import check_kernel, cmd_cleanup, cmd_host, rtilde
 from .steps import Ctx, last_line, local_steps, network_steps
 from .ui import UI, Quit, tilde
 
-COMMANDS = ("status", "check", "network", "jupyter", "diagnose", "kernel")
+COMMANDS = ("status", "check", "network", "jupyter", "diagnose", "kernel", "update-data")
 
 
 # ==========================================================================
 # Commands
 # ==========================================================================
+
+def _env_data(e: dict) -> str:
+    """CASA's data of setup's in environment record *e*, for ``status``."""
+    from . import capabilities as _caps
+    from .launcher import env_casa_data
+    d = env_casa_data(e)
+    if d:
+        vers = _caps.describe_versions(d.get("versions"))
+        return (f"CASA's data: setup's copy ({vers or 'version not known'}"
+                + (f", from {str(d['at'])[:10]}" if d.get("at") else "") + "), ")
+    if e.get("casa_site_config"):
+        return "CASA's data: the casadata package (old; update-data replaces it), "
+    return ""
+
 
 def cmd_status(c: Ctx) -> int:
     ui, st = c.ui, c.st
@@ -81,6 +100,8 @@ def cmd_status(c: Ctx) -> int:
     ui._p(f"    {'computer':<10} {host_id()} ({tilde(S.host_state_path().parent)})")
     for k in ("python", "store"):
         ui._p(f"    {k:<10} {loc.get(k) or '-'}")
+    from . import localdata as _ld
+    ui._p(f"    {'casa data':<10} {_ld.describe(_ld.report())}")
     from . import inside as _in
     if not st.networks():
         ui._p("    nothing set up yet: python -m cubevis.setup HOST")
@@ -144,7 +165,7 @@ def cmd_status(c: Ctx) -> int:
                   + (f"cubevis {e['cubevis']}, " if e.get("cubevis") else "")
                   + (f"runs {_caps.describe({'visplot': e.get('visplot'), 'iclean': e.get('iclean')})}, "
                      if e.get("visplot") is not None or e.get("iclean") is not None else "")
-                  + ("CASA's data: setup's copy, " if e.get("casa_site_config") else "") + state_)
+                  + _env_data(e) + state_)
             users = sorted(kn for kn, k in st.section("kernels").items()
                            if k.get("environment") == en)
             ui._p("        used by " + (("kernel" + ("s " if len(users) > 1 else " ")
@@ -252,6 +273,12 @@ def _environment_lines(ui, st, en: str, e: dict, node: Optional[str]) -> None:
           + (f", Python {e['python_version']}" if e.get("python_version") else "")
           + (f", kernel-side code {e['fingerprint']}" if e.get("fingerprint") else "")
           + (f" (checked on {e['checked_on']})" if e.get("checked_on") else ""))
+    data = _env_data(e)
+    if data:
+        ui._p(f"      casa data    {data.split(': ', 1)[1].rstrip(', ')}"
+              + (f" in {rtilde(m['casa_data']['dir'], _node_home(st, e, node))}"
+                 if (m.get("casa_data") or {}).get("dir") else "")
+              + ("; python -m cubevis.setup update-data HOST updates it" if m.get("casa_data") else ""))
     ui._p(f"      setup's name {en}  (python -m cubevis.setup kernel K --environment {en})")
     if prefix:
         ui._p(f"      to change it, on {node or 'the node'}:  {tool} activate {prefix}")
@@ -305,6 +332,10 @@ def cmd_status_one(c: Ctx, name: str) -> int:
         twins = sorted(t for t, v in kernels.items() if v.get("devel_of") == kn)
         if twins:
             ui._p(f"    devel kernel   {', '.join(twins)} (this checkout's code, --devel)")
+        if (k.get("capabilities") or {}).get("iclean"):
+            from . import capabilities as _caps
+            ui._p(f"    casa data      {_caps.describe_data(k.get('casa_data'), home)}"
+                  + (" (setup's copy)" if (k.get("casa_data") or {}).get("setup_copy") else ""))
         state_ = k.get("status") or "-"
         ui._p(f"    status         {state_}" + (f" ({k.get('last_error')})"
                                                 if state_ != "ok" and k.get("last_error") else "")
@@ -581,6 +612,15 @@ def main(argv=None) -> int:
     pk.add_argument("--forget", action="store_true",
                     help="forget the kernel: its record and its Jupyter kernels here (its "
                          "environment on the node stays: --cleanup HOST removes setup's)")
+    pu = sub.add_parser("update-data", help="the newest CASA data in setup's environments (and, "
+                                            "if you want, this computer's)")
+    pu.add_argument("utarget", nargs="?", metavar="HOST",
+                    help="a host (default: every one where setup gave an environment CASA's "
+                         "data); 'local': only this computer's")
+    pu.add_argument("--local", dest="local_data", action="store_const", const=True,
+                    help="update this computer's CASA data too, without asking")
+    pu.add_argument("--no-local", dest="local_data", action="store_const", const=False,
+                    help="leave this computer's CASA data alone, without asking")
     pn.add_argument("--inside-here", action="store_true",
                     help="add where this computer is now to the network's inside ranges, "
                          "after checking that its nodes answer directly from here")
@@ -640,6 +680,9 @@ def main(argv=None) -> int:
             return cmd_diagnose(c, a.dhost, full=a.full)
         if a.cmd == "network":
             rc = cmd_inside_here(c, a.name) if a.inside_here else cmd_network(c, a.name)
+        elif a.cmd == "update-data":
+            from .hostsetup import cmd_update_data
+            rc = cmd_update_data(c, a.utarget, a.local_data)
         elif a.cmd == "jupyter":
             rc = cmd_jupyter(c, a.jkernel, a.node)
         elif a.cmd == "kernel":

@@ -4610,3 +4610,63 @@ type, no new doubled prefixes, one place that shows the rest.
   setup's closing lines for a kernel name `status NAME`.
 * **Tests**: `test_hostsetup.py` (the resolver, the name rule), `test_cli.py`
   (`status NAME`, the refusal).
+
+## 85. CASA's data: downloaded by casaconfig, updated only when asked (2026-12-09)
+
+Darrell, after testing section 84: the "[p]rivate copy" was the PyPI
+`casadata` wheel, whose newest release is 2025.9.22 (casaconfig counts it
+as legacy data and never updates it); and setup's own note said
+`~/.casa/config.py` overrides the environment's copy anyway.  casaconfig
+1.5.2 reads its defaults, then the site file (`CASASITECONFIG`), then
+`~/.casa/config.py` -- so a site configuration can never win over the
+user's; only `--noconfig` / `--configfile` on `sys.argv` can, which a
+Jupyter kernel's command line cannot carry.  casatools 6.7.6 reads
+`casaconfig.config.measurespath`, `datapath` and the auto-update flags as
+module attributes when it is imported.  Decided (Darrell): data inside
+the environment, no auto-updates; `status` shows the version; setup has a
+command that updates the remote copies and, optionally, this computer's.
+
+* **Download** (`envmake` add, step `casa-data`): the environment's own
+  casaconfig (it comes with the iclean extra) runs
+  `capabilities.DATA_PROGRAM` into `PREFIX/share/cubevis-casa-data`:
+  `pull_data` (the newest casarundata from go.nrao.edu, with measures),
+  then `measures_update` to the newest measures by name (named, so
+  casaconfig's one-day interval does not skip it).  What the directory then
+  holds (`get_data_info`) goes in the marker as `casa_data` (`dir`,
+  `versions`, `at`).  No pip, no casadata; a failed download leaves no hook
+  and no `casa_data`.  Test hook: `CUBEVIS_SETUP_TEST_CASA_DATA` (a shell
+  command in place of the download).
+* **Kernels find it** without a site configuration: the launcher sets
+  `CUBEVIS_CASA_DATA=<dir>` (unless the kernel's variables set it; empty
+  turns it off), and the worker writes, after the data, a hook in the
+  environment's site-packages: `cubevis-casa-data.pth` (one line; imports
+  nothing unless the variable is set) and `_cubevis_casa_data.py`, a
+  one-shot meta-path finder that patches `casaconfig.config` right after it
+  runs: measurespath and the front of datapath to the directory,
+  auto-updates off, the rest of the user's configuration kept.  Lazy, so
+  kernels that never import CASA pay nothing, and it works whoever imports
+  casatools first.  Tested in a real interpreter through the `.pth`
+  (`test_envmake.py`, fake casaconfig) and with the real casaconfig
+  (`test_capabilities.py`).
+* **Versions shown**: the probe reports `versions` (casaconfig's
+  `get_data_info`, readme files only) and `setup_copy`; `status` shows each
+  environment's copy (`casarundata 2026.12.1-001, measures 20261209-160001,
+  from DATE`), each iclean kernel's data in `status NAME`, and this
+  computer's (`localdata`: its casaconfig's measurespath, versions, and
+  whether setup may update it).
+* **`update-data [HOST] [--local | --no-local]`** (`hostsetup.cmd_update_data`):
+  for setup's environments on HOST (without one, the nodes of every
+  environment with setup's data) the same add job again (`update`: the data
+  only, never the packages -- the release-environment rule stands), then
+  their kernels' launchers written and run again; then this computer's
+  data, asked (No by default) unless `--local`/`--no-local`; `update-data
+  local` only that.  This computer's is updated only when casaconfig
+  maintains it (readme) in a directory the user owns; a site's copy, the
+  casadata package or a casa-data clone are said, not touched.
+* **Earlier casadata copies**: an environment with only `casa_site_config`
+  keeps `CASASITECONFIG` (and setup says so, pointing at `update-data`);
+  `update-data` gives it a downloaded copy, and the launcher then sets
+  `CUBEVIS_CASA_DATA` instead.  The casadata package stays installed there
+  (unused).  The worker's site-configuration step is gone.
+* Not tested here against go.nrao.edu (this container cannot reach it);
+  the first real `update-data` or private copy on zuul06 is the check.

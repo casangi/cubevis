@@ -117,10 +117,27 @@ rerun of `python -m cubevis.setup HOST` offers that.
 Interactive clean needs CASA's data (the measures). When the kernel's
 environment finds it — the `measurespath` in your `~/.casa/config.py`, a
 site configuration, or `~/.casa/data` — setup asks whether to use it or
-to give the environment a private copy (the `casadata` package, about
-850 MB, never updated), so that cleaning there does not change when your
-own data is updated. When none is found, an environment that setup made
-gets the private copy; for an environment of yours setup says what to do.
+to give the environment a private copy: the newest data, downloaded into
+the environment by its casaconfig (about 850 MB), so that cleaning there
+does not change when your own data is updated. When none is found, an
+environment that setup made gets the private copy; for an environment of
+yours setup says what to do. The kernels use the private copy whatever
+your `~/.casa/config.py` says (the rest of that file still applies); a
+kernel whose variables set `CUBEVIS_CASA_DATA=` (empty) uses yours instead.
+
+Nothing updates the private copy by itself. `python -m cubevis.setup
+status` shows the versions of each environment's copy (and of this
+computer's CASA data), and
+
+    python -m cubevis.setup update-data [HOST]
+
+brings the copies on `HOST` (without it, on every host) to the newest.
+Afterwards it asks whether to update this computer's CASA data too
+(`--local` updates it without asking, `--no-local` leaves it alone,
+`update-data local` updates only this computer's); it only does that for
+data casaconfig maintains in a directory of yours. Kernels already running
+keep the data they started with until they restart. An environment that an
+earlier setup gave the `casadata` package gets a downloaded copy instead.
 
 ## Checking and changing a setup
 
@@ -129,6 +146,7 @@ Setup can be run again at any time. Nothing that passes is repeated.
 | Command | What it does |
 |---|---|
 | `python -m cubevis.setup status` | Show what is set up: networks, nodes, environments, kernels, and what each kernel can run |
+| `python -m cubevis.setup update-data [HOST]` | Bring the CASA data setup gave environments (on `HOST`, or everywhere) to the newest; then offer this computer's |
 | `python -m cubevis.setup check [NAME]` | Test the logins and kernels and change nothing. `NAME` is a kernel, node, cluster or network; without it everything is tested |
 | `python -m cubevis.setup HOST` | Check the host's kernels and offer another one |
 | `python -m cubevis.setup HOST --kernel NAME` | Add kernel `NAME` on the host, or change it |

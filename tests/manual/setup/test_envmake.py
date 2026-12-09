@@ -288,8 +288,11 @@ def test_status_of_a_running_job_says_what_it_is_doing(node):
 def test_the_specs_for_interactive_clean():
     assert E.spec("1.0.97", iclean=True) == "cubevis[visplot,iclean]==1.0.97"
     assert E.add_spec("1.0.97", iclean=True) == "cubevis[visplot,iclean]==1.0.97"
-    assert E.add_spec("1.0.97", casa_data=True) == "casadata"
-    assert E.add_spec("1.0.97", True, True) == "cubevis[visplot,iclean]==1.0.97 casadata"
+    assert E.add_spec("1.0.97") == ""                    # CASA's data alone: no pip
+    job = E.casa_data_job("/c/envs/cubevis-1.0.97/")
+    from cubevis.setup import capabilities as C
+    assert job["dir"] == "/c/envs/cubevis-1.0.97/share/cubevis-casa-data"
+    assert job["program"] == C.DATA_PROGRAM and set(job["hook"]) == {C.HOOK_MODULE, C.HOOK_PTH}
 
 
 def _add(node, prefix, **extra):
@@ -316,33 +319,115 @@ def test_add_installs_into_setups_own_and_says_so_in_its_marker(node):
     assert log.count("create -y -p") == 1                       # not made again
 
 
-def test_add_writes_the_casa_site_configuration(node):
+FAKE_CASACONFIG = {
+    "__init__.py": '''
+import os
+def pull_data(path=None, version=None, force=False, logger=None, verbose=None):
+    if os.environ.get("FAKE_PULL_FAIL"):
+        raise RuntimeError("cannot reach go.nrao.edu")
+    os.makedirs(os.path.join(path, "geodetic"), exist_ok=True)
+    with open(os.path.join(path, "readme.txt"), "w") as f:
+        f.write(os.environ.get("FAKE_RUNDATA", "casarundata-2026.12.1-001.tar.gz"))
+def measures_available():
+    return ["WSRT_Measures_20261208-160001.ztar", "WSRT_Measures_20261209-160001.ztar"]
+def measures_update(path=None, version=None, **kw):
+    with open(os.path.join(path, "geodetic", "readme.txt"), "w") as f:
+        f.write(version)
+def get_data_info(path=None, logger=None, type=None):
+    def read(p):
+        return open(p).read() if os.path.exists(p) else None
+    r, m = read(os.path.join(path, "readme.txt")), read(os.path.join(path, "geodetic", "readme.txt"))
+    return {"casarundata": r and {"version": r, "date": "2026-12-01"},
+            "measures": m and {"version": m, "date": "2026-12-09"}}
+''',
+    "config.py": '''
+measurespath = "/home/jo/.casa/data"
+datapath = ["/home/jo/.casa/data"]
+measures_auto_update = True
+data_auto_update = True
+'''}
+
+
+def _site_packages(prefix):
+    import glob
+    return glob.glob(f"{prefix}/lib/python3*/site-packages")[0]
+
+
+def _fake_casaconfig(prefix):
+    d = os.path.join(_site_packages(prefix), "casaconfig")
+    os.makedirs(d)
+    for name, text in FAKE_CASACONFIG.items():
+        with open(os.path.join(d, name), "w") as f:
+            f.write(text)
+
+
+def test_add_downloads_casa_data_with_casaconfig_and_points_kernels_there(node):
+    """Notes section 85: the environment's own casaconfig downloads the
+    newest data (no casadata package, no pip); the hook it gets then makes
+    casaconfig's configuration use it -- in a real interpreter, through the
+    .pth -- whatever the user's configuration says, with auto-updates off."""
     from cubevis.setup import capabilities as C
     node.start(install_shell="true")
     node.wait()
     prefix = f"{node.envs_dir}/cubevis-1.0.97"
-    site = f"{prefix}/{C.SITE_CONFIG_FILE}"
-    r = _add(node, prefix, spec=E.add_spec("1.0.97", casa_data=True), install_shell="true",
-             site_config={"file": C.SITE_CONFIG_FILE, "text": C.SITE_CONFIG_TEXT},
-             marker_update={"casa_site_config": site})
+    _fake_casaconfig(prefix)
+    job = E.casa_data_job(prefix)
+    r = _add(node, prefix, spec=E.add_spec("1.0.97"), casa_data=job, marker_update={})
     assert r["ok"], r
     st = node.wait()
-    assert st["state"] == "ok" and st["done"] == ["create", "install", "site-config"], st
-    assert open(site).read() == C.SITE_CONFIG_TEXT
-    assert json.load(open(f"{prefix}/{E.MARKER_FILE}"))["casa_site_config"] == site
+    assert st["state"] == "ok" and st["done"] == ["create", "casa-data"], st   # no pip
+    log = open(st["log"]).read()
+    assert "pip install" not in log.split("---- ")[-1]
+    want = {"casarundata": {"version": "casarundata-2026.12.1-001.tar.gz", "date": "2026-12-01"},
+            "measures": {"version": "WSRT_Measures_20261209-160001.ztar", "date": "2026-12-09"}}
+    data = json.load(open(f"{prefix}/{E.MARKER_FILE}"))["casa_data"]
+    assert data["dir"] == job["dir"] and data["versions"] == want and data["at"]
+    assert C.describe_versions(want) == "casarundata 2026.12.1-001, measures 20261209-160001"
+    site = _site_packages(prefix)
+    assert open(f"{site}/{C.HOOK_PTH}").read() == C.HOOK_PTH_TEXT
+    code = ("from casaconfig import config as c; "
+            "print(c.measurespath, c.datapath, c.measures_auto_update, c.data_auto_update)")
+    run = lambda **env: subprocess.run([f"{prefix}/bin/python", "-c", code], universal_newlines=True,
+                                       stdout=subprocess.PIPE, env=dict(os.environ, **env)).stdout.split(None, 1)
+    assert run() == ["/home/jo/.casa/data", "['/home/jo/.casa/data'] True True\n"]
+    assert run(CUBEVIS_CASA_DATA=job["dir"]) == [
+        job["dir"], f"['{job['dir']}', '/home/jo/.casa/data'] False False\n"]
+    assert run(CUBEVIS_CASA_DATA="")[0] == "/home/jo/.casa/data"     # off for one kernel
+    # update-data: the same job again on an environment that has it
+    r = _add(node, prefix, spec="", casa_data=job, marker_update={}, update=True,
+             casa_data_shell=None)
+    st = node.wait()
+    assert st["state"] == "ok", st
+    marker = json.load(open(f"{prefix}/{E.MARKER_FILE}"))
+    assert marker["casa_data"]["versions"] == want and len(marker["updated"]) == 1
+
+
+def test_casa_data_that_cannot_be_downloaded_leaves_no_hook(node):
+    from cubevis.setup import capabilities as C
+    node.start(install_shell="true")
+    node.wait()
+    prefix = f"{node.envs_dir}/cubevis-1.0.97"
+    _fake_casaconfig(prefix)
+    r = node.call("add", env={"FAKE_PULL_FAIL": "1"}, prefix=prefix, spec="", version="1.0.97",
+                  setup={}, marker_update={}, casa_data=E.casa_data_job(prefix))
+    assert r["ok"], r
+    st = node.wait()
+    assert st["state"] == "failed" and "cannot reach go.nrao.edu" in (st.get("reason") or ""), st
+    assert not os.path.exists(f"{_site_packages(prefix)}/{C.HOOK_PTH}")
+    assert "casa_data" not in json.load(open(f"{prefix}/{E.MARKER_FILE}"))
 
 
 def test_the_default_add_is_pip_with_each_requirement(node):
     node.start(install_shell="true")
     node.wait()
     prefix = f"{node.envs_dir}/cubevis-1.0.97"
-    _add(node, prefix, spec=E.add_spec("1.0.97", True, True))
+    _add(node, prefix, spec=E.add_spec("1.0.97", True))
     st = node.wait()
     assert st["state"] == "failed" and st["done"] == ["create"]      # the fake has no pip
     log = open(st["log"]).read()
-    assert f"$ {prefix}/bin/python -m pip install cubevis[visplot,iclean]==1.0.97 casadata" in log
+    assert f"$ {prefix}/bin/python -m pip install cubevis[visplot,iclean]==1.0.97" in log
     assert "iclean" not in json.load(open(f"{prefix}/{E.MARKER_FILE}"))     # marker: last
-    _add(node, prefix, spec=E.add_spec("1.0.97", True, True), install_shell="true")
+    _add(node, prefix, spec=E.add_spec("1.0.97", True), install_shell="true")
     assert node.wait()["state"] == "ok"
 
 

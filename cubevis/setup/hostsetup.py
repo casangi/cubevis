@@ -68,6 +68,7 @@ from typing import Optional
 
 from . import host_dir, host_id, launcher, envs, envmake, checkout, capabilities, devel
 from . import remote as R
+from .launcher import env_casa_data
 from . import state as S
 from .steps import (Ctx, account_name, first_jump, hop_steps, inside_step, local_steps,
                     network_steps, parent_domain, split_port, user_ssh)
@@ -1080,7 +1081,7 @@ def environment_step(c: Ctx, node: str, rep: dict, reuse: bool) -> Optional[str]
 # --------------------------------------------------------------------------
 
 ICLEAN_SIZE = "about 300 MB more"        # casatools + casatasks + casaconfig wheels, installed
-CASA_DATA_SIZE = "about 850 MB"          # casadata 2025.9.22, installed
+CASA_DATA_SIZE = "about 850 MB"          # casarundata + measures, unpacked (casaconfig)
 
 
 def ask_iclean(c: Ctx, node: str) -> bool:
@@ -1146,29 +1147,28 @@ def iclean_step(c: Ctx, node: str, env: str, rep: dict) -> None:
 
 def add_to_environment(c: Ctx, node: str, rep: dict, env: str, iclean: bool = False,
                        casa_data: bool = False) -> bool:
-    """Add interactive clean (*iclean*) and/or a private copy of CASA's
-    data (*casa_data*) to setup's own environment *env* (``envmake`` add),
-    wait for it, and check it again; True when it was added."""
+    """Add interactive clean (*iclean*) and/or its own copy of CASA's
+    data (*casa_data*: downloaded by its casaconfig, or brought to the
+    newest when it has one -- ``update-data``) to setup's own environment
+    *env* (``envmake`` add), wait for it, and check it again; True when it
+    was done."""
     ui, st = c.ui, c.st
     e = st.section("environments")[env]
     home = (rep.get("host") or {}).get("home")
     prefix = e["prefix"]
     alias, python3, config_dir = _node_access(c, node, rep)
     v = e.get("cubevis")
-    site = posixpath.join(prefix, capabilities.SITE_CONFIG_FILE)
     update = {}
     if iclean:
         update["iclean"] = True
-    if casa_data:
-        update["casa_site_config"] = site
     req = envmake.request(
-        "add", config_dir, prefix=prefix, spec=envmake.add_spec(v, iclean, casa_data), version=v,
-        step="installing " + " and ".join(
-            (["interactive clean (pip)"] if iclean else []) + (["CASA's data (pip)"] if casa_data else [])),
-        site_config=({"file": capabilities.SITE_CONFIG_FILE, "text": capabilities.SITE_CONFIG_TEXT}
-                     if casa_data else None),
+        "add", config_dir, prefix=prefix, spec=envmake.add_spec(v, iclean), version=v,
+        step="installing interactive clean (pip)" if iclean else "CASA's data (casaconfig)",
+        casa_data=envmake.casa_data_job(prefix) if casa_data else None,
+        casa_data_shell=os.environ.get("CUBEVIS_SETUP_TEST_CASA_DATA") if casa_data else None,
+        update=bool(casa_data and env_casa_data(e)),
         marker_update=update, setup={"cubevis": local_version(), "host": host_id()},
-        install_shell=os.environ.get("CUBEVIS_SETUP_TEST_ADD"))
+        install_shell=os.environ.get("CUBEVIS_SETUP_TEST_ADD") if iclean else None)
     try:
         res = envmake.call(c, alias, python3, req)
     except R.RemoteError as exc:
@@ -1177,7 +1177,8 @@ def add_to_environment(c: Ctx, node: str, rep: dict, env: str, iclean: bool = Fa
         ui.fail(f"cannot add to {rtilde(prefix, home)} on {node}: {res.get('error')}")
         return False
     what = " and ".join((["interactive clean"] if iclean else [])
-                        + (["a private copy of CASA's data"] if casa_data else []))
+                        + ((["the newest CASA data"] if env_casa_data(e) else
+                            ["its own copy of CASA's data"]) if casa_data else []))
     ui.record_change("adding to environment", f"{node}:{rtilde(prefix, home)}: {what} (in the "
                      f"background; log {rtilde(envmake_log(config_dir, posixpath.basename(prefix)), home)})")
     ui.say("Started; setup waits for it (Ctrl-C stops waiting, not the work).")
@@ -1202,6 +1203,9 @@ def add_to_environment(c: Ctx, node: str, rep: dict, env: str, iclean: bool = Fa
 
 
 def _private_data_in_use(e: dict, data: dict) -> bool:
+    own = env_casa_data(e)
+    if own:
+        return bool(data.get("ready") and data.get("measurespath") == own["dir"])
     return bool(e.get("casa_site_config") and data.get("ready")
                 and str(data.get("measurespath") or "").startswith(e["prefix"].rstrip("/") + "/"))
 
@@ -1209,11 +1213,13 @@ def _private_data_in_use(e: dict, data: dict) -> bool:
 def casa_data_step(c: Ctx, node: str, name: str, rep: dict, host_text: str) -> None:
     """Kernel *name* runs interactive clean: where it finds CASA's data.
     Found (your configuration or the site's): use it, or give the
-    environment a private copy -- asked once per environment
-    (``casa_data_choice``; ``--redo`` asks again).  Not found: a private
-    copy, for setup's own environment; what to do, for yours.  A private
-    copy is the ``casadata`` package with a site configuration pointing at
-    it, which the kernels get as ``CASASITECONFIG`` (``launcher.text``)."""
+    environment its own copy -- asked once per environment
+    (``casa_data_choice``; ``--redo`` asks again).  Not found: its own
+    copy, for setup's own environment; what to do, for yours.  Its own
+    copy is the newest casarundata and measures, downloaded there by its
+    casaconfig and never updated by itself (``update-data`` does, when
+    asked); kernels find it through ``CUBEVIS_CASA_DATA``
+    (``launcher.text``, ``capabilities.DATA_VAR``)."""
     ui, st = c.ui, c.st
     k = st.section("kernels")[name]
     if not (k.get("capabilities") or {}).get("iclean"):
@@ -1222,15 +1228,23 @@ def casa_data_step(c: Ctx, node: str, name: str, rep: dict, host_text: str) -> N
     e = st.section("environments")[env]
     data = k.get("casa_data") or {}
     home = (rep.get("host") or {}).get("home")
-    if e.get("casa_site_config"):
+    own = env_casa_data(e)
+    if own:
+        vers = capabilities.describe_versions(data.get("versions") or own.get("versions"))
         if _private_data_in_use(e, data):
-            ui.ok(f"kernel {name}: CASA's data is the environment's own copy")
+            ui.ok(f"kernel {name}: CASA's data is the environment's own copy"
+                  + (f" ({vers})" if vers else "")
+                  + f"; python -m cubevis.setup update-data {host_text} brings it to the newest")
         else:
             ui.note(f"kernel {name}: CASA's data is {capabilities.describe_data(data, home)}, not the "
                     f"environment's own copy"
-                    + (f" -- {', '.join(rtilde(f, home) for f in data.get('files') or [])} "
-                       "sets it (your own configuration overrides the site's)"
-                       if data.get("files") else ""))
+                    + (f" -- its variables set {capabilities.DATA_VAR}"
+                       if capabilities.DATA_VAR in (k.get("env") or {}) else ""))
+        return
+    if e.get("casa_site_config"):
+        ui.note(f"kernel {name}: CASA's data is the casadata package an earlier setup installed in "
+                f"its environment (old, and never updated); python -m cubevis.setup update-data "
+                f"{host_text} gives the environment current data instead")
         return
     if data.get("ready") and (not made_by_setup(e)
                               or e.get("casa_data_choice") == "own" and not c.redo):
@@ -1243,21 +1257,24 @@ def casa_data_step(c: Ctx, node: str, name: str, rep: dict, host_text: str) -> N
                f"{rtilde(data.get('measurespath'), home)} ("
                + (f"set by {', '.join(rtilde(f, home) for f in by)}" if by else "casaconfig's default")
                + ("; CASA updates it itself" if data.get("auto_update") else "; not updated by CASA")
-               + "). The environment can have a private copy instead: the casadata package "
-               f"({CASA_DATA_SIZE}), which nothing updates -- so cleaning there never changes "
-               "with your data.")
+               + "). The environment can have a private copy instead: the newest data, "
+               f"downloaded there by casaconfig ({CASA_DATA_SIZE}), which changes only when you "
+               f"update it (python -m cubevis.setup update-data {host_text}) -- so cleaning "
+               "there never changes with your data.")
         default = "u"
     else:
         ui.say(f"Interactive clean in kernel {name} finds no CASA data: "
                f"{data.get('why') or 'not known why'}.")
         if not made_by_setup(e):
-            ui.say("Its environment is yours: install casadata there (pip install casadata) and "
-                   "point CASA at it -- measurespath in ~/.casa/config.py, or a site "
-                   "configuration given as CASASITECONFIG among the kernel's variables -- or create "
-                   "~/.casa/data for CASA to fill, then run this again.")
+            ui.say("Its environment is yours: download CASA's data there with casaconfig "
+                   "(python -c \"import casaconfig; casaconfig.pull_data('DIR')\") and point CASA "
+                   "at it -- measurespath in ~/.casa/config.py, or a site configuration given as "
+                   "CASASITECONFIG among the kernel's variables -- or create ~/.casa/data for CASA "
+                   "to fill, then run this again.")
             return
-        ui.say(f"Setup can give its environment a private copy: the casadata package "
-               f"({CASA_DATA_SIZE}), which nothing updates.")
+        ui.say(f"Setup can give its environment a private copy: the newest data, downloaded there "
+               f"by casaconfig ({CASA_DATA_SIZE}), which changes only when you update it "
+               f"(python -m cubevis.setup update-data {host_text}).")
         default = "p"
     a = ui.ask_choice("[u]se " + ("it" if data.get("ready") else "nothing (decide later)")
                       + ", or give the environment a [p]rivate copy?", default, ("u", "p"),
@@ -1276,10 +1293,13 @@ def casa_data_step(c: Ctx, node: str, name: str, rep: dict, host_text: str) -> N
             (ui.ok if ok else ui.fail)(f"kernel {kn}: {msg}")
             if ok:
                 d = st.section("kernels")[kn].get("casa_data") or {}
-                if not _private_data_in_use(e, d):
-                    ui.note(f"kernel {kn}: CASA's data is {capabilities.describe_data(d, home)}"
-                            + (f" -- {', '.join(rtilde(f, home) for f in d.get('files') or [])} "
-                               "overrides the environment's copy" if d.get("files") else ""))
+                if _private_data_in_use(e, d):
+                    ui.ok(f"kernel {kn}: CASA's data is the environment's own copy"
+                          + (f" ({capabilities.describe_versions(d.get('versions'))})"
+                             if d.get("versions") else ""))
+                else:
+                    ui.note(f"kernel {kn}: CASA's data is {capabilities.describe_data(d, home)}, "
+                            "not the environment's own copy")
     c.save()
 
 
@@ -1459,6 +1479,141 @@ def cmd_cleanup(c: Ctx, text: str) -> int:
         ui.say("Nothing removed.")
         return 0
     return 0 if remove_environments(c, node, rep, chosen) == len(chosen) else 1
+
+
+def _data_nodes(st) -> list:
+    """For ``update-data`` without a host: one node for each set of setup's
+    environments with CASA's data of setup's (theirs, or the casadata
+    package of an earlier setup) -- where each was last checked."""
+    out = []
+    for en, e in sorted(st.section("environments").items()):
+        if not (made_by_setup(e) and (env_casa_data(e) or e.get("casa_site_config"))):
+            continue
+        node = e.get("checked_on") or next(iter(e.get("hosts") or []), None)
+        if not node and e.get("cluster"):
+            node = next((n for n, v in st.nodes().items() if v.get("cluster") == e["cluster"]), None)
+        if node and node not in out:
+            out.append(node)
+    return out
+
+
+def update_data_on(c: Ctx, text: str) -> int:
+    """``update-data HOST``: bring the CASA data of setup's environments on
+    HOST to the newest (``add_to_environment`` with *casa_data*: the data
+    only, never the packages; an environment given the casadata package by
+    an earlier setup gets data of its own instead), then write and run its
+    kernels' launchers again (they then show the new versions)."""
+    ui, st = c.ui, c.st
+    host, port = split_port(text)
+    try:
+        S.check_host(host)
+    except S.StateError as exc:
+        ui.fail(str(exc))
+        return 1
+    if not (st.find_node(host) or st.cluster_for(host)):
+        ui.fail(f"setup does not know {host}: python -m cubevis.setup {host} sets it up first")
+        return 1
+    node = locate(c, host, port)
+    if not node:
+        return 1
+    c.save()
+    n = st.nodes()[node]
+    net = st.networks()[n["network"]]
+    ui.heading(f"CASA's data of setup's environments on {host}")
+    if net.get("login") and not hop_steps(c, n["network"], None):
+        return 1
+    if not hop_steps(c, n["network"], node):
+        return 1
+    rep = discover_step(c, node)
+    if rep is None:
+        return 1
+    home = (rep.get("host") or {}).get("home")
+    rc, seen = 0, 0
+    for x in own_environments(c, rep, n["network"]):
+        m = x["marker"]
+        if not (m.get("casa_data") or m.get("casa_site_config")):
+            continue
+        seen += 1
+        prefix = x["cand"]["prefix"]
+        env = st.find_environment(n["network"], x["cand"]["python"])
+        if env is None:
+            env = record_environment(c, node, x["cand"], x["r"])
+        before = (m.get("casa_data") or {}).get("versions")
+        ui.say(f"{rtilde(prefix, home)}: "
+               + (capabilities.describe_versions(before) or "its own copy, version not known"
+                  if m.get("casa_data") else
+                  "the casadata package of an earlier setup (old, never updated): it gets "
+                  f"data of its own ({CASA_DATA_SIZE})"))
+        if not add_to_environment(c, node, rep, env, casa_data=True):
+            rc = 1
+            continue
+        e = st.section("environments")[env]
+        e["casa_data_choice"] = "private"
+        after = (env_casa_data(e) or {}).get("versions")
+        if before and after == before:
+            ui.ok(f"{rtilde(prefix, home)}: already the newest "
+                  f"({capabilities.describe_versions(after)})")
+        else:
+            ui.ok(f"{rtilde(prefix, home)}: now {capabilities.describe_versions(after) or 'updated'}")
+        for kn in st.kernels_on(node):
+            if st.section("kernels")[kn].get("environment") == env:
+                ok, msg = write_and_test(c, node, kn, rep, text)
+                (ui.ok if ok else ui.fail)(f"kernel {kn}: {msg}")
+                rc = rc if ok else 1
+        c.save()
+    if not seen:
+        ui.ok(f"no environment setup made on {node} has CASA data of setup's "
+              f"(python -m cubevis.setup {text} offers it to kernels that run interactive clean)")
+    elif rc == 0:
+        ui.say("Kernels already running keep the data they started with: restart them for the new.")
+    return rc
+
+
+def update_local_data(c: Ctx, local: Optional[bool]) -> int:
+    """This computer's CASA data, brought to the newest when the user says
+    so (*local*: True does it, False skips it, None asks -- No by
+    default)."""
+    from . import localdata
+    ui = c.ui
+    if local is False:
+        return 0
+    rep = localdata.report()
+    if not rep or not rep.get("casaconfig"):
+        if local:
+            ui.note("this computer has no CASA data to update: " + localdata.describe(rep))
+        return 0
+    ui.heading("CASA's data on this computer")
+    ui.say("This computer's CASA uses " + localdata.describe(rep) + ".")
+    if not rep.get("updatable"):
+        return 1 if local else 0
+    if local is None and not ui.ask_yn("Bring it to the newest?", False, key="local_data"):
+        return 0
+    ok, got = localdata.update(rep["measurespath"])
+    if not ok:
+        ui.fail(f"this computer's CASA data was not updated: {got}")
+        return 1
+    ui.record_change("updated CASA data", f"this computer: {rep['measurespath']}: "
+                     f"{capabilities.describe_versions(got)}")
+    ui.ok(f"this computer's CASA data is {capabilities.describe_versions(got)}")
+    return 0
+
+
+def cmd_update_data(c: Ctx, target: Optional[str] = None, local: Optional[bool] = None) -> int:
+    """``update-data [HOST] [--local | --no-local]``: the newest CASA data
+    in setup's environments on HOST (without one, every host where setup
+    gave an environment data of its own), and, if the user wants,
+    on this computer.  Nothing updates either by itself."""
+    ui, st = c.ui, c.st
+    rc = 0
+    if target != "local":
+        hosts = [target] if target else _data_nodes(st)
+        if not hosts:
+            ui.ok("no environment setup made has CASA data of setup's")
+        elif not local_steps(c):
+            return 1
+        for h in hosts:
+            rc = update_data_on(c, h) or rc
+    return update_local_data(c, True if target == "local" else local) or rc
 
 
 def record_environment(c: Ctx, node: str, cand: dict, r: dict) -> str:

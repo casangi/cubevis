@@ -3300,6 +3300,12 @@ _APPLY_PANEL_JS = """
                 next.width  = prev.width;
                 next.height = prev.height;
             }
+            if (hide) {
+                // What a slot hidden by "One" shows when Swap brings it
+                // back (swap_js).
+                window.__cvHiddenKind = window.__cvHiddenKind || {};
+                window.__cvHiddenKind[rLayout.id] = kind;
+            }
             rLayout.visible = !hide && (kind === 'raster');
             sLayout.visible = !hide && (kind === 'scatter');
         }
@@ -3390,6 +3396,15 @@ function cvApplyPanel(p, h, hide) {
         try {
             if (p.image != null) {
                 img.data['image'] = [p.image];
+            }
+            if (p.x0 == null && Array.isArray(p.image_extent) && p.image_extent.length === 4) {
+                // Axes unchanged: the ranges (the zoom) stay, and the
+                // picture goes where Python drew it (issue #48).
+                const e = p.image_extent;
+                img.data['x']  = [e[0]];
+                img.data['y']  = [e[2]];
+                img.data['dw'] = [e[1] - e[0]];
+                img.data['dh'] = [e[3] - e[2]];
             }
             if (p.x0 != null) {
                 img.data['x']  = [p.x0];
@@ -4064,6 +4079,26 @@ if (!window.__cvInstallSelectViewGuard) {
 }
 """
 
+
+
+def _image_extent(img_data) -> "Optional[list]":
+    """``[x0, x1, y0, y1]`` of the image in a panel's image source, for a
+    Plot answer (issue #48).
+
+    An answer for a panel whose axes did not change leaves the figure's
+    ranges alone, so a zoom survives Plot.  It used to leave the image's
+    placement alone as well, and the picture was put wherever the
+    browser had last drawn one: when that was not where Python drew
+    this one, the whole raster was squeezed into the zoomed box -- it
+    looked reset to the full view while the axes, and so the next zoom
+    and any flagging, stayed zoomed.  With its own extent the picture
+    always lands where it was drawn.  ``None`` if the source has none.
+    """
+    try:
+        x0, y0 = float(img_data["x"][0]), float(img_data["y"][0])
+        return [x0, x0 + float(img_data["dw"][0]), y0, y0 + float(img_data["dh"][0])]
+    except (KeyError, IndexError, TypeError, ValueError):
+        return None
 
 class VisibilityPlotter:
     """Combined raster + scatter visibility inspection and flagging tool.
@@ -8569,6 +8604,9 @@ for (const dt of other.tools) {
                     # hover tool renderer active — same reasoning as the
                     # original raster_image field.
                     "image": img_data["image"][0],
+                    # Where that image was drawn (issue #48): see
+                    # _image_extent.
+                    "image_extent": _image_extent(img_data),
                     "x0":      float(x0)              if axes_changed else None,
                     "x1":      float(x1)              if axes_changed else None,
                     "y0":      float(y0)              if axes_changed else None,
@@ -8715,6 +8753,10 @@ for (const dt of other.tools) {
 
                 never_rendered = (not panel._layers or
                                   all(img is None for img in panel._layer_images))
+                s_eff = panel._with_stat_settings(self._selection)
+
+                def _differs(requested, current):
+                    return requested is not None and requested != current
                 axes_changed = (
                     did_reload or
                     slot.id in switched_kind_this_round or
@@ -8728,12 +8770,17 @@ for (const dt of other.tools) {
                     self._rows_selection_changed(self._last_scatter_selection_by_slot.get(slot.id)) or
                     # This scatter's own Phase RMS / Coherence settings
                     # (2026-10): a change re-renders, like the raster's.
-                    s_det != panel._detrend or
-                    s_twin != panel._stat_time_window or
-                    s_cwin != panel._stat_chan_window or
-                    s_at != panel._avg_time or
-                    s_ac != panel._avg_chan or
-                    s_am != panel._averaging or
+                    # Against what the panel draws with: its own setting,
+                    # or the selection's where it has none of its own
+                    # (_with_stat_settings).  Against its own attributes,
+                    # None at start-up, the first Plot always differed and
+                    # re-read the data and reset the zoom (issue #48).
+                    _differs(s_det,  s_eff.detrend) or
+                    _differs(s_twin, s_eff.stat_time_window) or
+                    _differs(s_cwin, s_eff.stat_chan_window) or
+                    _differs(s_at,   s_eff.avg_time) or
+                    _differs(s_ac,   s_eff.avg_chan) or
+                    _differs(s_am,   s_eff.averaging) or
                     s_tg != panel.time_gaps or
                     s_fg != panel.freq_gaps
                 )
@@ -8791,6 +8838,7 @@ for (const dt of other.tools) {
                     # axes_changed is False: nothing changed means
                     # whatever was rendered last time is still current.
                     "image":   img_data["image"][0],
+                    "image_extent": _image_extent(img_data),
                     "x0":      float(img_data["x"][0])                                if axes_changed else None,
                     "x1":      float(img_data["x"][0]) + float(img_data["dw"][0])      if axes_changed else None,
                     "y0":      float(img_data["y"][0])                                if axes_changed else None,
@@ -11451,6 +11499,33 @@ const new_children = (swapped[0] === 0) ? [slot0_box, slot1_box] : [slot1_box, s
 // need reassignment, not .push()/.splice(), to notify the renderer).
 side_container.children = new_children;
 over_container.children = new_children;
+
+// "One" shows only the panel in the first position, so Swap there shows
+// the other panel instead (it used to reorder the boxes behind the one
+// on screen and change nothing visible).  The panel coming in shows the
+// kind it last drew (window.__cvHiddenKind: cvShowKind and layout_js
+// record it when they hide a slot), at the size of the one going out,
+// with its gear column open.
+if (layout_rbg && layout_rbg.active === 0) {
+    const slots = [slot0, slot1];
+    const out = slots[order[0]], inc = slots[swapped[0]];
+    const outRaster = out.raster_layout.visible;
+    const outFig = outRaster ? out.raster_fig : out.scatter_fig;
+    window.__cvHiddenKind = window.__cvHiddenKind || {};
+    if (outRaster || out.scatter_layout.visible)
+        window.__cvHiddenKind[out.raster_layout.id] = outRaster ? 'raster' : 'scatter';
+    const kind = window.__cvHiddenKind[inc.raster_layout.id] || inc.kind;
+    const incFig = (kind === 'raster') ? inc.raster_fig : inc.scatter_fig;
+    incFig.width = outFig.width;
+    incFig.height = outFig.height;
+    out.raster_layout.visible = false;
+    out.scatter_layout.visible = false;
+    inc.raster_layout.visible = (kind === 'raster');
+    inc.scatter_layout.visible = (kind === 'scatter');
+    // Swap was pressed in the gear column of the panel going out: the
+    // panel coming in shows its own, open, whatever its state before.
+    if (inc.gear) inc.gear.visible = true;
+}
 // Sizes belong to screen positions (row_height lists, 2026-10-13).
 if (window.__cvApplySizes) { window.__cvApplySizes(); }
 """
@@ -11465,6 +11540,9 @@ if (window.__cvApplySizes) { window.__cvApplySizes(); }
                     "slot1_box": None,
                     "side_container": None,
                     "over_container": None,
+                    "layout_rbg": None,       # patched in after _build_plot_area
+                    "slot0": None,
+                    "slot1": None,
                 },
                 code=swap_js,
             )
@@ -12603,12 +12681,22 @@ const pos1_scatter_layout = pos0_is_slot0 ? slot1_scatter_layout : slot0_scatter
 // doPlot()'s response handler, unchanged from the 2026-08-02 fix.
 const pos0_fig    = pos0_raster_layout.visible ? pos0_raster_fig    : pos0_scatter_fig;
 const pos0_layout = pos0_raster_layout.visible ? pos0_raster_layout : pos0_scatter_layout;
-const pos1_fig    = pos1_raster_layout.visible ? pos1_raster_fig    : pos1_scatter_fig;
-const pos1_layout = pos1_raster_layout.visible ? pos1_raster_layout : pos1_scatter_layout;
+// A slot "One" hid shows neither: the kind it showed was recorded then.
+const pos1_hidden = !pos1_raster_layout.visible && !pos1_scatter_layout.visible;
+const pos1_raster = pos1_hidden
+    ? ((window.__cvHiddenKind || {})[pos1_raster_layout.id] || 'scatter') === 'raster'
+    : pos1_raster_layout.visible;
+const pos1_fig    = pos1_raster ? pos1_raster_fig    : pos1_scatter_fig;
+const pos1_layout = pos1_raster ? pos1_raster_layout : pos1_scatter_layout;
 
 // "one" always shows whatever's in the primary/first screen position,
 // not "the raster panel" specifically (positional, not kind-based).
 pos0_layout.visible  = true;
+if (one && (pos1_raster_layout.visible || pos1_scatter_layout.visible)) {
+    // What the hidden slot shows when Swap brings it back (swap_js).
+    window.__cvHiddenKind = window.__cvHiddenKind || {};
+    window.__cvHiddenKind[pos1_raster_layout.id] = pos1_raster_layout.visible ? 'raster' : 'scatter';
+}
 pos1_layout.visible  = !one;
 
 side_container.visible = !over;   // covers both "one" and "side"
@@ -13461,6 +13549,12 @@ if (x != null && !isNaN(x)) {
             sjs.args["over_container"] = over_container
             sjs.args["slot0_box"] = self._slot_boxes[self._slots[0].id]
             sjs.args["slot1_box"] = self._slot_boxes[self._slots[1].id]
+            sjs.args["layout_rbg"] = self._layout_rbg
+            for k, sl in enumerate(self._slots[:2]):
+                sjs.args[f"slot{k}"] = {
+                    "raster_layout": sl.raster.layout, "scatter_layout": sl.scatter.layout,
+                    "raster_fig": sl.raster.figure, "scatter_fig": sl.scatter.figure,
+                    "kind": sl.kind, "gear": self._panel_gear_cols[sl.id]}
 
         # Panel sizes (2026-10-13): window.__cvApplySizes, see _SIZES_JS.
         from ..gridplot.panel_sizes import FIT_MIN_HEIGHT

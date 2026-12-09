@@ -80,3 +80,43 @@ def test_reshade_draws_the_viewport(plotter):
     panel.update_scaling()                          # a scaling change re-shades
     d = panel._image_source.data
     assert d["x"][0] == pytest.approx(view["x0"]) and d["y"][0] == pytest.approx(view["y0"])
+
+
+# ---------------------------------------------------------------------------
+# Reopened (v1.1.9): after Plot, a zoom selected on what looked like the full
+# view landed inside the earlier zoom.
+# ---------------------------------------------------------------------------
+
+def test_unchanged_plot_says_where_its_image_was_drawn(plotter):
+    """The answer carries the image's own extent, so the browser puts the
+    picture where Python drew it instead of where it drew the last one."""
+    slot = _raster_slot(plotter)
+    _plot_same(plotter, slot)
+    view, _out = _zoom(slot.raster)
+    p = _plot_same(plotter, slot)["panels"][slot.id]
+    assert p["x0"] is None
+    assert p["image_extent"] == pytest.approx([view["x0"], view["x1"], view["y0"], view["y1"]])
+
+
+def _scatter_plot_same(vp, slot):
+    panel = slot.scatter
+    msg = {"panels": {slot.id: {"kind": "scatter", "x": panel._x_dim.name,
+                                "y": panel._layers[0].y_axis.name,
+                                # what the gear column sends for a scatter left at its defaults
+                                "detrend": "remove", "twin": "auto", "cwin": "off",
+                                "avg_time": "off", "avg_chan": "off", "averaging": "vector"}}}
+    return asyncio.run(vp._handle_plot(msg))
+
+
+def test_first_scatter_plot_with_nothing_changed_keeps_the_zoom():
+    """The scatter's Phase RMS settings start unset (the selection's apply);
+    the first Plot read the gear's defaults as a change, re-read the data
+    and reset the view."""
+    from cubevis.toolbox.visplot import VisibilityPlotter
+    vp = VisibilityPlotter(ms=MS)
+    try:
+        slot = next(sl for sl in vp._slots if sl.kind == "scatter")
+        p = _scatter_plot_same(vp, slot)["panels"][slot.id]
+        assert p["x0"] is None
+    finally:
+        vp.close()

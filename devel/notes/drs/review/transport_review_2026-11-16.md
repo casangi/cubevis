@@ -666,6 +666,12 @@ high-water mark, is gone with no heartbeat evidence. That is the case that wedge
 `_aabandon()` on every `TimeoutError`.
 
 ### RK-2 [C] S2 — one comm serialises every remote call, including status polls
+> **Fixed on `transport-stability-01` (2026-12):** the supervisor opens a comm per context
+> (`context:<context_id>`, `ExecutionContextPool.context_comm_id`) and returns it from
+> `create_context` as `comm_id`; P_local's `ExecutionContext` sends its calls there. `"worker"` stays
+> the control comm and keeps the per-context handlers, so an old P_local works with a new supervisor
+> and a new P_local with an old one (no `comm_id` in the reply: everything on `"worker"`, as before).
+> No fingerprint bump or handshake needed. Test: `test_transport_stability.py::test_rk2_*`.
 P_local's send-side throttle allows one in-flight request per comm, and the supervisor holds the comm's
 lock across handler + reply (`cm.py:1425`). With the single `"worker"` comm on both ends
 (`link.py:246`, `sup.py:158`): a long `dispatch_fast` blocks `job_status`, `list_contexts`,
@@ -677,6 +683,11 @@ receive loop as it was; `KernelCommTransport._on_comm_msg` now dispatches with `
 one comm per `context_id`.
 
 ### RK-3 [C] S2 — one undecodable frame silently kills the supervisor's relay for that worker
+> **Fixed on `transport-stability-01` (2026-12):** `_read_frame` raises `FrameDecodeError` with the
+> frame's routing header (read with plain `json`); the read loops hand `CommMgr` that header flagged
+> `UNDECODABLE`, which answers the caller (a reply) or the peer (a request) with the error and goes on.
+> Same on both comm legs (`KernelClientTransport.run`, `KernelCommTransport._on_comm_msg`).
+> `WorkerProcessTransport.run` sets `_connected`/`_exited` in a `finally`. Tests: `test_rk3_*`.
 `_read_frame` re-raises decode errors (`wt.py:124-128`); `WorkerProcessTransport.run` (`wt.py:242-254`) has
 no `try/finally`, so the task dies without setting `_exited`. `relay()` (`sup.py:117-136`) then waits on
 both the request and `wait_exited()` forever. The `wire_types` import in `sup.py:184-202` works around one
@@ -686,12 +697,26 @@ error if it can be recovered from the header, continue); set `_exited` in a `fin
 Related: `_exited`/`_connected` are also not updated if `self._callback` raises.
 
 ### RK-4 [C] S2 — background `run()` tasks are unobserved
+> **Fixed on `transport-stability-01` (2026-12):** `cubevis/remote/_tasks.py`. `watch_run` keeps the
+> read-loop task and reports an unexpected end; `RemoteAppLink` then sets `lost_reason`, fails what is
+> waiting (`CommMgr.fail_inflight`) and raises `RemoteLinkLostError` for later calls
+> (`RemoteObjectConnection` turns it into `RemoteKernelLostError`). The supervisor's worker loops are
+> watched too (logged; `relay()` already answers via `wait_exited`). `dispatch` keeps callback tasks.
 `asyncio.ensure_future(transport.run())` at `link.py:281` and `sup.py:207`, and
 `asyncio.ensure_future(self._callback(inner))` at `kt.py:464`: no reference kept, no done-callback. If
 `run()` raises, the link is dead and the only symptom is every call timing out. **Fix:** keep the task;
 on completion with an exception, log it, mark the transport disconnected and fail pending requests.
 
 ### RK-5 [C] S2 — `KernelClientTransport.run` error handling
+> **Fixed on `transport-stability-01` (2026-12):** failed iopub reads back off (0.05 s doubling to
+> 2 s), are logged once and then once a minute, and give up after `IOPUB_GIVE_UP` (120 s) with the
+> link reported lost; `comm_close` ends the loop with "the remote kernel closed the connection";
+> `RemoteAppLink.open` ends with a `supervisor_info` round trip and raises `RemoteLinkOpenError`
+> (a wrong target name now fails at once: the kernel closes an unknown target's comm);
+> `send_message` raises `TransportNotConnectedError`. Inline callback: see RK-8. Found on the way:
+> two clients of one kernel manager sharing its `Session` lose each other's messages (replay check),
+> which broke a first link when a second was opened on the same kernel; `own_session_client` now
+> gives the link's and the bootstrap's clients Sessions of their own.
 - `kt.py:295-299`: any exception from `get_iopub_msg` is logged with a traceback and the loop continues
   immediately — a persistent error (closed socket/context) becomes a tight loop of tracebacks.
   Add a short sleep/backoff and a give-up threshold.
@@ -705,6 +730,10 @@ on completion with an exception, log it, mark the transport disconnected and fai
 - `kt.py:259`: raises `RuntimeError`, not `TransportNotConnectedError` (same point as JC-2).
 
 ### RK-6 [C] S2 (latent) — kernel-side transport never reports connected
+> **Fixed on `transport-stability-01` (2026-12):** `_on_comm_open` sets `_connected` and calls
+> `on_frontend('ready')` (wired by `ensure_remote_worker` to `CommMgr._on_comms_frontend`), which
+> flushes held messages; the close handler is bound to its own comm, so the close of a comm a
+> reattach replaced leaves the new one connected. Tests: `test_rk6_*`.
 `ensure_remote_worker` deliberately skips `connect()` (`_worker.py`), and `_on_comm_open` (`kt.py:445-451`)
 does not set `_connected`; only `connect()` does (`kt.py:443`). So `KernelCommTransport.is_connected()` is
 always False in the real bootstrap path. Replies still work (`_handle_request` calls `send_message`
@@ -720,6 +749,11 @@ because `updated_at` is only touched at the end. **Fix:** drop the record when a
 delivered (or TTL); feed `updated_at` from worker progress, or drop `STUCK`.
 
 ### RK-8 [C] S3 (latent deadlock) — read loops that await their callback inline
+> **Fixed on `transport-stability-01` (2026-12):** all three loops dispatch callbacks with
+> `_tasks.dispatch` (kept, exceptions logged) and, when they end, let running callbacks finish before
+> reporting the end (a reply read just before EOF still counts). Order within a comm is kept by
+> `CommMgr`'s per-comm locks. Test: `test_rk8_*`. The worker's `handle_call_method` is still
+> synchronous (the review's last note stands).
 `KernelClientTransport.run` (`kt.py:331`), `WorkerProcessTransport.run` (`wt.py:251`) and
 `WorkerCommTransport.run` (`wt.py:384`) still `await self._callback(...)` before reading the next message
 (the WebSocket leg stopped doing this). Two hazards:

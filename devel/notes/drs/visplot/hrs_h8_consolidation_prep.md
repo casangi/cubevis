@@ -4514,3 +4514,159 @@ call after waking takes; whether the login host (outside route) needs the
 `--2fa` command, and that the failure names it.  Open: the Plot button
 stays orange after a failed Plot -- by design (pending until a Plot
 succeeds); say if "reset" meant something else.
+
+## 83. `setup HOST --devel`: this checkout's code on a node (2026-12-08)
+
+Darrell, testing kernel-side changes from his checkout before committing:
+`setup zuul06` found no environment with his checkout's fingerprint, and the
+only way on was `development_advice` (`pip install -e` of a copy in an
+environment of his own).  Asked: a "devel" update -- build a wheel locally
+with pdm, copy it, install it -- in an environment setup can update.
+
+* **Decided** (Darrell): setup's release environments stay
+  `cubevis-VERSION`, shared, never modified (design 7c and 8: dependencies
+  resolved once, kernels in use not changed underneath; considered and
+  kept: environments named for kernels and updated in place).  `--devel`
+  gets one environment of its own per computer, the only one updated in
+  place.
+* **Not section 50 again**: no tree copied, nothing installed editable
+  there.  One wheel (a few MB, sha256-checked) and pip's own install, into
+  an environment that is only the developer's.
+* **Built**:
+  * `devel.py`: `build` (`pdm build --no-sdist` when pdm is installed, else
+    `pip wheel --no-deps`: the same pdm-backend and `pdm_build.py` stamp);
+    `info` (version, stamped fingerprint); `local_wheel` (once per run,
+    refused unless its fingerprint is this computer's); `put` (to
+    `<config>/wheels/<environment>/`, replacing the one before).
+  * `envmake.py`: `devel_names` (`cubevis-devel-<computer>`), `wheel_spec`,
+    `update_pip` (from a wheel: `pip install W[extras]`, then `pip install
+    --no-deps --force-reinstall W` -- a rebuilt checkout often keeps its
+    version string); the worker runs a list of pip runs (`pip`); `add` with
+    `update` records `updated` (not `added`) in the marker; action `put`.
+    Marker of the development environment: `devel: true`, `source: devel`.
+  * `hostsetup.py`: `--devel` runs `devel_step` before the kernels are
+    checked: this computer's development environment (marker `devel`,
+    made from this computer) with this code -- nothing built; none --
+    `offer_creation(wheel=...)` makes it from the wheel; other code --
+    `update_devel` updates it in place, naming this computer's kernels that
+    use it (a running one keeps its code until started again).  Then the
+    usual steps: a kernel with other code is offered "replace", and the
+    development environment is listed first (setup's own, same code).
+    Never offered for cleanup.  A kernel on it whose code differs, without
+    `--devel`, is told `setup HOST --devel`; `development_advice` names
+    `--devel` first.  `.pdm-build/` (the backend's staging) is ignored.
+  * **A devel kernel beside a release one** (Darrell's first real run,
+    zuul06: `--devel` should not default to replacing `zuul06-visplot`'s
+    environment): with `--devel`, a kernel whose code differs is offered
+    `[a] add a new kernel, NAME-devel, that runs in cubevis-devel-<computer>
+    ...; NAME stays in <its environment>, unchanged` (the default; then
+    `[r]` move NAME itself, `[f]orget`, `[k]eep`; each choice on a line of
+    its own, naming both environments -- "beside it" read as "in the same
+    environment", 2026-12-09): `NAME-devel` (asked), in the development
+    environment, its directory and variables offered from NAME
+    (`kernel_step(settings=...)`), recorded with `devel_of: NAME`; NAME is
+    left as it is.  The next `--devel` says the twin runs this checkout's
+    code and asks nothing.  `setup HOST --devel --kernel NEW` does the same
+    without touching the others.
+* **Tests**: `test_devel.py` (new), `test_envmake.py` (names, pip runs,
+  `put`, update in place), `test_cli.py` (`--devel` refusals; the rig: made,
+  rerun without a build, other code -> the hint -> updated in place).
+* **To try** (Darrell): `python -m cubevis.setup zuul06 --devel` from the
+  checkout: the build, the environment made (minutes, once), the kernel
+  moved to it ([r]eplace, then its number), a kernel-side edit, `--devel`
+  again (seconds).  Needs pdm, or pip with network for the build backend.
+
+
+## 84. A kernel's names, in one place (2026-12-09)
+
+Darrell, after running the visplot tests with `CUBEVIS_TEST_KERNEL=cubevis-devel`
+(a setup kernel whose Jupyter kernel is `cubevis-cubevis-devel`): too many
+names.  There are four: the conda environment on the node (its directory;
+what `mamba env list` shows), setup's record of it (`state.json`), the setup
+kernel (`kernel_name=`), and its Jupyter kernel (`cubevis-KERNEL[-NODE]`, with
+the menu label "cubevis KERNEL on NODE").  Decided (Darrell): one name to
+type, no new doubled prefixes, one place that shows the rest.
+
+* **One name to type**: `resolve_kernel_name` (`cubevis/remote/_remote_object.py`)
+  now maps a setup kernel whose own name starts with `cubevis-` to its Jupyter
+  kernel too (before, only names without the prefix were mapped: every remote
+  test failed with "no Jupyter kernel named 'cubevis-devel'").  visplot,
+  interactive clean, `RemoteReductionContext` and the tests' helpers all go
+  through it.
+* **No doubled prefixes**: a new kernel's name may not start with `cubevis-`
+  (`hostsetup.new_kernel_name_problem`: the name question, `--kernel NEW`,
+  the devel kernel); the default name drops it from a directory's name.
+  Kernels named so before keep working.
+* **One place**: `python -m cubevis.setup status NAME` -- NAME a kernel (setup's
+  name or its Jupyter kernel's) or an environment (its directory, conda name
+  or setup's name): what to pass as `kernel_name=`, its Jupyter kernels and
+  menu labels, where it runs and starts, its devel twin, its status; its
+  environment's directory, conda name, what it is (setup's for a release:
+  shared, kept as made; the development environment; the user's own), what
+  it holds, setup's name for it, and how to change it on the node (`TOOL
+  activate PREFIX`, or `PREFIX/bin/python -m pip install ...`, with the
+  warning that a release environment is shared).  `status` shows each
+  kernel's environment by its directory and each environment's kernels;
+  setup's closing lines for a kernel name `status NAME`.
+* **Tests**: `test_hostsetup.py` (the resolver, the name rule), `test_cli.py`
+  (`status NAME`, the refusal).
+
+## 85. CASA's data: downloaded by casaconfig, updated only when asked (2026-12-09)
+
+Darrell, after testing section 84: the "[p]rivate copy" was the PyPI
+`casadata` wheel, whose newest release is 2025.9.22 (casaconfig counts it
+as legacy data and never updates it); and setup's own note said
+`~/.casa/config.py` overrides the environment's copy anyway.  casaconfig
+1.5.2 reads its defaults, then the site file (`CASASITECONFIG`), then
+`~/.casa/config.py` -- so a site configuration can never win over the
+user's; only `--noconfig` / `--configfile` on `sys.argv` can, which a
+Jupyter kernel's command line cannot carry.  casatools 6.7.6 reads
+`casaconfig.config.measurespath`, `datapath` and the auto-update flags as
+module attributes when it is imported.  Decided (Darrell): data inside
+the environment, no auto-updates; `status` shows the version; setup has a
+command that updates the remote copies and, optionally, this computer's.
+
+* **Download** (`envmake` add, step `casa-data`): the environment's own
+  casaconfig (it comes with the iclean extra) runs
+  `capabilities.DATA_PROGRAM` into `PREFIX/share/cubevis-casa-data`:
+  `pull_data` (the newest casarundata from go.nrao.edu, with measures),
+  then `measures_update` to the newest measures by name (named, so
+  casaconfig's one-day interval does not skip it).  What the directory then
+  holds (`get_data_info`) goes in the marker as `casa_data` (`dir`,
+  `versions`, `at`).  No pip, no casadata; a failed download leaves no hook
+  and no `casa_data`.  Test hook: `CUBEVIS_SETUP_TEST_CASA_DATA` (a shell
+  command in place of the download).
+* **Kernels find it** without a site configuration: the launcher sets
+  `CUBEVIS_CASA_DATA=<dir>` (unless the kernel's variables set it; empty
+  turns it off), and the worker writes, after the data, a hook in the
+  environment's site-packages: `cubevis-casa-data.pth` (one line; imports
+  nothing unless the variable is set) and `_cubevis_casa_data.py`, a
+  one-shot meta-path finder that patches `casaconfig.config` right after it
+  runs: measurespath and the front of datapath to the directory,
+  auto-updates off, the rest of the user's configuration kept.  Lazy, so
+  kernels that never import CASA pay nothing, and it works whoever imports
+  casatools first.  Tested in a real interpreter through the `.pth`
+  (`test_envmake.py`, fake casaconfig) and with the real casaconfig
+  (`test_capabilities.py`).
+* **Versions shown**: the probe reports `versions` (casaconfig's
+  `get_data_info`, readme files only) and `setup_copy`; `status` shows each
+  environment's copy (`casarundata 2026.12.1-001, measures 20261209-160001,
+  from DATE`), each iclean kernel's data in `status NAME`, and this
+  computer's (`localdata`: its casaconfig's measurespath, versions, and
+  whether setup may update it).
+* **`update-data [HOST] [--local | --no-local]`** (`hostsetup.cmd_update_data`):
+  for setup's environments on HOST (without one, the nodes of every
+  environment with setup's data) the same add job again (`update`: the data
+  only, never the packages -- the release-environment rule stands), then
+  their kernels' launchers written and run again; then this computer's
+  data, asked (No by default) unless `--local`/`--no-local`; `update-data
+  local` only that.  This computer's is updated only when casaconfig
+  maintains it (readme) in a directory the user owns; a site's copy, the
+  casadata package or a casa-data clone are said, not touched.
+* **Earlier casadata copies**: an environment with only `casa_site_config`
+  keeps `CASASITECONFIG` (and setup says so, pointing at `update-data`);
+  `update-data` gives it a downloaded copy, and the launcher then sets
+  `CUBEVIS_CASA_DATA` instead.  The casadata package stays installed there
+  (unused).  The worker's site-configuration step is gone.
+* Not tested here against go.nrao.edu (this container cannot reach it);
+  the first real `update-data` or private copy on zuul06 is the check.

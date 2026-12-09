@@ -27,6 +27,7 @@ class Ctx:
 
     def __init__(self, ui: UI, st: S.State, check_only: bool = False, redo: bool = False):
         self.ui, self.st, self.check_only, self.redo = ui, st, check_only, redo
+        self.devel = False          # setup HOST --devel (hostsetup.devel_step)
         self.step_n = 0
         self.last_out = ""
         self.pythonhome = None       # setup HOST --pythonhome / --no-pythonhome

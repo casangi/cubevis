@@ -13,9 +13,10 @@ application's kernel-side requirements:
 and, for interactive clean, CASA's data (``casa_data``): the measures
 casatools finds through casaconfig -- the site configuration
 (``CASASITECONFIG``, ``/opt/casa`` or ``/home/casa``, a ``casasiteconfig``
-module), then the user's ``~/.casa/config.py``, which overrides it.
-``casaconfig.config`` alone reads that configuration without changing
-anything.
+module), then the user's ``~/.casa/config.py``, which overrides it -- or,
+in an environment setup gave its own copy, that copy (``DATA_VAR``, the
+hook below).  ``casaconfig.config`` alone reads that configuration without
+changing anything; the probe also reports the data's versions.
 
 ``PROBE`` is run in the kernel's own context -- through its launcher, with
 its working directory and variables (``launcher.test_program``) -- so what
@@ -39,21 +40,150 @@ APPS = ("visplot", "iclean")
 WHAT = {"visplot": "visplot", "iclean": "interactive clean"}
 NEEDS = {"visplot": "xarray-ms", "iclean": "casatasks"}
 
-# The site configuration setup writes in an environment it gave a private
-# copy of CASA's data (``envmake``); kernels of that environment get
-# CASASITECONFIG pointing at it (``launcher.text``).
-SITE_CONFIG_FILE = "cubevis-casasiteconfig.py"
-SITE_CONFIG_TEXT = '''\
-# Written by python -m cubevis.setup: CASA's data for this environment's
-# kernels -- the casadata package installed here, which setup never updates.
-# Kernels get CASASITECONFIG pointing at this file; a measurespath in your
-# own ~/.casa/config.py still overrides it.
-import casadata
-measurespath = casadata.datapath
-datapath = [casadata.datapath]
-measures_auto_update = False
-data_auto_update = False
+# CASA's data of setup's own (notes section 85).  Setup downloads it with
+# the environment's casaconfig (``DATA_PROGRAM``: casarundata and the IERS
+# measures, as casaconfig's ``pull_data`` and ``measures_update`` do --
+# not the PyPI casadata package, which stopped at 2025.9.22) into
+# ``PREFIX/DATA_DIR``, and never updates it by itself: ``python -m
+# cubevis.setup update-data`` does, when asked.  A kernel finds it through
+# ``DATA_VAR``, which its launcher sets, and ``HOOK_MODULE`` (with its
+# ``HOOK_PTH`` line in the environment's site-packages): when casaconfig's
+# configuration is imported, the hook sets measurespath and datapath to
+# that directory and turns casaconfig's auto-updates off -- whatever
+# ``~/.casa/config.py`` or a site configuration says (casaconfig reads the
+# user's file last, so a site configuration cannot do this).  The rest of
+# the user's configuration still applies.  An empty DATA_VAR among a
+# kernel's variables turns the hook off for that kernel.
+DATA_DIR = "share/cubevis-casa-data"
+DATA_VAR = "CUBEVIS_CASA_DATA"
+HOOK_MODULE = "_cubevis_casa_data.py"
+HOOK_PTH = "cubevis-casa-data.pth"
+HOOK_PTH_TEXT = ('import os; os.environ.get("%s") and __import__("_cubevis_casa_data").install()\n'
+                 % DATA_VAR)
+HOOK_TEXT = '''\
+"""Written by python -m cubevis.setup in an environment it gave its own copy
+of CASA's data.  When CUBEVIS_CASA_DATA is set (a setup kernel's launcher
+sets it), CASA in this Python uses that directory for its data, whatever
+~/.casa/config.py or a site configuration says, and does not update it
+(python -m cubevis.setup update-data does).  Nothing is imported until
+casaconfig's configuration is; the rest of that configuration applies."""
+import os
+import sys
+
+VAR = "CUBEVIS_CASA_DATA"
+
+
+def patch(config):
+    d = os.environ.get(VAR)
+    if not d:
+        return
+    d = os.path.abspath(os.path.expanduser(d))
+    config.measurespath = d
+    config.datapath = [d] + [p for p in (getattr(config, "datapath", None) or []) if p != d]
+    config.measures_auto_update = False
+    config.data_auto_update = False
+    config.cubevis_casa_data = d
+
+
+class _Finder:
+    """Finds casaconfig.config once, and patches it right after it ran."""
+
+    def find_spec(self, name, path=None, target=None):
+        if name != "casaconfig.config":
+            return None
+        try:
+            sys.meta_path.remove(self)
+        except ValueError:
+            pass
+        import importlib.util
+        spec = importlib.util.find_spec(name)
+        loader = getattr(spec, "loader", None)
+        if loader is None or not hasattr(loader, "exec_module"):
+            return spec
+
+        class Loader:
+            def create_module(self, s):
+                return loader.create_module(s)
+
+            def exec_module(self, module):
+                loader.exec_module(module)
+                patch(module)
+
+        spec.loader = Loader()
+        return spec
+
+
+def install():
+    if "casaconfig.config" in sys.modules:
+        patch(sys.modules["casaconfig.config"])
+    elif not any(isinstance(f, _Finder) for f in sys.meta_path):
+        sys.meta_path.insert(0, _Finder())
 '''
+
+# Run by an environment's python (or this computer's, for its own data) as
+# ``python -I -c DATA_PROGRAM DIR``: the newest casarundata and measures in
+# DIR (made when missing), downloaded as casaconfig does; prints
+# ``DATA_LINE {json}`` with what DIR then holds (``data_versions``).
+DATA_LINE = "CUBEVIS-CASADATA "
+DATA_PROGRAM = r'''
+import json, os, sys
+d = sys.argv[1]
+from casaconfig import pull_data, measures_update, measures_available, get_data_info
+pull_data(path=d)
+try:
+    newest = measures_available()
+except Exception as exc:
+    newest = None
+    print("measures_available: %s: %s" % (type(exc).__name__, exc))
+if newest:
+    measures_update(path=d, version=newest[-1])
+info = get_data_info(path=d) or {}
+out = {}
+for t in ("casarundata", "measures"):
+    i = info.get(t) or {}
+    out[t] = {"version": i.get("version"), "date": i.get("date")}
+print("\n" + "CUBEVIS-CASADATA " + json.dumps(out))
+'''
+
+# The site configuration earlier setups wrote with the casadata package
+# (before notes section 85); kernels of such an environment still get
+# CASASITECONFIG until update-data gives it current data.
+SITE_CONFIG_FILE = "cubevis-casasiteconfig.py"
+
+
+def data_versions(out: str) -> Optional[dict]:
+    """What ``DATA_PROGRAM`` printed: ``{"casarundata": {"version",
+    "date"}, "measures": {...}}``, or None."""
+    for line in reversed((out or "").splitlines()):
+        if line.startswith(DATA_LINE):
+            try:
+                v = json.loads(line[len(DATA_LINE):])
+            except ValueError:
+                return None
+            return v if isinstance(v, dict) else None
+    return None
+
+
+def short_version(kind: str, v: Optional[str]) -> Optional[str]:
+    """``casarundata-2025.11.24-001.tar.gz`` -> ``2025.11.24-001``;
+    ``WSRT_Measures_20251209-160001.ztar`` -> ``20251209-160001``."""
+    if not v:
+        return v
+    import re
+    m = re.match(r"^(?:casarundata-|WSRT_Measures_)?(.*?)(?:\.tar\.gz|\.ztar|\.tgz)?$", v)
+    return m.group(1) if m else v
+
+
+def describe_versions(vers: Optional[dict]) -> str:
+    """``casarundata 2025.11.24-001, measures 20251209-160001`` (empty when
+    nothing is known)."""
+    parts = []
+    for kind in ("casarundata", "measures"):
+        v = ((vers or {}).get(kind) or {}).get("version")
+        if v:
+            parts.append(f"{kind} {short_version(kind, v)}")
+    return ", ".join(parts)
+
 
 # Run in the kernel's context.  Defines nothing it does not need; prints one
 # line.
@@ -151,6 +281,17 @@ def _cubevis_caps():
                 data["why"] = "no measurespath is set (a site configuration without one?)"
             elif os.path.isdir(os.path.join(mp, "geodetic")):
                 data["ready"] = True
+            if getattr(cfg, "cubevis_casa_data", None):
+                data["setup_copy"] = cfg.cubevis_casa_data
+            if mp is not None:
+                try:
+                    from casaconfig import get_data_info      # reads readme.txt files only
+                    info = get_data_info(path=mp) or {}
+                    data["versions"] = dict((t, {"version": (info.get(t) or {}).get("version"),
+                                                 "date": (info.get(t) or {}).get("date")})
+                                            for t in ("casarundata", "measures") if info.get(t))
+                except Exception:
+                    pass
             elif os.path.isdir(mp):
                 data["why"] = "%s has no measures (no geodetic directory)" % mp
             else:
@@ -196,7 +337,9 @@ def describe_data(data: Optional[dict], home: Optional[str] = None) -> str:
     if home and (where == home or where.startswith(home.rstrip("/") + "/")):
         where = "~" + where[len(home.rstrip("/")):]
     if data.get("ready"):
-        return f"in {where}" + (" (auto-updated)" if data.get("auto_update") else "")
+        vers = describe_versions(data.get("versions"))
+        return (f"in {where}" + (f" ({vers})" if vers else "")
+                + (" (auto-updated)" if data.get("auto_update") else ""))
     return data.get("why") or "not found"
 
 

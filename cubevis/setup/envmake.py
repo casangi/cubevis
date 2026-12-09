@@ -8,10 +8,17 @@ cubevis version, ``<tool> create -y -p PREFIX python=X.Y pip`` and then
 ``cubevis[visplot,iclean]`` when its kernels should run interactive clean
 too.  Setup never installs into an environment of the user's, and changes
 its own only to **add** to them (``add``, iclean step 5b): interactive
-clean (the same cubevis with the ``iclean`` extra), or a private copy of
-CASA's data (the ``casadata`` package and a site configuration pointing at
-it, ``capabilities.SITE_CONFIG_FILE``).  A new cubevis version still gets a
-new environment.
+clean (the same cubevis with the ``iclean`` extra), or its own copy of
+CASA's data (``casa_data``: downloaded by the environment's casaconfig
+into ``PREFIX/share/cubevis-casa-data``, with the small hook that points
+its kernels there, ``capabilities.DATA_DIR``).  ``update-data`` brings that
+copy to the newest data -- the data only, never the packages.  A new
+cubevis version still gets a
+new environment.  The one exception is a computer's **development
+environment** (``setup HOST --devel``, ``devel_names``; marker ``devel``),
+made from a wheel built on that computer (sent with ``put``) and updated in
+place -- ``add`` with ``update``, the pip runs of ``update_pip`` -- each
+time ``--devel`` brings it other code.
 
 Making one takes minutes, over a connection that may be a laptop's, so the
 work runs **detached on the node** and setup only polls it:
@@ -74,22 +81,59 @@ def candidate_names(version: str) -> list:
     return [b] + [f"{b}-{i}" for i in range(2, 10)]
 
 
+def devel_names(computer: str) -> list:
+    """The names tried for the development environment of *computer*
+    (``host_id``: ``setup HOST --devel``): ``cubevis-devel-datolite``, ``-2``,
+    ...  Unlike a release's, this one is updated in place (``update_pip``)
+    each time ``--devel`` brings it this checkout's code: it is the
+    developer's own, which no release's kernels use."""
+    b = "cubevis-devel-" + re.sub(r"[^A-Za-z0-9_.-]", "-", computer)
+    return [b] + [f"{b}-{i}" for i in range(2, 10)]
+
+
+def extras(iclean: bool = False) -> str:
+    return "[visplot,iclean]" if iclean else "[visplot]"
+
+
+def wheel_spec(path: str, iclean: bool = False) -> str:
+    """What pip installs from a wheel built here (``setup HOST --devel``),
+    copied to *path* on the node: the wheel, with the extras."""
+    return path + extras(iclean)
+
+
+def update_pip(version: str, iclean: bool = False, wheel: Optional[str] = None) -> list:
+    """The pip runs (argument lists after ``pip install``) that bring an
+    environment of setup's own to cubevis *version* in place: from PyPI, an
+    upgrade to that release; from a *wheel* (``--devel``), first the wheel
+    with its dependencies (new ones come in), then the wheel alone again,
+    forced -- a rebuilt checkout often keeps its version string, and pip
+    would otherwise call it installed already."""
+    if wheel is None:
+        return [[f"cubevis{extras(iclean)}=={version}"]]
+    return [[wheel_spec(wheel, iclean)], ["--no-deps", "--force-reinstall", wheel]]
+
+
 def spec(version: str, iclean: bool = False) -> str:
     """What pip installs in setup's environment for cubevis *version*;
     *iclean*: its kernels run interactive clean too."""
     return f"cubevis[visplot,iclean]=={version}" if iclean else f"cubevis[visplot]=={version}"
 
 
-def add_spec(version: str, iclean: bool = False, casa_data: bool = False) -> str:
-    """What ``add`` installs: interactive clean (*iclean*: the same cubevis
-    with the ``iclean`` extra) and/or a private copy of CASA's data
-    (*casa_data*: casadata).  Requirements separated by spaces."""
-    parts = []
-    if iclean:
-        parts.append(f"cubevis[visplot,iclean]=={version}")
-    if casa_data:
-        parts.append("casadata")
-    return " ".join(parts)
+def add_spec(version: str, iclean: bool = False) -> str:
+    """What ``add`` installs with pip: interactive clean (*iclean*: the same
+    cubevis with the ``iclean`` extra), or nothing (empty: CASA's data
+    alone, which is not a pip install -- ``casa_data_job``)."""
+    return f"cubevis[visplot,iclean]=={version}" if iclean else ""
+
+
+def casa_data_job(prefix: str) -> dict:
+    """The ``casa_data`` part of an add job: where the data goes in the
+    environment at *prefix*, the program that downloads it, and the hook
+    that points kernels there (``capabilities``)."""
+    from . import capabilities as C
+    return {"dir": prefix.rstrip("/") + "/" + C.DATA_DIR, "program": C.DATA_PROGRAM,
+            "line": C.DATA_LINE.strip(),
+            "hook": {C.HOOK_MODULE: C.HOOK_TEXT, C.HOOK_PTH: C.HOOK_PTH_TEXT}}
 
 
 def pick_tool(tools) -> Optional[dict]:
@@ -249,7 +293,7 @@ try:
             raise Failed("%s create failed" % os.path.basename(TOOL))
         done.append("create")
         put(done=done)
-    if "install" not in done:
+    if "install" not in done and (job.get("install_shell") or job.get("pip") or job["spec"].strip()):
         # The new environment is a Python installation of its own: PYTHONHOME
         # spares pip's interpreters (it starts several) the search for it,
         # which on autofs takes most of a minute each (notes section 53).
@@ -260,29 +304,67 @@ try:
         if job.get("install_shell"):
             rc = run("installing cubevis (pip)", job["install_shell"], shell=True, extra=home)
         else:
-            rc = run(job.get("step") or "installing cubevis (pip)",
-                     [PY, "-m", "pip", "install"] + job["spec"].split(), extra=home)
+            rc = 0
+            for args in job.get("pip") or [job["spec"].split()]:
+                rc = run(job.get("step") or "installing cubevis (pip)",
+                         [PY, "-m", "pip", "install"] + args, extra=home)
+                if rc:
+                    break
         if rc:
             put(reason=reason(LAST))
             raise Failed("pip install %s failed" % job["spec"])
         done.append("install")
         put(done=done)
-    if job.get("site_config") and "site-config" not in done:
-        put(step="writing the CASA site configuration")
-        path = os.path.join(PREFIX, job["site_config"]["file"])
-        fd, tmp = tempfile.mkstemp(dir=PREFIX, prefix=".siteconfig.")
-        with os.fdopen(fd, "w") as f:
-            f.write(job["site_config"]["text"])
-        os.replace(tmp, path)
-        say("wrote %s" % path)
-        done.append("site-config")
-        put(done=done)
+    data = job.get("casa_data")
+    if data and "casa-data" not in done:
+        # CASA's data, downloaded by the environment's own casaconfig (the
+        # newest casarundata and measures; again for update-data), then the
+        # hook that points kernels at it -- after the data, so that a kernel
+        # never finds the hook without it.
+        if job.get("casa_data_shell"):
+            rc = run("downloading CASA's data (casaconfig)", job["casa_data_shell"], shell=True,
+                     extra={"CASA_DATA_DIR": data["dir"]})
+        else:
+            os.makedirs(data["dir"], exist_ok=True)
+            rc = run("downloading CASA's data (casaconfig)", [PY, "-I", "-c", data["program"], data["dir"]])
+        found = None
+        for l in reversed(LAST.splitlines()):
+            if l.startswith(data["line"] + " "):
+                try:
+                    found = json.loads(l[len(data["line"]) + 1:])
+                except ValueError:
+                    pass
+                break
+        ok = bool(found) and all(((found.get(t) or {}).get("version") or "") not in
+                                 ("", "unknown", "invalid", "error")
+                                 for t in ("casarundata", "measures"))
+        if rc or not ok:
+            put(reason=reason(LAST) or ("casaconfig did not install CASA's data in %s" % data["dir"]))
+            raise Failed("downloading CASA's data failed")
+        rc = run("finding site-packages", [PY, "-I", "-c",
+                                           "import sysconfig; print(sysconfig.get_paths()['purelib'])"])
+        site = next((l.strip() for l in LAST.splitlines() if l.strip().startswith("/")
+                     and os.path.isdir(l.strip())), None)
+        if rc or not site or not os.path.isdir(site):
+            raise Failed("cannot find the environment's site-packages")
+        for fname, text in sorted(data["hook"].items()):
+            fd, tmp = tempfile.mkstemp(dir=site, prefix=".hook.")
+            with os.fdopen(fd, "w") as f:
+                f.write(text)
+            os.chmod(tmp, 0o644)
+            os.replace(tmp, os.path.join(site, fname))
+            say("wrote %s" % os.path.join(site, fname))
+        mu = dict(job.get("marker_update") or {})
+        mu["casa_data"] = {"dir": data["dir"], "versions": found, "at": now()}
+        job["marker_update"] = mu
+        done.append("casa-data")
+        put(done=done, casa_data=mu["casa_data"])
     if job.get("add"):
         # More in an environment of setup's own: its marker says what.
         with open(os.path.join(PREFIX, job["marker"])) as f:
             marker = json.load(f)
-        marker.setdefault("added", []).append({"spec": job["spec"], "at": now(),
-                                               "setup": job.get("setup") or {}})
+        marker.setdefault("updated" if job.get("update") else "added", []).append(
+            {"spec": job["spec"], "at": now(), "setup": job.get("setup") or {}})
         marker.update(job.get("marker_update") or {})
     else:
         marker = {"schema": 1, "name": job["name"], "version": job["version"], "spec": job["spec"],
@@ -482,8 +564,9 @@ def spawn(name, prefix, tool, done, more):
     job = {"name": name, "prefix": prefix, "tool": tool, "python": REQUEST.get("python"),
            "spec": REQUEST["spec"], "version": REQUEST["version"], "marker": REQUEST["marker"],
            "setup": REQUEST.get("setup") or {}, "install_shell": REQUEST.get("install_shell"),
-           "site_config": REQUEST.get("site_config"), "marker_update": REQUEST.get("marker_update"),
-           "done": done, "status": p["status"], "log": p["log"]}
+           "marker_update": REQUEST.get("marker_update"),
+           "casa_data": REQUEST.get("casa_data"), "casa_data_shell": REQUEST.get("casa_data_shell"),
+           "pip": REQUEST.get("pip"), "done": done, "status": p["status"], "log": p["log"]}
     job.update(more)
     with open(p["job"], "w") as f:
         json.dump(job, f)
@@ -509,8 +592,9 @@ def own_marker(prefix):
     return marker, None
 
 def act_add():
-    """More in an environment setup made (interactive clean, CASA's data):
-    pip, the site configuration, the marker rewritten -- detached, as start."""
+    """More in an environment setup made (interactive clean with pip,
+    CASA's data with its casaconfig -- or the newest data again), the
+    marker rewritten -- detached, as start."""
     prefix = REQUEST["prefix"]
     marker, why = own_marker(prefix)
     if marker is None:
@@ -524,8 +608,32 @@ def act_add():
             and old.get("spec") == REQUEST["spec"]:
         done = old.get("done") or done                     # go on from where it stopped
     spawn(name, prefix, marker.get("tool") or REQUEST.get("tool"), done,
-          {"add": True, "python": marker.get("python"),
+          {"add": True, "update": bool(REQUEST.get("update")), "python": marker.get("python"),
            "step": REQUEST.get("step") or "installing (pip)"})
+
+def act_put():
+    """A file setup sends (a wheel built on the plotting computer, for
+    ``--devel``), base64 in the request: written to
+    ``<config>/wheels/<dir>/<file>`` (replacing what that directory held:
+    one wheel per environment), checked by its sha256.  Answers its path."""
+    import base64, hashlib, shutil
+    sub, fname = REQUEST["dir"], REQUEST["file"]
+    if "/" in sub or "/" in fname or sub in ("", ".", "..") or fname in ("", ".", ".."):
+        return answer(ok=False, error="bad name")
+    data = base64.b64decode(REQUEST["data"])
+    if hashlib.sha256(data).hexdigest() != REQUEST["sha256"]:
+        return answer(ok=False, error="the file arrived damaged (sha256 differs)")
+    d = os.path.join(REQUEST["config_dir"], "wheels", sub)
+    if os.path.isdir(d):
+        shutil.rmtree(d)
+    os.makedirs(d, mode=0o700)
+    fd, tmp = tempfile.mkstemp(dir=d, prefix=".put.")
+    with os.fdopen(fd, "wb") as f:
+        f.write(data)
+    path = os.path.join(d, fname)
+    os.replace(tmp, path)
+    os.chmod(path, 0o644)
+    answer(ok=True, path=path, size=len(data))
 
 def act_remove():
     prefix, tool = REQUEST["prefix"], REQUEST["tool"]
@@ -545,19 +653,21 @@ def act_remove():
                     os.unlink(p)
                 except OSError:
                     pass
+            import shutil
+            shutil.rmtree(os.path.join(REQUEST["config_dir"], "wheels", n), ignore_errors=True)
     answer(ok=gone, removed=gone, rc=r.returncode, output=out,
            error=None if gone else "%s is still there after %s env remove" % (prefix, os.path.basename(tool)))
 
 try:
     {"plan": act_plan, "status": act_status, "start": act_start, "add": act_add,
-     "remove": act_remove}[REQUEST["action"]]()
+     "remove": act_remove, "put": act_put}[REQUEST["action"]]()
 except Exception as exc:
     answer(ok=False, error="%s: %s" % (type(exc).__name__, exc))
 '''
 
 
 def request(action: str, config_dir: str, **fields) -> dict:
-    """A request for ``call``: *action* (plan, start, add, status, remove), the
+    """A request for ``call``: *action* (plan, start, add, status, remove, put), the
     node's configuration directory (where jobs and logs live), its fields."""
     return dict(action=action, config_dir=config_dir, marker=MARKER_FILE, **fields)
 

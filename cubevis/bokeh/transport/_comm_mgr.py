@@ -82,6 +82,13 @@ REASK_CHECK_INTERVAL = 5.0
 # The notice a re-ask of a still-running request is answered with.
 RUNNING_NOTICE = '__running__'
 
+# A frame whose routing header could be read but whose content could not be
+# decoded (transport review RK-3, 2026-12): the transport hands CommMgr the
+# header with this key set and ``message = {'error': ...}``.  A reply is
+# delivered to its caller as that error; a request is answered with it and
+# its handler is not run.
+UNDECODABLE = '__undecodable__'
+
 # Event-loop lag monitor (HB-1): logged at DEBUG when the loop was blocked
 # this long, at INFO from LOOP_LAG_INFO (the browser's pong deadline is 10 s).
 LOOP_LAG_DEBUG = 1.0
@@ -961,6 +968,40 @@ class CommMgr( Model, BokehInit ):
                          + (f" ({error})" if error else ""))
         return len(gone)
 
+    def fail_inflight(self, error: str) -> int:
+        """Fail every request waiting for a reply and every message still
+        queued: each callback is called once with ``{'error': error}``.
+
+        For a connection that is gone for good (transport review RK-4/RK-5,
+        2026-12: the remote kernel link's read loop ended, or the kernel
+        closed the comm): without this the callers wait for their own
+        timeouts, or forever, and the only symptom is silence.  Unlike
+        ``abandon_inflight`` (the connection came back) nothing is sent
+        afterwards.  Returns how many callers were told."""
+        told = 0
+        queued = [(cid, item) for cid, q in self._send_queue.items() for item in q]
+        for q in self._send_queue.values():
+            q.clear()
+        pending = list(self._pending_requests.items())
+        self._pending.clear()
+        self._pending_requests.clear()
+        self._request_meta.clear()
+        callbacks = [(cid, cb) for cid, (_m, _msg, cb, _rid) in queued] + \
+                    [(cid, cb) for _rid, (cid, _mid, _msg, cb) in pending]
+        for cid, cb in callbacks:
+            if cb is None:
+                continue
+            told += 1
+            try:
+                result = cb({'error': error})
+                if inspect.isawaitable(result):
+                    asyncio.ensure_future(result)
+            except Exception:                            # noqa: BLE001
+                logger.exception(f"Error notifying a failed request on {cid}")
+        if callbacks:
+            logger.debug(f"CommMgr: failed {len(callbacks)} request(s): {error}")
+        return told
+
     @staticmethod
     def _now() -> float:
         try:
@@ -1775,6 +1816,10 @@ class CommMgr( Model, BokehInit ):
             self._note_running(msg)
             return
 
+        if msg.get(UNDECODABLE):
+            await self._route_undecodable(msg, direction)
+            return
+
         if direction == self._self_direction:
             # Response to a request we made ourselves.
             await self._handle_response(msg)
@@ -1789,6 +1834,24 @@ class CommMgr( Model, BokehInit ):
                 f"{direction!r} (expected {self._self_direction!r} or "
                 f"{self._peer_direction!r}); dropping message"
             )
+
+    async def _route_undecodable(self, msg: Dict[str, Any], direction) -> None:
+        """A frame the transport could not decode (``UNDECODABLE``): a
+        reply reaches its caller as ``msg['message']`` (an error); a
+        request is answered with that error without running its handler."""
+        from ._low_level_transport import TransportNotConnectedError
+        if direction == self._self_direction:
+            await self._handle_response(msg)
+        elif direction == self._peer_direction and msg.get('request_id') and self._transport:
+            reply = {k: msg.get(k) for k in ('comm_id', 'message_id', 'request_id')}
+            reply.update(message=msg.get('message'), direction=self._peer_direction)
+            try:
+                await self._transport.send_message(reply)
+            except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
+                logger.debug(f"Connection closed while answering an undecodable request: {e}")
+        else:
+            logger.warning(f"CommMgr[{self._role}]: dropping an undecodable message "
+                           f"({msg.get('comm_id')}.{msg.get('message_id')})")
 
     async def _handle_response(self, msg: Dict[str, Any]):
         """Handle response from frontend to our request."""

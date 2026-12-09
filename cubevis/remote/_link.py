@@ -40,7 +40,8 @@ from uuid import uuid4
 
 from cubevis.bokeh.transport import CommMgr
 from ._bridge import request, SyncBridge
-from ._kernel_transport import KernelClientTransport
+from ._kernel_transport import KernelClientTransport, own_session_client
+from . import _tasks
 from ._worker import DEFAULT_TARGET_NAME
 from ._supervisor import build_worker_pool, DEFAULT_WORKER_MODULE
 
@@ -72,6 +73,25 @@ _DEFAULT_CALL_TIMEOUT = 30.0
 # _CONFIGURE_TIMEOUT (90s) plus real round-trip overhead on an
 # SSH-tunneled connection, rather than assumed equal to it.
 _CREATE_CONTEXT_TIMEOUT = 180.0
+
+# How long RemoteAppLink.open() waits for the supervisor's answer to the
+# supervisor_info round trip that proves the link works (RK-5), at most.
+_OPEN_CHECK_TIMEOUT = 30.0
+
+
+class RemoteLinkLostError(ConnectionError):
+    """The link to the remote kernel stopped working and will not come
+    back by itself (transport review RK-4/RK-5): its read loop ended or
+    failed, or the kernel closed the comm.  Raised by every later call, and
+    for the calls that were waiting, instead of their timeouts.  Close the
+    link (and the application using it) and open a new one."""
+
+
+class RemoteLinkOpenError(RuntimeError):
+    """``RemoteAppLink.open`` reached the kernel but the supervisor did not
+    answer on the comm target it opened (RK-5): most often a kernel
+    bootstrapped earlier with a different ``worker_target_name``
+    (``ensure_remote_worker`` keeps the first one on a reattach)."""
 
 
 async def open_remote_kernel_link(
@@ -158,36 +178,37 @@ class ExecutionContext:
     *supervisor* side, not something duplicated here).
     """
 
-    def __init__(self, link: "RemoteAppLink", context_id: str, pid: Optional[int] = None):
+    def __init__(self, link: "RemoteAppLink", context_id: str, pid: Optional[int] = None,
+                 comm_id: Optional[str] = None):
         self._link = link
         self.context_id = context_id
         self.pid = pid
+        # RK-2 (2026-12): a supervisor that names a comm for this context
+        # answers its calls there, so a long call here holds up neither the
+        # other contexts nor the control calls (list_contexts,
+        # supervisor_info, create/shutdown_context).  An older supervisor
+        # names none: everything goes on the link's one comm, as before.
+        self.comm_id = comm_id
+        self._comm = link.mgr.open(comm_id) if comm_id else link._comm
 
     async def dispatch_fast(self, message_id: str, payload: Optional[Dict[str, Any]] = None,
                              timeout: float = _DEFAULT_CALL_TIMEOUT) -> Any:
-        return await asyncio.wait_for(
-            request(self._link._comm, "dispatch_fast",
-                    {"context_id": self.context_id, "message_id": message_id,
-                     "payload": payload or {}}),
-            timeout=timeout,
-        )
+        return await self._link._call(
+            self._comm, "dispatch_fast",
+            {"context_id": self.context_id, "message_id": message_id, "payload": payload or {}},
+            timeout)
 
     async def dispatch_async(self, message_id: str, payload: Optional[Dict[str, Any]] = None,
                               timeout: float = _DEFAULT_CALL_TIMEOUT) -> str:
-        reply = await asyncio.wait_for(
-            request(self._link._comm, "dispatch_async",
-                    {"context_id": self.context_id, "message_id": message_id,
-                     "payload": payload or {}}),
-            timeout=timeout,
-        )
+        reply = await self._link._call(
+            self._comm, "dispatch_async",
+            {"context_id": self.context_id, "message_id": message_id, "payload": payload or {}},
+            timeout)
         return reply["job_id"]
 
     async def job_status(self, job_id: str, timeout: float = _DEFAULT_CALL_TIMEOUT) -> Dict[str, Any]:
-        return await asyncio.wait_for(
-            request(self._link._comm, "job_status",
-                    {"context_id": self.context_id, "job_id": job_id}),
-            timeout=timeout,
-        )
+        return await self._link._call(
+            self._comm, "job_status", {"context_id": self.context_id, "job_id": job_id}, timeout)
 
     # -- object creation/invocation (Task 4), via dispatch_fast ---------
     async def create_object(self, class_name: str, args: Optional[List[Any]] = None,
@@ -218,10 +239,13 @@ class ExecutionContext:
         return await self.dispatch_fast("worker_info", {})
 
     async def shutdown(self, timeout: float = 20.0) -> Optional[Dict[str, Any]]:
-        return await asyncio.wait_for(
-            request(self._link._comm, "shutdown_context", {"context_id": self.context_id}),
-            timeout=timeout,
-        )
+        try:
+            return await self._link._call(
+                self._link._comm, "shutdown_context", {"context_id": self.context_id}, timeout)
+        finally:
+            self._link._contexts.pop(self.context_id, None)
+            if self._comm is not self._link._comm:
+                self._link.mgr.close(self._comm)
 
 
 class RemoteAppLink:
@@ -243,9 +267,43 @@ class RemoteAppLink:
         self.mgr = mgr
         self.transport = transport
         self.sync_bridge = sync_bridge
+        # The control comm (create/shutdown_context, list_contexts,
+        # supervisor_info); each context's calls go on a comm of its own
+        # when the supervisor offers one (RK-2).
         self._comm = mgr.open("worker")
         self._contexts: Dict[str, ExecutionContext] = {}
         self._closed = False
+        #: Why the link stopped working, once it has (RK-4/RK-5); every
+        #: call then raises RemoteLinkLostError with it.
+        self.lost_reason: Optional[str] = None
+        self._run_task: Optional[asyncio.Task] = None
+
+    def _start_reading(self) -> None:
+        """Start the transport's read loop, kept and watched (RK-4): if it
+        ends without close(), the link is lost and every waiting call is
+        failed with the reason at once."""
+        self._run_task = _tasks.watch_run(
+            self.transport.run(), owner=f"RemoteAppLink[{self.mgr.comm_mgr_id}]",
+            on_exit=self._on_lost, expected=lambda: self._closed or self.transport._closed)
+
+    def _on_lost(self, reason: str) -> None:
+        self.lost_reason = reason
+        self.mgr.fail_inflight(f"the connection to the remote kernel is lost: {reason}")
+
+    def _check_lost(self) -> None:
+        if self.lost_reason is not None:
+            raise RemoteLinkLostError(f"the connection to the remote kernel is lost: "
+                                      f"{self.lost_reason}")
+
+    async def _call(self, comm, message_id: str, payload: Dict[str, Any],
+                    timeout: Optional[float]) -> Any:
+        """``request()`` on *comm* within *timeout*; RemoteLinkLostError
+        when the link is (or becomes, while waiting) lost."""
+        self._check_lost()
+        reply = await asyncio.wait_for(request(comm, message_id, payload), timeout=timeout)
+        if isinstance(reply, dict) and "error" in reply and self.lost_reason is not None:
+            self._check_lost()
+        return reply
 
     @classmethod
     async def open(
@@ -254,7 +312,10 @@ class RemoteAppLink:
         worker_target_name: str = DEFAULT_WORKER_TARGET_NAME,
         timeout: float = 30.0,
     ) -> "RemoteAppLink":
-        setup_client = kernel_manager.client()
+        # A Session of its own, as the transport's client has: sharing the
+        # manager's would make another link on this kernel lose messages
+        # (own_session_client).
+        setup_client = own_session_client(kernel_manager)
         setup_client.start_channels()
         try:
             await setup_client.wait_for_ready(timeout=timeout)
@@ -278,7 +339,8 @@ class RemoteAppLink:
         # than raising, since asyncio.Lock isn't thread-safe across loops.
         # Found this the hard way during Chunk 1b -- see the implementation
         # doc's writeup for the repro.
-        asyncio.ensure_future(transport.run())
+        # (Started below, once the link exists, by link._start_reading():
+        # kept and watched, RK-4.)
 
         # `sync_bridge` is kept on the link per the original kickoff doc's
         # suggested shape, for a *future* caller with no ambient loop at
@@ -295,7 +357,30 @@ class RemoteAppLink:
         bridge = SyncBridge(name=f"remote-app-link-{mgr.comm_mgr_id}")
         bridge.start()
 
-        return cls(mgr, transport, bridge)
+        link = cls(mgr, transport, bridge)
+        link._start_reading()
+
+        # One round trip before the link is handed out (RK-5): connect()
+        # only *sent* comm_open, so a supervisor that is not listening on
+        # this target -- a kernel bootstrapped earlier with another
+        # worker_target_name -- otherwise shows up as every later call
+        # timing out.
+        check = min(timeout, _OPEN_CHECK_TIMEOUT)
+        try:
+            await link.supervisor_info(timeout=check)
+        except (asyncio.TimeoutError, RemoteLinkLostError) as exc:
+            why = (f"it did not answer within {check:.0f} s"
+                   if isinstance(exc, asyncio.TimeoutError) else str(exc))
+            try:
+                await link.close(timeout=5.0)
+            except Exception:                             # noqa: BLE001
+                pass
+            raise RemoteLinkOpenError(
+                f"the kernel's cubevis supervisor does not answer on comm target "
+                f"{worker_target_name!r}: {why}. If this kernel was started earlier for "
+                f"something else, it may listen on another target name; restart the kernel "
+                f"or use the same worker_target_name.") from exc
+        return link
 
     async def create_context(self, worker_module: str = DEFAULT_WORKER_MODULE,
                               config: Optional[Dict[str, Any]] = None,
@@ -322,25 +407,20 @@ class RemoteAppLink:
         there is for this sandbox's local-kernel tests, since the
         supervisor kernel is a separate process on a separate host.
         """
-        reply = await asyncio.wait_for(
-            request(self._comm, "create_context",
-                    {"worker_module": worker_module, "config": config}),
-            timeout=timeout,
-        )
-        ctx = ExecutionContext(self, reply["context_id"], pid=reply.get("pid"))
+        reply = await self._call(
+            self._comm, "create_context", {"worker_module": worker_module, "config": config},
+            timeout)
+        ctx = ExecutionContext(self, reply["context_id"], pid=reply.get("pid"),
+                               comm_id=reply.get("comm_id"))
         self._contexts[ctx.context_id] = ctx
         return ctx
 
     async def list_contexts(self, timeout: float = _DEFAULT_CALL_TIMEOUT) -> List[Dict[str, Any]]:
-        reply = await asyncio.wait_for(
-            request(self._comm, "list_contexts", {}), timeout=timeout
-        )
+        reply = await self._call(self._comm, "list_contexts", {}, timeout)
         return reply["contexts"]
 
     async def supervisor_info(self, timeout: float = _DEFAULT_CALL_TIMEOUT) -> Dict[str, Any]:
-        return await asyncio.wait_for(
-            request(self._comm, "supervisor_info", {}), timeout=timeout
-        )
+        return await self._call(self._comm, "supervisor_info", {}, timeout)
 
     async def close(self, timeout: float = 20.0) -> Dict[str, Any]:
         """Tears down *every* execution context this link created --
@@ -362,7 +442,9 @@ class RemoteAppLink:
                 results[context_id] = {"closed": False, "error": str(e)}
         self._contexts.clear()
 
-        await self.transport.close()
-        self.sync_bridge.stop()
         self._closed = True
+        await self.transport.close()
+        if self._run_task is not None and not self._run_task.done():
+            self._run_task.cancel()
+        self.sync_bridge.stop()
         return results

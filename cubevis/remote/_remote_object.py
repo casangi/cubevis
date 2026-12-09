@@ -194,7 +194,10 @@ def resolve_kernel_name(kernel_name: str) -> str:
     except Exception:
         pass
     alias = f"cubevis-{kernel_name}"
-    if not kernel_name.startswith("cubevis-") and known(alias):
+    # A setup kernel whose own name starts with cubevis- (``cubevis-devel``)
+    # has the Jupyter kernel cubevis-cubevis-devel (Darrell, 2026-12-08).
+    if (kernel_name in setup_kernels or not kernel_name.startswith("cubevis-")) \
+            and known(alias):
         log.info("kernel_name=%r: Jupyter kernel %s (python -m cubevis.setup)", kernel_name, alias)
         return alias
     if kernel_name in setup_kernels:

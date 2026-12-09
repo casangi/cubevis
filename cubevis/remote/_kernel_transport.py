@@ -67,7 +67,9 @@ from typing import TYPE_CHECKING, Any, Callable, Dict, Optional
 from uuid import uuid4
 
 from cubevis.bokeh.transport import TransportBase
+from cubevis.bokeh.transport._low_level_transport import TransportNotConnectedError
 from cubevis.utils import remote_deserialize, remote_serialize
+from . import _tasks
 
 if TYPE_CHECKING:
     from jupyter_client.asynchronous.client import AsyncKernelClient
@@ -117,6 +119,43 @@ def _restore_pre_encoded(obj, buffers, depth=0):
             return {_PRE: bytes(b).decode("utf-8")}
         return {k: _restore_pre_encoded(v, buffers, depth + 1) for k, v in obj.items()}
     return obj
+
+
+#: How long ``KernelClientTransport.run`` keeps trying while every read of
+#: iopub fails (a closed socket or context) before it gives up and the link
+#: is reported lost (transport review RK-5).  Between failed reads it waits
+#: 0.05 s, doubling to at most ``_IOPUB_BACKOFF_MAX``.
+IOPUB_GIVE_UP = 120.0
+_IOPUB_BACKOFF_MAX = 2.0
+
+
+def own_session_client(km):
+    """A client of *km* with a Session of its own (same key).
+
+    ``km.client()`` hands every client the manager's one Session, and a
+    Session rejects a message whose signature it has already seen (its
+    replay check, ``digest_history``).  Every iopub message reaches every
+    client, so of two clients sharing it in one process -- two links to the
+    same kernel manager, or a link and a cell run on a second client --
+    only the first to read a message gets it; the other link loses its
+    replies (found for kernel_fingerprint, 2026-11-01; for a second
+    RemoteAppLink on the same kernel, 2026-12, which "Open another MS"
+    (#49) may want)."""
+    from jupyter_client.session import Session
+    ks = km.session
+    return km.client(session=Session(key=ks.key, signature_scheme=ks.signature_scheme,
+                                     username=ks.username))
+
+
+def _undecodable(text, exc: BaseException, where: str):
+    """An envelope that could not be decoded, as ``CommMgr`` routes it
+    (``UNDECODABLE``), or None when not even its routing header can be read
+    (transport review RK-3)."""
+    from ._worker_transport import FrameDecodeError, _routing_header, undecodable_message
+    if isinstance(text, str):
+        text = text.encode("utf-8", errors="replace")
+    header = _routing_header(text) if isinstance(text, (bytes, bytearray)) else None
+    return undecodable_message(FrameDecodeError(f"{type(exc).__name__}: {exc}", header), where)
 
 
 #: P_local-side relay statistics: envelopes received from the kernel, their
@@ -185,6 +224,10 @@ class KernelClientTransport(TransportBase):
         self._callback: Optional[Callable] = None
         self._connected = False
         self._closed = False
+        self._callback_tasks: set = set()     # RK-8: callbacks run off the read loop
+        #: Why the link stopped working, when it did without close() (RK-5):
+        #: the kernel closed the comm, or iopub could not be read.
+        self.lost_reason: Optional[str] = None
 
     async def connect(self) -> None:
         if not self._km.has_kernel:
@@ -196,7 +239,7 @@ class KernelClientTransport(TransportBase):
                 f"kernel for {self._comm_mgr_id}"
             )
 
-        self._client = self._km.client()
+        self._client = own_session_client(self._km)
         self._client.start_channels()
         await self._client.wait_for_ready(timeout=self._ready_timeout)
 
@@ -256,7 +299,8 @@ class KernelClientTransport(TransportBase):
 
     async def send_message(self, message: Dict[str, Any]) -> None:
         if not self.is_connected() or self._client is None:
-            raise RuntimeError("KernelClientTransport: not connected")
+            raise TransportNotConnectedError("KernelClientTransport: not connected"
+                                             + (f" ({self.lost_reason})" if self.lost_reason else ""))
 
         msg = self._client.session.msg(
             "comm_msg",
@@ -264,7 +308,7 @@ class KernelClientTransport(TransportBase):
         )
         self._client.shell_channel.send(msg)
 
-    async def run(self) -> None:
+    async def run(self) -> Optional[str]:
         """
         Poll iopub for comm_msg traffic addressed to our comm_id.
 
@@ -274,15 +318,28 @@ class KernelClientTransport(TransportBase):
         side rather than blocking forever, matching the same "keep the
         loop alive, check a flag" shape WebSocketTransport/CommsTransport
         already use.
+
+        Returns None after ``close()``, or the reason the link stopped
+        working otherwise (also kept in ``lost_reason``; RK-5): the kernel
+        closed the comm, or iopub could not be read for ``IOPUB_GIVE_UP``
+        seconds.  ``RemoteAppLink`` watches this task and fails what is
+        waiting with that reason (RK-4).  Failed reads back off instead of
+        spinning, and are logged once, then about once a minute.
+        Callbacks run as tasks (RK-8), so this loop keeps reading while a
+        reply's callback runs.
         """
         if self._client is None:
             raise RuntimeError("KernelClientTransport.run: connect() was not called")
 
+        errors_since: Optional[float] = None
+        errors = 0
+        last_said = 0.0
         while not self._closed:
             client = self._client
             try:
                 msg = await client.get_iopub_msg(timeout=0.5)
             except Empty:
+                errors_since = None
                 continue
             except asyncio.CancelledError:
                 # stop_channels() on a client renew_client replaced cancels
@@ -292,11 +349,29 @@ class KernelClientTransport(TransportBase):
                         and not (task is not None and task.cancelling())):
                     continue
                 raise
-            except Exception:
+            except Exception as exc:
                 if client is not self._client:
+                    errors_since = None
                     continue                  # replaced under it (renew_client)
-                logger.exception("KernelClientTransport.run: error reading iopub")
+                now = time.monotonic()
+                if errors_since is None:
+                    errors_since, errors, last_said = now, 0, now
+                    logger.exception("KernelClientTransport.run: error reading iopub")
+                errors += 1
+                if now - errors_since >= IOPUB_GIVE_UP:
+                    self._connected = False
+                    self.lost_reason = (f"reading from the kernel failed for "
+                                        f"{now - errors_since:.0f} s ({errors} tries): "
+                                        f"{type(exc).__name__}: {exc}")
+                    return self.lost_reason
+                if now - last_said >= 60.0:
+                    last_said = now
+                    logger.warning(f"KernelClientTransport.run: reading iopub still fails "
+                                   f"after {now - errors_since:.0f} s ({errors} tries): "
+                                   f"{type(exc).__name__}: {exc}")
+                await asyncio.sleep(min(_IOPUB_BACKOFF_MAX, 0.05 * 2 ** min(errors, 6)))
                 continue
+            errors_since = None
 
             if msg.get("msg_type") not in ("comm_msg", "comm_close"):
                 continue
@@ -304,9 +379,14 @@ class KernelClientTransport(TransportBase):
             if content.get("comm_id") != self._comm_id:
                 continue
             if msg["msg_type"] == "comm_close":
-                logger.debug(f"KernelClientTransport.run: peer closed comm {self._comm_id}")
+                # Nothing more will come on this comm: say so, rather than
+                # leave every waiting and later request to time out (RK-5).
+                logger.warning(f"KernelClientTransport.run: the kernel closed comm "
+                               f"{self._comm_id}")
                 self._connected = False
-                continue
+                self.lost_reason = "the remote kernel closed the connection (its comm)"
+                await _tasks.drain(self._callback_tasks)
+                return self.lost_reason
 
             envelope = content.get("data", {}).get("envelope")
             if envelope is None:
@@ -320,15 +400,22 @@ class KernelClientTransport(TransportBase):
                 if bufs:
                     inner = _restore_pre_encoded(inner, bufs)
                     CLIENT_STATS["bytes_in"] += sum(len(b) for b in bufs)
-            except Exception:
-                logger.exception("KernelClientTransport.run: deserialize failed")
-                continue
+            except Exception as exc:
+                # Answer the request it replies to with the error (RK-3).
+                inner = _undecodable(envelope, exc, "this process")
+                logger.error(f"KernelClientTransport.run: a reply could not be decoded "
+                             f"({type(exc).__name__}: {exc}); "
+                             + ("its request gets the error" if inner else "dropped"))
+                if inner is None:
+                    continue
             CLIENT_STATS["decode_s"] += time.perf_counter() - t0
             CLIENT_STATS["frames_in"] += 1
             CLIENT_STATS["bytes_in"] += len(envelope)
 
             if self._callback is not None:
-                await self._callback(inner)
+                _tasks.dispatch(self._callback_tasks, self._callback(inner), inner,
+                                owner="KernelClientTransport")
+        return None
 
     async def close(self) -> None:
         if self._closed:
@@ -410,6 +497,11 @@ class KernelCommTransport(TransportBase):
         self._comm = None  # the comm.BaseComm/ipykernel.comm.Comm opened by the peer
         self._open_event = asyncio.Event()
         self._open_timeout = open_timeout
+        self._callback_tasks: set = set()     # RK-4: dispatched callbacks, kept
+        #: Told 'ready' when a peer opens the comm and 'lost' when the
+        #: current one closes (CommMgr._on_comms_frontend; RK-6): set by
+        #: CommMgr.initialize(), or by ensure_remote_worker.
+        self.on_frontend: Optional[Callable[[str], None]] = None
 
     async def connect(self) -> None:
         # See the module docstring's isolation note -- this is the one
@@ -443,12 +535,27 @@ class KernelCommTransport(TransportBase):
         self._connected = True
 
     def _on_comm_open(self, kernel_comm, open_msg: Dict[str, Any]) -> None:
-        """Called by the kernel's comm_manager when the peer opens our target."""
+        """Called by the kernel's comm_manager when the peer opens our target
+        (the first P_local, or one reattaching).
+
+        Marks the transport connected (RK-6): ``ensure_remote_worker``
+        never calls ``connect()``, so before 2026-12 ``is_connected()`` was
+        always False in the real bootstrap path, and a message this side
+        sent on its own (not a reply) was held forever.  What is held is
+        sent now (``on_frontend('ready')``)."""
         kernel_comm.on_msg(self._on_comm_msg)
-        kernel_comm.on_close(self._on_comm_close)
+        # Bound to this comm: the close of a comm a reattach has replaced
+        # must not mark the new one disconnected.
+        kernel_comm.on_close(lambda msg, _c=kernel_comm: self._on_comm_close(msg, _c))
         self._comm = kernel_comm
+        self._connected = True
         self._open_event.set()
         logger.debug(f"KernelCommTransport._on_comm_open: comm opened for {self._comm_mgr_id}")
+        if self.on_frontend is not None:
+            try:
+                self.on_frontend('ready')
+            except Exception:                            # noqa: BLE001
+                logger.exception("KernelCommTransport._on_comm_open: flushing held messages failed")
 
     def _on_comm_msg(self, msg: Dict[str, Any]) -> None:
         envelope = msg.get("content", {}).get("data", {}).get("envelope")
@@ -457,22 +564,39 @@ class KernelCommTransport(TransportBase):
             return
         try:
             inner = remote_deserialize(envelope)
-        except Exception:
-            logger.exception("KernelCommTransport._on_comm_msg: deserialize failed")
-            return
+        except Exception as exc:
+            # Answer the request with the error instead of letting it
+            # time out (RK-3).
+            inner = _undecodable(envelope, exc, "the remote kernel")
+            logger.error(f"KernelCommTransport._on_comm_msg: a request could not be decoded "
+                         f"({type(exc).__name__}: {exc}); "
+                         + ("answering it with the error" if inner else "dropped"))
+            if inner is None:
+                return
         if self._callback is not None:
-            asyncio.ensure_future(self._callback(inner))
+            # Kept, and its failure logged (RK-4).
+            _tasks.dispatch(self._callback_tasks, self._callback(inner), inner,
+                            owner="KernelCommTransport")
 
-    def _on_comm_close(self, msg: Dict[str, Any]) -> None:
+    def _on_comm_close(self, msg: Dict[str, Any], kernel_comm=None) -> None:
+        if kernel_comm is not None and kernel_comm is not self._comm:
+            logger.debug(f"KernelCommTransport._on_comm_close: an earlier comm closed "
+                         f"({self._comm_mgr_id}); the current one stays")
+            return
         logger.debug(f"KernelCommTransport._on_comm_close: peer closed {self._comm_mgr_id}")
         self._connected = False
+        if self.on_frontend is not None:
+            try:
+                self.on_frontend('lost')
+            except Exception:                            # noqa: BLE001
+                logger.exception("KernelCommTransport._on_comm_close: on_frontend failed")
 
     def set_message_callback(self, callback: Callable[[Dict[str, Any]], None]) -> None:
         self._callback = callback
 
     async def send_message(self, message: Dict[str, Any]) -> None:
         if self._comm is None:
-            raise RuntimeError("KernelCommTransport: no comm open yet")
+            raise TransportNotConnectedError("KernelCommTransport: no comm open yet")
         t0 = time.perf_counter()
         buffers: list = []
         message = _extract_pre_encoded(message, buffers)

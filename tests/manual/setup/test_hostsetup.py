@@ -152,6 +152,13 @@ def test_visplot_takes_a_setup_kernels_own_name(tmp_path, monkeypatch):
         V._resolve_kernel_name("tw")
     with pytest.raises(ValueError, match="set up with cubevis: tw"):
         V._resolve_kernel_name("nope")
+    # A setup kernel named cubevis-...: its Jupyter kernel is cubevis-cubevis-...
+    st.add_kernel("cubevis-devel", environment="e")
+    S.save(st)
+    d2 = d.parent / "cubevis-cubevis-devel"
+    d2.mkdir()
+    (d2 / "kernel.json").write_text((d / "kernel.json").read_text())
+    assert V._resolve_kernel_name("cubevis-devel") == "cubevis-cubevis-devel"
 
 
 def test_defaults_come_from_the_users_ssh_configuration(ctx, tmp_path, monkeypatch):
@@ -809,7 +816,9 @@ def test_adding_waits_and_checks_the_environment_again(ctx, release, monkeypatch
         return {"ok": True, "status": {"state": "ok", "step": "done"}}
     monkeypatch.setattr(H.envmake, "call", call)
     prefix = "/opt/c/envs/cubevis-1.0.97"
-    marker = dict(MARKER, iclean=True, casa_site_config=f"{prefix}/{H.capabilities.SITE_CONFIG_FILE}")
+    data = {"dir": f"{prefix}/{H.capabilities.DATA_DIR}", "at": "2026-12-09T10:00:00",
+            "versions": {"casarundata": {"version": "casarundata-2026.12.1-001.tar.gz"}}}
+    marker = dict(MARKER, iclean=True, casa_data=data)
     check = {"python": "3.12.3", "prefix": prefix, "versions": {"cubevis": "1.0.97", "ipykernel": "6"},
              "kernel": True, "visplot": True, "iclean": True, "errors": {}, "fingerprint": "FP-HERE"}
     monkeypatch.setattr(H, "discover_step", lambda c, node, paths, only=False, python3=None: {
@@ -821,12 +830,15 @@ def test_adding_waits_and_checks_the_environment_again(ctx, release, monkeypatch
     assert H.add_to_environment(c, node, _rep(), "e", iclean=True, casa_data=True)
     add = seen[0]
     assert add["action"] == "add" and add["prefix"] == prefix
-    assert add["spec"] == "cubevis[visplot,iclean]==1.0.97 casadata"
-    assert add["site_config"]["file"] == H.capabilities.SITE_CONFIG_FILE
-    assert add["marker_update"] == {"iclean": True, "casa_site_config": marker["casa_site_config"]}
+    assert add["spec"] == "cubevis[visplot,iclean]==1.0.97"            # casadata: no more
+    assert add["casa_data"] == H.envmake.casa_data_job(prefix) and add["update"] is False
+    assert add["marker_update"] == {"iclean": True}
     assert seen[1] == dict(seen[1], action="status", name="cubevis-1.0.97")
     e = c.st.section("environments")["e"]
-    assert e["iclean"] is True and e["casa_site_config"] == marker["casa_site_config"]
+    assert e["iclean"] is True and H.env_casa_data(e) == data
+    seen.clear()
+    assert H.add_to_environment(c, node, _rep(), "e", casa_data=True)  # update-data
+    assert seen[0]["spec"] == "" and seen[0]["update"] is True
 
 
 def _kernel(c, node, data, **env_fields):
@@ -877,23 +889,41 @@ def test_no_data_gets_a_private_copy_in_setups_environment_only(ctx, release, mo
     c.st.section("environments")["e"]["marker"] = None
     H.casa_data_step(c, node, "k", _rep(), "node1")
     out = " ".join(c.ui.out.getvalue().split())
-    assert added == [] and "Its environment is yours: install casadata there" in out
+    assert added == [] and "Its environment is yours: download CASA's data there with casaconfig" in out
 
 
 def test_a_private_copy_overridden_by_your_configuration_is_said(ctx, release, monkeypatch):
     prefix = "/opt/c/envs/cubevis-1.0.97"
+    d = f"{prefix}/{H.capabilities.DATA_DIR}"
+    vers = {"casarundata": {"version": "casarundata-2026.12.1-001.tar.gz"},
+            "measures": {"version": "WSRT_Measures_20261209-160001.ztar"}}
+    c = ctx(via_login="n", user="jo")
+    node = _node(c)
+    _kernel(c, node, {"ready": True, "measurespath": d, "setup_copy": d, "versions": vers,
+                      "files": ["/home/jo/.casa/config.py"]},
+            marker=dict(MARKER, casa_data={"dir": d, "versions": vers}))
+    H.casa_data_step(c, node, "k", _rep(), "node1")
+    out = " ".join(c.ui.out.getvalue().split())
+    assert ("kernel k: CASA's data is the environment's own copy (casarundata 2026.12.1-001, "
+            "measures 20261209-160001); python -m cubevis.setup update-data node1") in out
+    k = c.st.section("kernels")["k"]
+    k["env"] = {H.capabilities.DATA_VAR: ""}
+    k["casa_data"] = {"ready": True, "measurespath": "/home/jo/data"}
+    H.casa_data_step(c, node, "k", _rep(), "node1")
+    out = " ".join(c.ui.out.getvalue().split())
+    assert "not the environment's own copy -- its variables set CUBEVIS_CASA_DATA" in out
+
+
+def test_casadata_of_an_earlier_setup_is_said_with_what_replaces_it(ctx, release, monkeypatch):
+    prefix = "/opt/c/envs/cubevis-1.0.97"
     site = f"{prefix}/{H.capabilities.SITE_CONFIG_FILE}"
     c = ctx(via_login="n", user="jo")
     node = _node(c)
-    _kernel(c, node, {"ready": True, "measurespath": f"{prefix}/lib/python3.12/site-packages/casadata/__data__",
-                      "files": [site]}, casa_site_config=site)
-    H.casa_data_step(c, node, "k", _rep(), "node1")
-    assert "kernel k: CASA's data is the environment's own copy" in c.ui.out.getvalue()
-    c.st.section("kernels")["k"]["casa_data"] = {
-        "ready": True, "measurespath": "/home/jo/data", "files": [site, "/home/jo/.casa/config.py"]}
+    _kernel(c, node, {"ready": True, "measurespath": "/x"}, casa_site_config=site)
     H.casa_data_step(c, node, "k", _rep(), "node1")
     out = " ".join(c.ui.out.getvalue().split())
-    assert "not the environment's own copy" in out and "~/.casa/config.py sets it" in out
+    assert "the casadata package an earlier setup installed" in out
+    assert "python -m cubevis.setup update-data node1 gives the environment current data" in out
 
 
 def test_the_launcher_test_records_what_the_kernel_runs(ctx, monkeypatch):
@@ -1087,3 +1117,104 @@ def test_help_lists_every_command():
     for line in ("python -m cubevis.setup kernel NAME [--workdir DIR] [--env VARS] [--environment ENV]",
                  "python -m cubevis.setup HOST --kernel NAME", "python -m cubevis.setup status"):
         assert line in text, text
+
+
+def test_kernel_names_without_cubevis_in_front(ctx):
+    assert H.new_kernel_name_problem("cubevis-devel") and H.new_kernel_name_problem("Cubevis")
+    assert H.new_kernel_name_problem("zuul06-visplot") is None
+    c = ctx()
+    n = {"cluster": None}
+    assert H.default_kernel_name(c.st, n, "zuul06", "/home/jo/cubevis-tests") == "tests"
+    assert H.default_kernel_name(c.st, n, "zuul06", "/home/jo/cubevis") == "zuul06"
+
+
+# --------------------------------------------------------------------------
+# update-data: CASA's data brought to the newest when asked (notes section 85)
+# --------------------------------------------------------------------------
+
+OLD = {"casarundata": {"version": "casarundata-2026.6.1-001.tar.gz"},
+       "measures": {"version": "WSRT_Measures_20260601-160001.ztar"}}
+NEW = {"casarundata": {"version": "casarundata-2026.12.1-001.tar.gz"},
+       "measures": {"version": "WSRT_Measures_20261209-160001.ztar"}}
+
+
+def _data_rig(ctx, monkeypatch, marker):
+    prefix = "/opt/c/envs/cubevis-1.0.97"
+    c = ctx(via_login="n", user="jo")
+    node = _node(c)
+    e = _env(c, node, marker=marker, iclean=True, checked_on=node)
+    c.st.add_kernel("k", environment="e")
+    cand = {"python": f"{prefix}/bin/python", "prefix": prefix, "kind": "conda", "marker": marker,
+            "check": None}
+    monkeypatch.setattr(H, "local_steps", lambda c: True)
+    monkeypatch.setattr(H, "hop_steps", lambda c, net, node: True)
+    monkeypatch.setattr(H, "discover_step", lambda c, node, paths=(), only=False, python3=None:
+                        _rep(envs=[cand]))
+    monkeypatch.setattr(H, "local_fingerprint", lambda c: "FP")
+    added, tested = [], []
+
+    def add(c, node, rep, env, **kw):
+        added.append((env, kw))
+        m = dict(c.st.section("environments")[env]["marker"])
+        m["casa_data"] = {"dir": f"{prefix}/{H.capabilities.DATA_DIR}", "versions": NEW}
+        c.st.section("environments")[env]["marker"] = m
+        return True
+    monkeypatch.setattr(H, "add_to_environment", add)
+    monkeypatch.setattr(H, "write_and_test", lambda c, node, name, rep, h: tested.append(name) or (True, "ok"))
+    return c, node, e, added, tested
+
+
+def test_update_data_brings_setups_copies_to_the_newest(ctx, release, monkeypatch):
+    marker = dict(MARKER, casa_data={"dir": "/opt/c/envs/cubevis-1.0.97/" + H.capabilities.DATA_DIR,
+                                     "versions": OLD})
+    c, node, e, added, tested = _data_rig(ctx, monkeypatch, marker)
+    assert H._data_nodes(c.st) == [node]
+    assert H.cmd_update_data(c, None, local=False) == 0
+    out = " ".join(c.ui.out.getvalue().split())
+    assert added == [("e", {"casa_data": True})] and tested == ["k"]
+    assert "/opt/c/envs/cubevis-1.0.97: casarundata 2026.6.1-001, measures 20260601-160001" in out
+    assert "casarundata 2026.6.1-001, measures 20260601-160001" in out
+    assert "now casarundata 2026.12.1-001, measures 20261209-160001" in out
+    assert "restart them for the new" in out
+
+
+def test_update_data_replaces_an_earlier_casadata_copy(ctx, release, monkeypatch):
+    marker = dict(MARKER, casa_site_config="/opt/c/envs/cubevis-1.0.97/" + H.capabilities.SITE_CONFIG_FILE)
+    c, node, e, added, tested = _data_rig(ctx, monkeypatch, marker)
+    e["casa_site_config"] = marker["casa_site_config"]
+    assert H.update_data_on(c, "node1.example.org") == 0
+    out = " ".join(c.ui.out.getvalue().split())
+    assert "the casadata package of an earlier setup (old, never updated)" in out
+    assert added and tested == ["k"] and e["casa_data_choice"] == "private"
+
+
+def test_this_computers_data_is_updated_only_when_asked(ctx, monkeypatch):
+    from cubevis.setup import localdata
+    seen = []
+    monkeypatch.setattr(localdata, "report", lambda: seen.append("report") or {
+        "casaconfig": True, "measurespath": "/home/jo/.casa/data", "versions": OLD, "updatable": True})
+    monkeypatch.setattr(localdata, "update", lambda path: seen.append(path) or (True, NEW))
+    c = ctx(via_login="n", user="jo")
+    assert H.update_local_data(c, False) == 0 and seen == []            # --no-local
+    assert H.update_local_data(c, None) == 0 and seen == ["report"]     # asked: No by default
+    assert "Bring it to the newest? [y/N]" in c.ui.out.getvalue()
+    seen.clear()
+    assert H.update_local_data(c, True) == 0 and seen == ["report", "/home/jo/.casa/data"]
+    assert "this computer's CASA data is casarundata 2026.12.1-001" in " ".join(c.ui.out.getvalue().split())
+    monkeypatch.setattr(localdata, "report", lambda: {
+        "casaconfig": True, "measurespath": "/home/casa/data", "why": "it belongs to someone else"})
+    seen.clear()
+    assert H.update_local_data(c, True) == 1 and seen == []
+    assert "not updated by setup: it belongs to someone else" in " ".join(c.ui.out.getvalue().split())
+
+
+def test_update_data_on_the_command_line(tmp_path, monkeypatch):
+    from cubevis.setup import __main__ as M
+    monkeypatch.setenv("XDG_CONFIG_HOME", str(tmp_path))
+    seen = []
+    monkeypatch.setattr(H, "cmd_update_data", lambda c, target, local: seen.append((target, local)) or 0)
+    assert M.main(["update-data"]) == 0
+    assert M.main(["update-data", "zuul06", "--local"]) == 0
+    assert M.main(["update-data", "local"]) == 0
+    assert M.main(["update-data", "--no-local"]) == 0
+    assert seen == [(None, None), ("zuul06", True), ("local", None), (None, False)]

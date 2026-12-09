@@ -120,3 +120,6 @@ cubevis/__version__.py
 
 # Sphinx output (cd docs && make html)
 docs/build/
+
+# pdm-backend build staging (pdm build, setup HOST --devel)
+.pdm-build/

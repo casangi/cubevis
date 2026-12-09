@@ -352,3 +352,77 @@ def test_add_never_touches_an_environment_that_is_not_setups(node):
     r = _add(node, str(mine), install_shell="touch \"$PREFIX/touched\"")
     assert not r["ok"] and "not made by cubevis setup" in r["error"]
     assert not (mine / "touched").exists()
+
+
+# ---------------------------------------------------------------------- #
+# --devel: the development environment, its wheel, updates in place      #
+# ---------------------------------------------------------------------- #
+
+def test_the_development_environment_names_and_pip_runs():
+    assert E.devel_names("datolite")[:2] == ["cubevis-devel-datolite", "cubevis-devel-datolite-2"]
+    assert E.devel_names("my mac")[0] == "cubevis-devel-my-mac"
+    assert E.wheel_spec("/w/cubevis-1.1.9-py3-none-any.whl") == "/w/cubevis-1.1.9-py3-none-any.whl[visplot]"
+    assert E.wheel_spec("/w/c.whl", iclean=True) == "/w/c.whl[visplot,iclean]"
+    # From PyPI: one upgrade; from a wheel: with dependencies, then the
+    # wheel alone again, forced (a rebuilt checkout keeps its version).
+    assert E.update_pip("1.1.9") == [["cubevis[visplot]==1.1.9"]]
+    assert E.update_pip("1.1.9", wheel="/w/c.whl") == [["/w/c.whl[visplot]"],
+                                                      ["--no-deps", "--force-reinstall", "/w/c.whl"]]
+
+
+def _put(node, data=b"PK wheel bytes", **extra):
+    import base64
+    import hashlib
+    req = dict(dir="cubevis-devel-gui1", file="cubevis-1.1.9-py3-none-any.whl",
+               sha256=hashlib.sha256(data).hexdigest(), data=base64.b64encode(data).decode())
+    req.update(extra)
+    return node.call("put", **req)
+
+
+def test_put_writes_one_wheel_per_environment_and_checks_it(node):
+    r = _put(node)
+    assert r["ok"], r
+    path = r["path"]
+    assert path == f"{node.config_dir}/wheels/cubevis-devel-gui1/cubevis-1.1.9-py3-none-any.whl"
+    assert open(path, "rb").read() == b"PK wheel bytes" and r["size"] == 14
+    # Another wheel replaces it (the directory holds the latest only).
+    r = _put(node, b"newer", file="cubevis-1.1.10.dev1-py3-none-any.whl")
+    assert r["ok"] and os.listdir(os.path.dirname(path)) == ["cubevis-1.1.10.dev1-py3-none-any.whl"]
+    # Damaged on the way, or a name that leaves the directory: refused.
+    r = _put(node, sha256="0" * 64)
+    assert not r["ok"] and "damaged" in r["error"]
+    assert not _put(node, dir="..")["ok"] and not _put(node, file="../x.whl")["ok"]
+
+
+def test_the_wheel_install_runs_each_pip_in_turn(node):
+    """``pip`` (a list of runs) replaces the one ``pip install SPEC``; a run
+    that fails stops the rest (the fake's venv has no pip: the first fails)."""
+    r = node.start(name="cubevis-devel-gui1", prefix=f"{node.envs_dir}/cubevis-devel-gui1",
+                   spec="/w/c.whl[visplot]", pip=[["/w/c.whl[visplot]"], ["--no-deps", "/w/c.whl"]],
+                   marker_update={"devel": True, "source": "devel"})
+    assert r["ok"], r
+    st = node.wait("cubevis-devel-gui1")
+    assert st["state"] == "failed" and st["done"] == ["create"]
+    log = open(st["log"]).read()
+    assert "-m pip install /w/c.whl[visplot]\n" in log and "--no-deps" not in log
+
+
+def test_an_update_in_place_rewrites_the_marker_and_says_so(node):
+    name, prefix = "cubevis-devel-gui1", f"{node.envs_dir}/cubevis-devel-gui1"
+    node.start(name=name, prefix=prefix, spec="/w/a.whl[visplot]", version="1.1.9.dev1",
+               install_shell="true", marker_update={"devel": True, "source": "devel"})
+    assert node.wait(name)["state"] == "ok"
+    m = json.load(open(f"{prefix}/{E.MARKER_FILE}"))
+    assert m["devel"] is True and m["version"] == "1.1.9.dev1" and "updated" not in m
+    r = node.call("add", prefix=prefix, update=True, spec="/w/b.whl[visplot]", version="1.1.9.dev2",
+                  pip=E.update_pip("1.1.9.dev2", wheel="/w/b.whl"), setup={"host": "gui1"},
+                  marker_update={"version": "1.1.9.dev2", "spec": "/w/b.whl[visplot]"},
+                  install_shell='echo updated > "$PREFIX/updated"')
+    assert r["ok"] and r["started"], r
+    st = node.wait(name)
+    assert st["state"] == "ok", st
+    m = json.load(open(f"{prefix}/{E.MARKER_FILE}"))
+    assert m["version"] == "1.1.9.dev2" and m["spec"] == "/w/b.whl[visplot]" and m["devel"] is True
+    assert [u["spec"] for u in m["updated"]] == ["/w/b.whl[visplot]"] and "added" not in m
+    assert open(f"{prefix}/updated").read().strip() == "updated"
+    assert open(st["log"]).read().count("create -y -p") == 1          # not made again

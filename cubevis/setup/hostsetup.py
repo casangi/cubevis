@@ -45,7 +45,12 @@ A development install here (a checkout, or a version not on PyPI) is served by
 a release from PyPI when its kernel-side code is that release's
 (``same_release``); otherwise setup says how to make an environment there
 (``development_advice``) -- copying code to the node (``--sync-checkout``,
-``--wheel``) was removed on 2026-11-02 (notes section 50).
+``--wheel``) was removed on 2026-11-02 (notes section 50).  ``--devel``
+(2026-12-08, notes section 83) builds a wheel of the checkout here
+(``devel``), copies it there and installs it in this computer's
+development environment, ``cubevis-devel-<computer>`` (``devel_step``):
+made once from the wheel, then updated in place by each ``--devel`` --
+the one environment of setup's that changes; releases' stay as made.
 
 ``--kernel NAME`` adds (or changes) one kernel for a host already set up,
 without the environment questions.  Run again without it, setup checks the
@@ -61,7 +66,7 @@ import re
 import time
 from typing import Optional
 
-from . import host_dir, host_id, launcher, envs, envmake, checkout, capabilities
+from . import host_dir, host_id, launcher, envs, envmake, checkout, capabilities, devel
 from . import remote as R
 from . import state as S
 from .steps import (Ctx, account_name, first_jump, hop_steps, inside_step, local_steps,
@@ -644,7 +649,11 @@ def development_advice(c: Ctx, node: str) -> str:
     root = checkout.checkout_root()
     what = (f"this checkout ({root}) -- a clone of the same commit, or a copy --" if root
             else "the same cubevis")
-    return (f"To use it on {node}, put {what} where {node} sees it, install it in an "
+    devel_text = (f"To use it on {node}, run python -m cubevis.setup {host_text} --devel: setup "
+                  "builds a wheel of this checkout and installs it in its development environment "
+                  f"there (made once, then updated in place by each --devel). Or put "
+                  if root else f"To use it on {node}, put ")
+    return (devel_text + f"{what} where {node} sees it, install it in an "
             f"environment there (pip install -e DIR in a conda environment of yours), and run "
             f"python -m cubevis.setup {host_text} again: setup finds the environment by its "
             "kernel-side code.  To use a different environment anyway, set "
@@ -799,7 +808,8 @@ def envmake_log(config_dir: str, name: str) -> str:
     return posixpath.join(config_dir, "make", name + ".log")
 
 
-def offer_creation(c: Ctx, node: str, rep: dict, forced: bool = False) -> Optional[tuple]:
+def offer_creation(c: Ctx, node: str, rep: dict, forced: bool = False,
+                   wheel: Optional[dict] = None) -> Optional[tuple]:
     """Make setup's own environment on *node* (``envmake``): where, how big,
     asked once; then made in the background and waited for.  Continues one
     already being made, or one that stopped (it goes on from the step it
@@ -807,15 +817,18 @@ def offer_creation(c: Ctx, node: str, rep: dict, forced: bool = False) -> Option
     why)``, checked, or None when none was made (the reason has been said).
 
     From PyPI: this cubevis's version, or -- for a development install here
-    -- the release with the same kernel-side code (``same_release``)."""
+    -- the release with the same kernel-side code (``same_release``).  From
+    *wheel* (``--devel``: ``devel.local_wheel``): this computer's
+    development environment, ``cubevis-devel-<computer>``, made from the
+    wheel built here (copied there first)."""
     ui = c.ui
     test_install = os.environ.get("CUBEVIS_SETUP_TEST_INSTALL")
     dev, _why = local_is_development()
     tool = envmake.pick_tool(rep.get("tools"))
     # A checkout whose kernel-side code is that of its nearest release: the
     # release from PyPI is the same code (no copy needed).
-    same = same_release(c) if dev and not test_install else None
-    if (dev and not test_install and not same) or tool is None:
+    same = same_release(c) if dev and not test_install and wheel is None else None
+    if (dev and not test_install and not same and wheel is None) or tool is None:
         no_environment_advice(c, node, rep, asked=forced)
         return None
     import sys
@@ -825,13 +838,20 @@ def offer_creation(c: Ctx, node: str, rep: dict, forced: bool = False) -> Option
     py = f"{sys.version_info[0]}.{sys.version_info[1]}"
     v = same or v
     names = envmake.candidate_names(v)
+    if wheel is not None:
+        v = wheel["version"]
+        names = envmake.devel_names(host_id())
 
     def what(spec_text):
+        if wheel is not None:
+            return (f"cubevis {v} from a wheel of this checkout ({wheel['path'].name}, "
+                    f"copied there)")
         return (f"cubevis {v} ({spec_text}, from PyPI"
                 + (f"; this checkout ({local_version()}) has the same kernel-side code"
                    if same else "") + ")")
 
     spec_text = envmake.spec(v)
+    iclean = False
     alias, python3, config_dir = _node_access(c, node, rep)
     dirs = list((rep.get("envs_dirs") or {}).get(tool["path"]) or [])
     if not dirs:        # the tool would not say: next to its own, where conda keeps them
@@ -871,15 +891,25 @@ def offer_creation(c: Ctx, node: str, rep: dict, forced: bool = False) -> Option
     else:
         facts = {d["dir"]: d for d in plan.get("dirs") or []}
         first = facts.get(dirs[0]) or {}
-        ui.heading(f"Making an environment for cubevis {v} on {node}")
-        ui.say(("You asked for one of setup's own. " if forced else
-                f"No environment on {node} has the same kernel-side code as this computer "
-                f"({local_fingerprint(c)}), so ") + "setup makes its own there: a minimal conda "
-               f"environment with Python {py} and {what(spec_text)}, {envmake.EXPECTED_SIZE}. "
-               f"It is made in the background on {node}, so closing the laptop does not lose it; "
-               "setup only adds to it afterwards, when you ask (a later cubevis gets a new one), "
-               "and never touches your own environments.")
+        if wheel is not None:
+            ui.heading(f"Making this computer's development environment on {node}")
+            ui.say(f"--devel: setup makes its own development environment there, {names[0]}: "
+                   f"a minimal conda environment with Python {py} and {what(spec_text)}, "
+                   f"{envmake.EXPECTED_SIZE}. It is made in the background on {node}, so closing "
+                   "the laptop does not lose it. Unlike a release's, setup updates it in place "
+                   f"each time you run setup with --devel, in seconds; setup's environments for "
+                   "releases and your own environments are never touched.")
+        else:
+            ui.heading(f"Making an environment for cubevis {v} on {node}")
+            ui.say(("You asked for one of setup's own. " if forced else
+                    f"No environment on {node} has the same kernel-side code as this computer "
+                    f"({local_fingerprint(c)}), so ") + "setup makes its own there: a minimal conda "
+                   f"environment with Python {py} and {what(spec_text)}, {envmake.EXPECTED_SIZE}. "
+                   f"It is made in the background on {node}, so closing the laptop does not lose "
+                   "it; setup only adds to it afterwards, when you ask (a later cubevis gets a new "
+                   "one), and never touches your own environments.")
         if ask_iclean(c, node):
+            iclean = True
             spec_text = envmake.spec(v, iclean=True)
         default = next((d for d in dirs if (facts.get(d) or {}).get("writable")), dirs[0])
         ui.say(f"{os.path.basename(tool['path'])} keeps environments in {rtilde(dirs[0], home)}"
@@ -909,10 +939,25 @@ def offer_creation(c: Ctx, node: str, rep: dict, forced: bool = False) -> Option
         if not ui.ask_yn(f"Make {rtilde(prefix, home)} now?", True, key="make_env"):
             no_environment_advice(c, node, rep, declined=True)
             return None
+    pip = marker_update = None
+    if wheel is not None and not live:
+        # The wheel goes there first (again for a retry: the copy is the
+        # environment's own, replaced each time).
+        if stopped:
+            iclean = "iclean" in (spec_text or "")
+        try:
+            path = devel.put(c, alias, python3, config_dir, name, wheel["path"])
+        except devel.DevelError as exc:
+            ui.fail(str(exc))
+            return None
+        spec_text = envmake.wheel_spec(path, iclean)
+        pip = [[spec_text]]
+        marker_update = {"devel": True, "source": "devel"}
     if not live:
         req = envmake.request("start", config_dir, name=name, prefix=prefix, tool=tool["path"],
                               python=py, spec=spec_text, version=v,
-                              setup={"cubevis": v, "host": host_id()}, install_shell=test_install)
+                              setup={"cubevis": v, "host": host_id()}, install_shell=test_install,
+                              pip=pip, marker_update=marker_update)
         try:
             res = envmake.call(c, alias, python3, req)
         except R.RemoteError as exc:
@@ -963,7 +1008,8 @@ def environment_step(c: Ctx, node: str, rep: dict, reuse: bool) -> Optional[str]
         ui.note(f"no environment on {node} has cubevis")
     for i, (cand, r, usable, why) in enumerate(rows, 1):
         v = (r.get("versions") or {}).get("cubevis")
-        mark = "made by setup, " if cand.get("marker") else ""
+        mark = ("setup's development environment, " if is_devel(cand.get("marker"))
+                else "made by setup, " if cand.get("marker") else "")
         line = (f"{i:>2}. {rtilde(cand['prefix'], home)}  ({mark}cubevis {v or '-'}"
                 f"{', Python ' + r['python'] if r.get('python') else ''}): {why}")
         (ui.ok if usable else ui.fail)(line)
@@ -1328,7 +1374,8 @@ def offer_cleanup(c: Ctx, node: str, rep: dict, host_text: str, keep_python: str
     home = (rep.get("host") or {}).get("home")
     net = c.st.nodes()[node]["network"]
     old = [x for x in own_environments(c, rep, net)
-           if not x["used_by"] and not x["current"] and x["cand"]["python"] != keep_python]
+           if not x["used_by"] and not x["current"] and x["cand"]["python"] != keep_python
+           and not is_devel(x["marker"])]
     if not old:
         return
     ui.heading(f"Older environments setup made on {node}")
@@ -1448,6 +1495,142 @@ def record_environment(c: Ctx, node: str, cand: dict, r: dict) -> str:
         e["casa_site_config"] = cand["marker"]["casa_site_config"]
     st.mark_ok("environments", name)
     return name
+
+
+# --------------------------------------------------------------------------
+# 5c. --devel: this checkout's code, in this computer's development environment
+# --------------------------------------------------------------------------
+
+def is_devel(marker) -> bool:
+    """Whether setup's *marker* is that of a development environment
+    (``--devel``: updated in place, never offered for cleanup)."""
+    return isinstance(marker, dict) and bool(marker.get("devel"))
+
+
+def devel_environment(c: Ctx, rep: dict, net: str) -> Optional[dict]:
+    """This computer's development environment on the node of *rep*
+    (``own_environments``' entry), or None."""
+    for x in own_environments(c, rep, net):
+        if is_devel(x["marker"]) and x["mine"]:
+            return x
+    return None
+
+
+def _merge_candidate(rep: dict, cand: dict) -> None:
+    """*cand* (a fresh look at one environment) in place of its earlier entry
+    in discovery's report *rep*, or added to it."""
+    lst = rep.setdefault("environments", [])
+    for i, old in enumerate(lst):
+        if old.get("prefix") == cand.get("prefix"):
+            lst[i] = cand
+            return
+    lst.append(cand)
+
+
+def devel_step(c: Ctx, node: str, rep: dict) -> bool:
+    """``setup HOST --devel``: this computer's development environment on
+    *node* gets this checkout's kernel-side code -- made from a wheel built
+    here when there is none, updated in place when it has other code, left
+    alone when it has this code.  Then the usual steps choose it like any
+    other environment by its fingerprint (the host's kernels whose code
+    differs are offered the change).  *rep* is updated; False when it
+    could not be done (said why)."""
+    ui, st = c.ui, c.st
+    net = st.nodes()[node]["network"]
+    home = (rep.get("host") or {}).get("home")
+    here = local_fingerprint(c)
+    ui.heading(f"This checkout's code on {node} (--devel)")
+    x = devel_environment(c, rep, net)
+    if x is not None and x["current"]:
+        ui.ok(f"{rtilde(x['cand']['prefix'], home)} (this computer's development environment) "
+              f"has this checkout's kernel-side code ({here})")
+        return True
+    if x is None and envmake.pick_tool(rep.get("tools")) is None:
+        no_environment_advice(c, node, rep)
+        return False
+    try:
+        wheel = devel.local_wheel(c, here)
+    except devel.DevelError as exc:
+        ui.fail(str(exc))
+        return False
+    if x is None:
+        row = offer_creation(c, node, rep, wheel=wheel)
+        if row is None:
+            return False
+        _merge_candidate(rep, row[0])
+        return bool(row[2])
+    return update_devel(c, node, rep, x, wheel)
+
+
+def update_devel(c: Ctx, node: str, rep: dict, x: dict, wheel: dict) -> bool:
+    """Install *wheel* in this computer's development environment *x* in
+    place (``envmake`` add, as an update): the wheel copied there, pip run
+    in the background and waited for, the environment checked again."""
+    ui, st = c.ui, c.st
+    home = (rep.get("host") or {}).get("home")
+    here = local_fingerprint(c)
+    prefix, m = x["cand"]["prefix"], x["marker"]
+    there = x["r"].get("fingerprint") or "no kernel-side code"
+    ui.say(f"{rtilde(prefix, home)}, this computer's development environment, has cubevis "
+           f"{m.get('version') or '?'} ({there}); setup updates it in place to this checkout's "
+           f"{wheel['version']} ({here}): the wheel ({devel.size_text(wheel['path'])}) is copied "
+           "there and pip installs it, with any new dependencies.")
+    if x["used_by"]:
+        ui.say(f"Kernels here that use it: {', '.join(x['used_by'])}. One running now keeps the "
+               "code it started with: start it again afterwards.")
+    if not ui.ask_yn("Update it now?", True, key="devel_update"):
+        ui.say("Left as it is.")
+        return False
+    alias, python3, config_dir = _node_access(c, node, rep)
+    name = m.get("name") or posixpath.basename(prefix.rstrip("/"))
+    try:
+        path = devel.put(c, alias, python3, config_dir, name, wheel["path"])
+    except devel.DevelError as exc:
+        ui.fail(str(exc))
+        return False
+    iclean = bool(m.get("iclean"))
+    spec_text = envmake.wheel_spec(path, iclean)
+    req = envmake.request(
+        "add", config_dir, prefix=prefix, update=True, spec=spec_text,
+        pip=envmake.update_pip(wheel["version"], iclean, wheel=path), version=wheel["version"],
+        step="installing this checkout's cubevis (pip)",
+        marker_update={"version": wheel["version"], "spec": spec_text},
+        setup={"cubevis": local_version(), "host": host_id()},
+        install_shell=os.environ.get("CUBEVIS_SETUP_TEST_INSTALL"))
+    try:
+        res = envmake.call(c, alias, python3, req)
+    except R.RemoteError as exc:
+        res = {"ok": False, "error": str(exc)}
+    if not res.get("ok"):
+        ui.fail(f"cannot update {rtilde(prefix, home)} on {node}: {res.get('error')}")
+        return False
+    ui.record_change("updating environment", f"{node}:{rtilde(prefix, home)}: cubevis "
+                     f"{wheel['version']} from this checkout (in the background; log "
+                     f"{rtilde(envmake_log(config_dir, name), home)})")
+    js = wait_for_job(c, node, rep, name)
+    if js is None:
+        return False
+    if js["state"] != "ok":
+        ui.fail(f"{rtilde(prefix, home)} could not be updated: {js.get('error')}")
+        for line in ([js["reason"]] if js.get("reason") else (js.get("log_tail") or [])[-8:]):
+            ui._p("    " + line)
+        ui.say(f"Its log is {rtilde(js.get('log'), home)} on {node}. Run this again to try again.")
+        return False
+    more = discover_step(c, node, [prefix], only=True, python3=rep.get("python_exe"))
+    got = _rows(c, more) if more else []
+    if not got:
+        ui.fail(f"{rtilde(prefix, home)} was updated, but it cannot be checked")
+        return False
+    cand, r, usable, why = got[0]
+    _merge_candidate(rep, cand)
+    if st.find_environment(st.nodes()[node]["network"], cand["python"]):
+        record_environment(c, node, cand, r)
+        c.save()
+    if r.get("fingerprint") != here:
+        ui.fail(f"{rtilde(prefix, home)} was updated, but {why}")
+        return False
+    ui.ok(f"{rtilde(prefix, home)} has this checkout's code: cubevis {wheel['version']} ({here})")
+    return True
 
 
 # --------------------------------------------------------------------------
@@ -1749,9 +1932,14 @@ def environment_gone(c: Ctx, node: str, name: str, rep: dict, host_text: str,
     k = st.section("kernels")[name]
     old = k.get("environment")
     if not gone:
+        e = st.section("environments").get(old) or {}
         ui.say(f"Kernel {name}'s environment has other kernel-side code than this computer's "
                "cubevis. Choosing another lists the environments there with theirs -- one you "
-               "installed this cubevis in, or setup's own for a release.")
+               "installed this cubevis in, setup's own for a release, or (--devel) setup's "
+               "development environment."
+               + (f" Its environment is setup's development environment: python -m cubevis.setup "
+                  f"{host_text} --devel brings it this checkout's code."
+                  if is_devel(e.get("marker")) and not c.devel else ""))
     a = ui.ask_choice(f"Kernel {name}: [r]eplace its environment (choose another; the kernel's "
                       "name, directory and variables stay), [f]orget the kernel, or [k]eep it "
                       "as it is?", "r", ("r", "f", "k"), key="env_gone" if gone else "env_differs")
@@ -1911,9 +2099,15 @@ def set_twofactor(c: Ctx, network: str, on: bool) -> None:
 
 
 def cmd_host(c: Ctx, text: str, kernel: Optional[str] = None,
-             twofactor: Optional[bool] = None, pythonhome: Optional[bool] = None) -> int:
+             twofactor: Optional[bool] = None, pythonhome: Optional[bool] = None,
+             devel_: bool = False) -> int:
     ui, st = c.ui, c.st
     c.pythonhome = pythonhome
+    c.devel = devel_
+    if devel_ and checkout.checkout_root() is None:
+        ui.fail("--devel needs cubevis imported from a checkout (a git clone with its "
+                "pyproject.toml); this one is installed from a package")
+        return 1
     if kernel is not None:
         try:
             S.check_name("kernel", kernel)
@@ -1959,6 +2153,8 @@ def cmd_host(c: Ctx, text: str, kernel: Optional[str] = None,
     c.save()
     if net.get("login"):
         inside_step(c, n["network"], node)
+    if devel_ and not devel_step(c, node, rep):
+        return 1
     if kernel is None and st.kernels_on(node):
         good = check_kernels(c, node, rep, text)
         # Another kernel here -- another environment (one with casatasks for

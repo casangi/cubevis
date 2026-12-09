@@ -1279,3 +1279,60 @@ def test_cleanup_goes_with_a_host_only(home):
     assert r.returncode == 2 and "do not go together" in r.stderr
     r = _run(home, "--yes", "--cleanup", "unknown.example.org")
     assert r.returncode == 1 and "setup does not know unknown.example.org" in _flat(r)
+
+
+def test_devel_goes_with_a_host_only(home):
+    r = _run(home, "--devel", "status")
+    assert r.returncode == 2 and "--devel goes with a host" in r.stderr
+    r = _run(home, "--devel", "--cleanup", "somewhere.example.org")
+    assert r.returncode == 2 and "--devel goes with a host" in r.stderr
+
+
+@needs_rig
+@needs_ssh
+@needs_kernel_py
+def test_rig_devel_makes_then_updates_this_computers_development_environment(home, alice_tidy):
+    """``setup HOST --devel``: a wheel of this checkout is built here and
+    copied to the node, this computer's development environment
+    (``cubevis-devel-gui1``) is made from it and is the kernel's first
+    choice; a rerun with the same code builds nothing; once the environment
+    has other code, the next --devel updates it in place (its marker says so)
+    and the kernel works again.  (The install hook stands in for pip, as for
+    setup's other environments on the rig.)"""
+    hook = _install_hook()
+    r = _host(home, "--devel", "--answer", "workdir=~", "--answer", "env_vars=none",
+              route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, timeout=900, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert "Building a wheel of this checkout" in out and "Making this computer's development" in out
+    prefix = f"{ENVS}/cubevis-devel-gui1"
+    assert _made() == [prefix]
+    wheels = _as_alice("ls ~/.config/cubevis/wheels/cubevis-devel-gui1").stdout.split()
+    assert len(wheels) == 1 and wheels[0].startswith("cubevis-") and wheels[0].endswith(".whl")
+    st = S.load()
+    k = st.section("kernels")["compute"]
+    e = st.section("environments")[k["environment"]]
+    assert e["prefix"] == prefix and e["marker"]["devel"] is True and k["status"] == "ok"
+    assert "setup's development environment" in out
+
+    # Same code: nothing built, nothing changed.
+    r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert "has this checkout's kernel-side code" in out and "Building a wheel" not in out
+
+    # Other code there (the alt copy): without --devel the kernel says what to run ...
+    _as_alice(f'SITE=$({prefix}/bin/python -c "import sysconfig; print(sysconfig.get_paths()'
+              f'[\'purelib\'])") && sed -i "1s|.*|$HOME/alt-src|" "$SITE/kernel.pth"')
+    r = _host(home, "--answer", "env_differs=k", route=DIRECT, **FAST)
+    assert r.returncode == 1 and f"{HOST} --devel brings it this checkout's code" in _flat(r), r.stdout
+    # ... and --devel updates it in place.
+    r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, timeout=900, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert "setup updates it in place" in out and "Kernels here that use it: compute" in out
+    assert "has this checkout's code: cubevis" in out and "updating environment" in out
+    assert _made() == [prefix]
+    m = json.loads(_as_alice(f"cat {prefix}/cubevis-setup.json").stdout)
+    assert m["devel"] is True and len(m["updated"]) == 1 and ".whl[visplot" in m["updated"][0]["spec"]
+    assert S.load().section("kernels")["compute"]["status"] == "ok"

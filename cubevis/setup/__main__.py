@@ -11,6 +11,10 @@
                                                   variables ('none' for none) or environment
                                                   (asked, without options); its launcher is
                                                   written again and run once
+    python -m cubevis.setup HOST --devel          kernels on HOST run this checkout's code: a
+                                                  wheel built here, installed in this computer's
+                                                  development environment there (made once,
+                                                  then updated in place)
     python -m cubevis.setup HOST --2fa            HOST's login asks for a second factor
     python -m cubevis.setup HOST --pythonhome     HOST's kernels set PYTHONHOME (Python
                                                   starts slowly there: autofs)
@@ -40,8 +44,9 @@ in ``bin/``, ``changes.log`` (every change) and ``setup.log`` (every
 command).  ssh's connection sockets are on local disk
 (``/tmp/cubevis-<uid>``).  On the nodes it writes only the kernels'
 launchers (``~/.config/cubevis/launch/<id>/``), its own environments (with
-their jobs and logs in ``~/.config/cubevis/make/``), and -- for a
-development install, on request -- a copy of the code in one of them.
+their jobs and logs in ``~/.config/cubevis/make/``), and -- with ``--devel``
+-- a wheel of this checkout (``~/.config/cubevis/wheels/``) installed in this
+computer's development environment there.
 """
 from __future__ import annotations
 
@@ -369,6 +374,9 @@ def main(argv=None) -> int:
     p.add_argument("--kernel", metavar="NAME", help="with HOST: add or change this kernel there")
     p.add_argument("--cleanup", action="store_true",
                    help="with HOST: remove environments setup made there (nothing else)")
+    p.add_argument("--devel", action="store_true",
+                   help="with HOST: its kernels run this checkout's code -- a wheel built here, "
+                        "installed in this computer's development environment there")
     p.add_argument("--2fa", dest="twofactor", action="store_const", const=True,
                    help="with HOST: its login asks for a second factor (a code, a push)")
     p.add_argument("--no-2fa", dest="twofactor", action="store_const", const=False,
@@ -385,6 +393,10 @@ def main(argv=None) -> int:
                     help="add or change this kernel there")
     ph.add_argument("--cleanup", dest="cleanup_after", action="store_true",
                     help="remove environments setup made there (nothing else)")
+    ph.add_argument("--devel", dest="devel_after", action="store_true",
+                    help="its kernels run this checkout's code: a wheel built here, installed "
+                         "in this computer's development environment there (made once, then "
+                         "updated in place)")
     ph.add_argument("--2fa", dest="twofactor_after", action="store_const", const=True,
                     help="its login asks for a second factor: no stored password; you log in "
                          "in a terminal and the connection is shared")
@@ -439,6 +451,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     a.kernel = getattr(a, "kernel_after", None) or a.kernel
     a.cleanup = a.cleanup or getattr(a, "cleanup_after", False)
+    a.devel = a.devel or getattr(a, "devel_after", False)
     if getattr(a, "twofactor_after", None) is not None:
         a.twofactor = a.twofactor_after
     if getattr(a, "pythonhome_after", None) is not None:
@@ -453,6 +466,8 @@ def main(argv=None) -> int:
         p.error("--cleanup goes with a host: python -m cubevis.setup --cleanup HOST")
     if a.cleanup and a.kernel:
         p.error("--cleanup and --kernel do not go together")
+    if a.devel and (a.cmd != "host" or a.cleanup):
+        p.error("--devel goes with a host: python -m cubevis.setup HOST --devel")
     answers = dict(kv.split("=", 1) for kv in a.answer if "=" in kv)
     ui = UI(yes=a.yes, answers=answers)
     try:
@@ -484,7 +499,7 @@ def main(argv=None) -> int:
         elif a.cmd == "host":
             rc = (cmd_cleanup(c, a.host) if a.cleanup
                   else cmd_host(c, a.host, a.kernel, twofactor=a.twofactor,
-                                pythonhome=a.pythonhome))
+                                pythonhome=a.pythonhome, devel_=a.devel))
         else:
             rc = cmd_walk(c)
         ui.show_changes()

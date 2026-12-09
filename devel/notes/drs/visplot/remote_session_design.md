@@ -456,7 +456,13 @@ not a sub-command is a host):
      No venv.
    * A development install here (editable, or a version not on PyPI)
      cannot be reproduced: setup lists the environments with cubevis and
-     their versions and the user picks one.
+     their versions and the user picks one.  Or, from a checkout, `setup
+     HOST --devel` (2026-12-08, notes section 83): a wheel of the checkout
+     goes into this computer's **development environment** there,
+     `cubevis-devel-<computer>` -- made once, then updated in place by
+     each `--devel`.  It is the only environment of setup's that changes
+     after creation (it is the developer's own; no release's kernels use
+     it); the rule above stands for every other.
    `node-here` stays for doing the same from the node itself.
 4a. **Kernels: a name, a working directory, variables** (Darrell
    2026-10-23).  An environment is only the Python and its packages; what
@@ -524,7 +530,9 @@ points reviewed that day; where they differ from the text above, they win):
   code in an environment on the node (`pip install -e` of a clone or copy),
   and setup finds it by its fingerprint.  (`setup HOST --sync-checkout`,
   which copied the checkout there, was built and then removed on
-  2026-11-02 -- see "Built (stage 2d ...)" below.)
+  2026-11-02 -- see "Built (stage 2d ...)" below.  `setup HOST --devel`,
+  2026-12-08, does it with a wheel into a development environment of
+  setup's own: notes section 83.)
 * **The user's ssh configuration is the reference** (what `ssh HOST`
   does); the configuration actually used is the minimal one setup
   generates from it and from the user's answers.  Minimal still carries

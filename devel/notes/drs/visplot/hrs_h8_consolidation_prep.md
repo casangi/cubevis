@@ -4558,8 +4558,11 @@ with pdm, copy it, install it -- in an environment setup can update.
   * **A devel kernel beside a release one** (Darrell's first real run,
     zuul06: `--devel` should not default to replacing `zuul06-visplot`'s
     environment): with `--devel`, a kernel whose code differs is offered
-    `[a]dd a devel kernel beside it` (the default; then `[r]eplace`,
-    `[f]orget`, `[k]eep`): `NAME-devel` (asked), in the development
+    `[a] add a new kernel, NAME-devel, that runs in cubevis-devel-<computer>
+    ...; NAME stays in <its environment>, unchanged` (the default; then
+    `[r]` move NAME itself, `[f]orget`, `[k]eep`; each choice on a line of
+    its own, naming both environments -- "beside it" read as "in the same
+    environment", 2026-12-09): `NAME-devel` (asked), in the development
     environment, its directory and variables offered from NAME
     (`kernel_step(settings=...)`), recorded with `devel_of: NAME`; NAME is
     left as it is.  The next `--devel` says the twin runs this checkout's

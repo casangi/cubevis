@@ -1343,7 +1343,7 @@ def test_rig_devel_makes_then_updates_this_computers_development_environment(hom
 @needs_kernel_py
 def test_rig_devel_adds_a_devel_kernel_beside_one_with_other_code(home, alice_tidy):
     """``--devel`` at a kernel whose code differs (on alt, by the override):
-    the default is a kernel beside it, ``compute-devel``, in the development
+    the default is a second kernel, ``compute-devel``, in the development
     environment with its directory and variables; the kernel itself is left
     on alt.  The next ``--devel`` offers no other."""
     r = _host(home, "--answer", "environment=~/miniforge3/envs/alt", "--answer", "workdir=~/visplot-data",
@@ -1354,7 +1354,9 @@ def test_rig_devel_adds_a_devel_kernel_beside_one_with_other_code(home, alice_ti
     r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, timeout=900, **FAST)
     out = _flat(r)
     assert r.returncode == 0, r.stdout
-    assert "[a]dd a devel kernel beside it" in out and "added kernel" in out
+    assert ("[a] add a new kernel, compute-devel (named next), that runs in cubevis-devel-gui1, "
+            "with compute's directory and variables; compute stays in alt, unchanged") in out
+    assert "[r] move compute itself to another environment" in out and "added kernel" in out
     st = S.load()
     k, d = st.section("kernels")["compute"], st.section("kernels")["compute-devel"]
     envs_ = st.section("environments")
@@ -1366,7 +1368,8 @@ def test_rig_devel_adds_a_devel_kernel_beside_one_with_other_code(home, alice_ti
     r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, **FAST)
     out = _flat(r)
     assert r.returncode == 0, r.stdout
-    assert "Kernel compute-devel runs this checkout's code beside it" in out
+    assert ("Kernel compute-devel (made with --devel) runs this checkout's code, in "
+            "cubevis-devel-gui1; kernel compute stays in alt, unchanged") in out
     assert sorted(S.load().section("kernels")) == ["compute", "compute-devel"]
 
 

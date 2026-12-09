@@ -1941,7 +1941,7 @@ def forget_kernel(c: Ctx, name: str) -> None:
 
 
 def add_devel_kernel(c: Ctx, node: str, name: str, rep: dict, host_text: str) -> bool:
-    """``--devel``, at kernel *name* whose code differs: a kernel beside it
+    """``--devel``, at kernel *name* whose code differs: a second kernel
     (``NAME-devel``, asked) in this computer's development environment,
     started with *name*'s directory and variables (asked, as defaults);
     *name* is left as it is.  Recorded as its twin (``devel_of``), so the
@@ -1987,7 +1987,7 @@ def environment_gone(c: Ctx, node: str, name: str, rep: dict, host_text: str,
     ui, st = c.ui, c.st
     k = st.section("kernels")[name]
     old = k.get("environment")
-    if not gone:
+    if not gone and not c.devel:
         e = st.section("environments").get(old) or {}
         ui.say(f"Kernel {name}'s environment has other kernel-side code than this computer's "
                "cubevis. Choosing another lists the environments there with theirs -- one you "
@@ -2000,17 +2000,37 @@ def environment_gone(c: Ctx, node: str, name: str, rep: dict, host_text: str,
         twin = next((kn for kn, kv in st.section("kernels").items()
                      if kv.get("devel_of") == name), None)
         if twin is not None:
-            ui.say(f"Kernel {twin} runs this checkout's code beside it (--devel); {name} is kept "
-                   "as it is, for the release it has.")
+            envs_ = st.section("environments")
+
+            def env_text(kn):
+                e = envs_.get(st.section("kernels")[kn].get("environment")) or {}
+                return (posixpath.basename(e["prefix"].rstrip("/")) if e.get("prefix")
+                        else str(st.section("kernels")[kn].get("environment")))
+            ui.say(f"Kernel {twin} (made with --devel) runs this checkout's code, in "
+                   f"{env_text(twin)}; kernel {name} stays in {env_text(name)}, unchanged.")
             return True
-        ui.say(f"With --devel, a kernel beside it can run this checkout's code in the "
-               f"development environment (its directory and variables offered), leaving {name} "
-               "as it is.")
-        a = ui.ask_choice(f"Kernel {name}: [a]dd a devel kernel beside it, [r]eplace its "
-                          "environment (the next question lists the environments there and can have "
-                          "setup make a new one; the kernel's name, directory and variables "
-                          "stay), [f]orget the kernel, or [k]eep it as it is?", "a",
-                          ("a", "r", "f", "k"), key="env_differs")
+        net = st.nodes()[node]["network"]
+        home = (rep.get("host") or {}).get("home")
+        e = st.section("environments").get(old) or {}
+        x = devel_environment(c, rep, net)
+        here_env = (posixpath.basename(e["prefix"].rstrip("/")) if e.get("prefix") else old)
+        dev_env = (posixpath.basename(x["cand"]["prefix"].rstrip("/")) if x else
+                   envmake.devel_names(host_id())[0])
+        twin_name = _unique(f"{name}-devel", st.section("kernels"))
+        ui.say(f"Kernel {name} runs in {rtilde(e.get('prefix'), home) if e.get('prefix') else old}"
+               + (f" (cubevis {e['cubevis']})" if e.get("cubevis") else "")
+               + f", whose kernel-side code is not this checkout's. This checkout's code is in "
+               f"the development environment {dev_env}"
+               + (f" ({rtilde(x['cand']['prefix'], home)})" if x else "") + ". Choose:")
+        ui._p(f"    [a] add a new kernel, {twin_name} (named next), that runs in {dev_env}, "
+              f"with {name}'s directory and variables; {name} stays in {here_env}, unchanged")
+        ui._p(f"    [r] move {name} itself to another environment: the next question lists "
+              f"them ({dev_env} first) and can have setup make a new one; its name, directory "
+              "and variables stay")
+        ui._p(f"    [f] forget kernel {name}")
+        ui._p(f"    [k] keep {name} as it is (it stays flagged: its code differs from here)")
+        a = ui.ask_choice(f"Kernel {name}: a, r, f or k?", "a", ("a", "r", "f", "k"),
+                          key="env_differs")
         if a == "a":
             return add_devel_kernel(c, node, name, rep, host_text)
     else:

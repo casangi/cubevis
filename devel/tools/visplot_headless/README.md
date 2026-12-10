@@ -31,7 +31,8 @@ still works for layout only; it has no kernel, so Plot does nothing.
 
 `examples/`: `shot.py` (screenshot and notification text),
 `busy_timeline.py` (busy indicator against image updates after Plot),
-`raster_flag_drag.py` (toolbar button click, drags, pixel reads).
+`raster_flag_drag.py` (toolbar button click, drags, pixel reads),
+`open_ms.py` (issue #49: Open MS..., a second tab, the server ending with the last tab).
 
 ## Useful handles inside a steps file
 

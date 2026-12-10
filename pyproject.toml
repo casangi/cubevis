@@ -148,3 +148,8 @@ build-backend = "pdm.backend"
 #capture-js = {call = "scripts.capture_js_versions:main"}
 build = {composite = ["capture-js", "pdm build"]}
 
+
+[tool.pytest.ini_options]
+# pytest-asyncio warns when this is unset; no test defines an async fixture,
+# so "function" (pytest-asyncio's future default) changes nothing today.
+asyncio_default_fixture_loop_scope = "function"

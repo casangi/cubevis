@@ -1055,7 +1055,11 @@ def test_the_command_line(tmp_path, monkeypatch):
     monkeypatch.setattr(H, "cmd_kernel", lambda c, name, **kw: seen.update(name=name, **kw) or 0)
     assert M.main(["kernel", "cvpost106-iclean", "--workdir", "~/casa/x"]) == 0
     assert seen == {"name": "cvpost106-iclean", "workdir": "~/casa/x", "env_vars": None,
-                    "environment": None}
+                    "environment": None, "forget": False}
+    seen.clear()
+    assert M.main(["kernel", "cvpost106-iclean", "--forget"]) == 0
+    assert seen == {"name": "cvpost106-iclean", "workdir": None, "env_vars": None,
+                    "environment": None, "forget": True}
 
 
 def _host_rig(ctx, monkeypatch, **answers):

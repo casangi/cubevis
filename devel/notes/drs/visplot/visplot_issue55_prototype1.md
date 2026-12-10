@@ -4,7 +4,45 @@
 `visplot_issue55_layout_research.md` Proposal 1, with Darrell's choice
 (2026-12-09): drawers open with a click, never on hover.*
 
-## What changed
+## Revision 2 (2026-12-10, after Darrell's first look)
+
+| Darrell asked | Done |
+|---|---|
+| The View dropdown did not close on a second click | View ▾ is now our own pop-up: a second click, a pick, `Esc` or a click elsewhere closes it |
+| A history of views | **Recent** at the top of the View menu: the last 5 views chosen, newest first, for this session. Not saved in the preferences yet (see below) |
+| The flag strip could pop down, e.g. as a tab | The **flag bar** (renamed from flag strip) is hidden unless you are flagging: it shows by itself while a Flag or Unflag tool is chosen on a plot, or while the Flag drawer is open. A **Flag bar** tab at the bottom of the rail (or key `B`) keeps it shown |
+| Move the layout buttons off the toolbar | Layout (One / Side / Over / Grid, labels shortened to fit), Row height and Export PNG are in the View drawer under **Layout**. Keys `1`–`4` still switch it, and the views set it themselves |
+| Tabs along the bottom for flagging and view | Only the Flag bar tab, at the bottom of the same rail. View stays one rail button (see below) |
+
+The toolbar is now Plot, Reload, what is plotted (with ◀ ▶), View ▾ and
+Help. It fits one line down to about 1100 px.
+
+Where I pushed back:
+
+- **No separate Layout tab.** Layout is part of how the data are shown,
+  and the views already set it, so it sits in the View drawer. A fourth
+  drawer would be one more place to look for a control used now and then.
+- **View on the rail only once.** A second View tab at the bottom would
+  open the same drawer from two places.
+- **Flag bar shows by itself while flagging.** The point of the bar is to
+  see what a box will reach at the moment you draw it. If it stayed
+  collapsed while flagging, it would be easy to flag with a reach you
+  did not mean. So it follows the flag tool, and the tab only keeps it
+  shown the rest of the time.
+- **History saved in preferences: not yet.** Recent views are useful
+  within a session (survey view, then look closely, then back). Across
+  sessions they describe a different data set, so they mostly mean "my
+  usual views", which the preferences' layout and defaults already
+  cover. Saving them is a small change if the team wants it.
+- **"Back to where I was"** for astronomers usually means the same view
+  *and* the same baseline / antenna and panel settings, not only the
+  preset. Recent views re-run the preset on the current selection. Real
+  "back" would need a snapshot of the selection and panel settings, for
+  which "Describe this plot" already builds the reproducing call. That
+  could become bookmarks later. Worth asking the team whether they miss
+  it.
+
+## What changed (prototype 1)
 
 | Before | Now |
 |---|---|

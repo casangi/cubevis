@@ -244,6 +244,107 @@ _VIEW_GROUPS = (
      ("waterfall-all", "phaserms-freq", "radplot")),
 )
 
+# The View menu (issue #55, revision 2): a pop-up under the toolbar's View
+# button, toggled by it; closes on a pick, Esc or a click elsewhere.  Recent
+# views first (this session, newest first, at most _RECENT), then the groups.
+# Args: uid, btns {name: preset button}, labels {name: label}, groups
+# [[title, [names]]], menu_btn.  window.__cvViewMenuFor[uid]: toggle(),
+# close(), chosen(name) (called by every preset button), recent().
+_VIEW_MENU_JS = r"""
+const RECENT = 5;
+const recent = [];
+let box = null;
+const close = () => { if (box) { box.remove(); box = null; } };
+const press = (name) => {
+    close();
+    const b = btns[name];
+    if (b) for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
+};
+const item = (name) => {
+    const d = document.createElement('div');
+    d.textContent = labels[name] || name;
+    d.style.cssText = 'padding:3px 14px 3px 18px;cursor:pointer;white-space:nowrap';
+    d.addEventListener('mouseenter', () => { d.style.background = '#45475a'; });
+    d.addEventListener('mouseleave', () => { d.style.background = ''; });
+    d.addEventListener('click', (e) => { e.stopPropagation(); press(name); });
+    return d;
+};
+const head = (t) => {
+    const d = document.createElement('div');
+    d.textContent = t;
+    d.style.cssText = 'padding:6px 10px 2px 10px;color:#a6adc8;font-size:11px;white-space:nowrap';
+    return d;
+};
+const open = () => {
+    close();
+    box = document.createElement('div');
+    box.className = 'cv-view-menu';
+    let x = 300, y = 40;
+    try {
+        const v = Bokeh.index.find_one_by_id(menu_btn.id);
+        if (v && v.el) { const r = v.el.getBoundingClientRect(); x = r.left; y = r.bottom + 2; }
+    } catch (e) {}
+    box.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;z-index:2147482400;' +
+        'background:#1e1e2e;color:#cdd6f4;border:1px solid #45475a;border-radius:6px;' +
+        'box-shadow:0 6px 18px rgba(0,0,0,0.45);font:13px system-ui,sans-serif;padding:2px 0 6px 0;' +
+        'max-height:80vh;overflow-y:auto';
+    if (recent.length) {
+        box.appendChild(head('Recent'));
+        for (const n of recent) box.appendChild(item(n));
+    }
+    for (const [t, names] of groups) {
+        box.appendChild(head(t));
+        for (const n of names) box.appendChild(item(n));
+    }
+    box.addEventListener('click', (e) => e.stopPropagation());
+    document.body.appendChild(box);
+};
+const toggle = () => { if (box) close(); else open(); };
+const chosen = (name) => {
+    const i = recent.indexOf(name);
+    if (i >= 0) recent.splice(i, 1);
+    recent.unshift(name);
+    if (recent.length > RECENT) recent.length = RECENT;
+    menu_btn.label = 'View: ' + (labels[name] || name) + ' ▾';
+};
+window.__cvViewMenuFor = window.__cvViewMenuFor || {};
+window.__cvViewMenuFor[uid] = {toggle, close, chosen, recent: () => recent.slice()};
+// A click anywhere else, or Esc, closes it.  The View button's own click
+// toggles it; a pointerdown on the button must not close it first.
+document.addEventListener('pointerdown', (e) => {
+    if (!box) return;
+    const path = e.composedPath ? e.composedPath() : [e.target];
+    if (path.indexOf(box) >= 0) return;
+    let onBtn = false;
+    try {
+        const v = Bokeh.index.find_one_by_id(menu_btn.id);
+        onBtn = !!(v && v.el && path.indexOf(v.el) >= 0);
+    } catch (err) {}
+    if (!onBtn) close();
+}, true);
+document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && box) { close(); } }, true);
+"""
+
+# The flag strip (issue #55, revision 2): shown while flagging -- a Flag or
+# Unflag tool chosen on a panel, or the Flag drawer open -- or while its
+# pin is on; otherwise it is out of the way.  Args: uid, strip, pin, tools,
+# toolbars (each panel figure's: a tool is chosen when it is active_drag).
+# window.__cvFlagStripFor[uid].update() is called on each of those changes.
+_FLAG_STRIP_JS = r"""
+const update = function () {
+    const dr = (window.__cvDrawerFor || {})[uid];
+    const drawer = !!(dr && dr.state && dr.state.open === 'flag');
+    const tool = toolbars.some(tb => tb && tools.indexOf(tb.active_drag) >= 0);
+    const show = !!pin.active || drawer || tool;
+    if (strip.visible !== show) strip.visible = show;
+};
+window.__cvFlagStripFor = window.__cvFlagStripFor || {};
+window.__cvFlagStripFor[uid] = {update};
+update();
+"""
+_FLAG_STRIP_UPDATE_JS = ("const _f = (window.__cvFlagStripFor || {})[uid]; "
+                         "if (_f) setTimeout(_f.update, 0);")
+
 _CHIP_CSS = """
 .cv-chip { font-size: 12px; color: #a6adc8; white-space: nowrap; cursor: pointer; }
 .cv-chip b { color: #cdd6f4; font-weight: 600; display: inline-block; max-width: 100px;
@@ -317,6 +418,7 @@ _HOTKEYS = (
     ("R", "flag reach: next Baselines choice"),
     ("1  2  3  4", "One / Side by Side / Over / Under / Grid"),
     ("D  V  G", "open or close the Data / View / Flag drawer"),
+    ("B", "keep the flag bar shown, or not"),
     ("Esc", "close the drawer (unless pinned); leave a text field"),
     ("?", "help for the control under the pointer; else this list"),
 )
@@ -420,6 +522,7 @@ if (!window.__cvKeys[uid]) {
         case 'd': case 'D': if (dr) { dr.open('data'); done = true; } break;
         case 'v': case 'V': if (dr) { dr.open('view'); done = true; } break;
         case 'g': case 'G': if (dr) { dr.open('flag'); done = true; } break;
+        case 'b': case 'B': if (flag_bar) { flag_bar.active = !flag_bar.active; done = true; } break;
         case 'Escape':
             if (dr && st.open && !st.pinned) { dr.open(null); done = true; }
             break;
@@ -453,6 +556,8 @@ const open = function (name, opts) {
     if (st.open) title.text = titles[st.open] || '';
     sidebar.visible = !!st.open;
     applyPin();
+    const _f = (window.__cvFlagStripFor || {})[uid];
+    if (_f) _f.update();
 };
 const setPin = function (on) {
     st.pinned = !!on;
@@ -570,8 +675,9 @@ _STATIC_HINTS = {
     "rail_view": "<b>View</b> \u2014 open the View drawer: the views (presets), grouped by what they are for, the Grid controls, Pin layout, Time labels and Save my defaults  | Key: <b>V</b>",
     "rail_flag": "<b>Flag</b> \u2014 open the Flag drawer: the filter, Preview, how pending and flagged data are shown, export / commit and Describe pending flags  | What a flag box reaches, the reason and Undo are in the strip under the plots  | Key: <b>G</b>",
     "drawer_pin": "<b>Pin</b> \u2014 keep the drawer beside the plots instead of over them  | Unpinned, a drawer floats over the left of the plots and the plots keep the full width; pinned, the plots move over to make room",
+    "flag_strip_pin": "<b>Flag bar</b> \u2014 keep the bar under the plots shown: what a flag box reaches, the reason, Undo / Redo and the pending count  | It shows by itself while a Flag or Unflag tool is chosen on a plot, or the Flag drawer is open; this keeps it there the rest of the time  | Key: <b>B</b>",
     "drawer_close": "<b>Close</b> the drawer (or press <b>Esc</b>, or click its name on the rail again)",
-    "tb_view": "<b>View</b> \u2014 choose a view (preset): both panels set up for one way of looking at the data, then plotted  | The same views, with their groups, are in the View drawer  | Keys: none yet",
+    "tb_view": "<b>View</b> \u2014 choose a view (preset): both panels set up for one way of looking at the data, then plotted  | <b>Recent</b> at the top: the views chosen last, to go back to one in a click  | The same views, with their groups, are in the View drawer",
     "tb_step": "<b>What is plotted</b> \u2014 the current field, spectral windows, correlations, scan, antennas and baselines  | <b>\u25c0 \u25b6</b> step to the previous / next one and plot, as the buttons in the Data drawer do  | Click a name to open the Data drawer  | Keys: <b>\u2190 \u2192</b> baseline, <b>Shift+\u2190 \u2192</b> antenna, <b>[ ]</b> spectral window, <b>{ }</b> field",
     "tb_plot": "<b>Plot</b> \u2014 draw both panels with everything as now set in the panel on the left  | Selections, axes, quantities and window settings take effect only when this is pressed; color scaling applies at once  | <b>Orange</b>: something has been changed since the last Plot and is not shown yet  | Pending flags are kept",
     "tb_reload": "<b>Reload</b> \u2014 read the data again and redraw  | Use after something else has changed the data on disk  | <span style=\"color:#f38ba8\"><b>Discards pending (unapplied) flags</b></span>",
@@ -10579,6 +10685,13 @@ html, body { height: 100%; margin: 0; }
         )
         self._body_row = body
         self._toolbar_row = toolbar
+        if self._flag_strip is not None:
+            self._app_context.add_init_script(
+                code=_FLAG_STRIP_JS,
+                args=dict(uid=self._hotkey_scope_id, strip=self._flag_strip,
+                          pin=self._flag_strip_pin, tools=list(self._flags.flag_tools),
+                          toolbars=[pn.figure.toolbar for pn in self._all_panels]),
+                description="flag strip")
         return column(_css_div, toolbar, body, self._grid_readout,
                       *([self._flag_strip] if self._flag_strip is not None else []),
                       status_bar, self._flag_preview_box,
@@ -12043,6 +12156,29 @@ if (!r.ok) {
         # (_build_layout), seen while flagging whether or not the Flag
         # drawer is open.
         self._flag_strip = self._flags.strip if self._enable_flagging else None
+        # Revision 2 (Darrell, 2026-12-10): the strip shows only while
+        # flagging (a Flag / Unflag tool chosen, or the Flag drawer open) or
+        # while pinned with its 📌 (_FLAG_STRIP_JS), recovering the room
+        # under the plots the rest of the time.
+        self._flag_strip_pin = None
+        if self._flag_strip is not None:
+            # Its toggle is a tab at the bottom of the rail (Darrell,
+            # 2026-12-10: "vertical tabs along the bottom"), so it costs no
+            # room of its own.
+            self._flag_strip_pin = Toggle(label="Flag bar", active=False,
+                                          width=_RAIL_WIDTH - 4, height=86,
+                                          button_type="default",
+                                          stylesheets=[InlineStyleSheet(css=_RAIL_BTN_CSS)],
+                                          margin=(2, 2, 6, 2))
+            self._flag_strip_pin.js_on_change("active", CustomJS(
+                args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
+            self._flag_strip.visible = False
+            # A Flag / Unflag tool chosen: each figure's toolbar's active_drag
+            # (a js_on_change on the FlagTool's own "active" breaks the page:
+            # "n.connect is not a function" in BokehJS 3.10).
+            for pn in self._all_panels:
+                pn.figure.toolbar.js_on_change("active_drag", CustomJS(
+                    args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
 
         # Whether a drawer is open at startup: the app preference
         # sidebar_open (issue 6) opens the Data drawer, pinned, so the
@@ -12132,8 +12268,13 @@ if (!r.ok) {
             b.js_on_click(CustomJS(args={"name": name, "uid": _uid},
                                    code=_DRAWER_CALL_JS + "_d.open(name);"))
             self._rail_btns[name] = b
+        from bokeh.models import Spacer
+        _rail_bottom = ([Spacer(sizing_mode="stretch_height", width=_RAIL_WIDTH - 4),
+                         self._hover(self._flag_strip_pin, "flag_strip_pin")]
+                        if getattr(self, "_flag_strip_pin", None) is not None else [])
         self._rail = column(
             *[self._hover(b, f"rail_{n}") for n, b in self._rail_btns.items()],
+            *_rail_bottom,
             width=_RAIL_WIDTH, sizing_mode="stretch_height",
             css_classes=["cv-rail"],
             styles={"background": "#181825", "border-right": "1px solid #45475a"},
@@ -12306,7 +12447,7 @@ if (window.__cvApplySizes) { window.__cvApplySizes(); }
         # hidden slot's panel and a single-panel view turns into two
         # (stakeholder report, 2026-10).
         layout_rbg = RadioButtonGroup(
-            labels = ["One", "Side by Side", "Over / Under", "Grid"],
+            labels = ["One", "Side", "Over", "Grid"],   # issue #55: short, to fit the View drawer
             active = (3 if self._grid_on
                       else {"one": 0, "side": 1, "over": 2}.get(self._layout, 1)),
             width  = 280,   # issue #55: 380 -> 280, room for the chips
@@ -13706,8 +13847,11 @@ doPlot();
         self._build_views(preset_btns)
         step_strip = self._build_step_strip()
         self._theme_slot = column(margin=(6, 0, 4, 0), styles={"max-height": "none"})
+        self._layout_slot = column(margin=(4, 0, 8, 0), styles={"max-height": "none"})
         _vk = list(self._drawers["view"].children)
-        self._drawers["view"].children = _vk[:-2] + [self._theme_slot] + _vk[-2:]
+        _vk = _vk[:-2] + [self._theme_slot] + _vk[-2:]
+        _i = _vk.index(self._views_col) + 1
+        self._drawers["view"].children = _vk[:_i] + [self._layout_slot] + _vk[_i:]
 
         # ---- Dark / Light mode toggle ------------------------------------- #
         # The toggle's initial state must follow the constructor's
@@ -13827,7 +13971,7 @@ doPlot();
                                 + _all_axis_widgets
                                 + list(getattr(self, "_gear_theme_widgets", []))
                                 # issue #55: the drawers' header, the views, the steppers
-                                + [self._drawer_pin, self._drawer_close]
+                                + [self._drawer_pin, self._drawer_close, layout_rbg, export_btn]
                                 + list(self._view_buttons)
                                 + [b for p in self._step_btns.values() for b in p]
                                 + self._flags.themed_widgets(),
@@ -13897,6 +14041,25 @@ doPlot();
         # Issue #55: Light / Dark is in the View drawer (Panels), not on
         # the toolbar, to leave the toolbar room for what is plotted.
         self._theme_slot.children = [self._hover(dark_btn, "tb_theme")]
+        # Revision 2 (Darrell, 2026-12-10): the layout buttons, Row height
+        # and Export PNG too -- set now and then, and the views set the
+        # layout themselves; keys 1-4 still switch it.  The toolbar keeps
+        # what is used all the time: Plot, Reload, what is plotted, View.
+        layout_rbg.width = _SIDEBAR_WIDTH
+        layout_rbg.stylesheets = [self._dark()] + list(layout_rbg.stylesheets or [])
+        self._row_height_sel.width = _SIDEBAR_WIDTH
+        export_btn.width = _SIDEBAR_WIDTH
+        export_btn.stylesheets = [self._dark()] + list(export_btn.stylesheets or [])
+        _lay_head = Div(text="<b>Layout</b>", width=_SIDEBAR_WIDTH,
+                        styles={"color": _SECTION_DARK, "font-size": "13px"},
+                        tags=["section-label", "Layout"])
+        self._section_divs.append(_lay_head)
+        self._layout_slot.children = [
+            _lay_head,
+            self._hover(layout_rbg, "tb_layout"),
+            self._hover(self._row_height_sel, "tb_row_height"),
+            self._hover(export_btn, "tb_export")]
+        self._export_btn = export_btn
         dark_btn.js_on_change("active", CustomJS(
             args=dict(self._theme_restyle_args),
             code="""
@@ -13974,11 +14137,6 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
             _sep(),
             self._hover(self._view_menu, "tb_view"),
             _sep(),
-            self._hover(layout_rbg, "tb_layout"),
-            self._hover(self._row_height_sel, "tb_row_height"),
-            _sep(),
-            self._hover(export_btn, "tb_export"),
-            _sep(),
             self._hover(self._help_button(dark_btn), "tb_help"),
             self._grid_nav,
             # A window too narrow for the whole row (a laptop, with the
@@ -14017,20 +14175,21 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
         if rest:
             grouped.append(("Other", rest))
 
-        menu = []
-        for title, names in grouped:
-            if menu:
-                menu.append(None)
-            menu += [(labels[n], n) for n in names]
-        self._view_menu = Dropdown(label="View ▾", menu=menu, width=130,
-                                   button_type="default")
-        self._view_menu.js_on_event("menu_item_click", CustomJS(
-            args={"btns": dict(preset_btns)},
-            code="""
-const b = btns[this.item];
-if (!b) return;
-for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
-"""))
+        # Revision 2 (Darrell, 2026-12-10): Bokeh's Dropdown did not close
+        # on a second click.  Our own pop-up (_VIEW_MENU_JS) does, and it
+        # starts with the views chosen recently, so one click gets back to
+        # the view you were in before.
+        self._view_menu = Button(label="View \u25be", width=150, button_type="default")
+        self._view_menu.js_on_click(CustomJS(
+            args={"uid": self._hotkey_scope_id},
+            code="const m = (window.__cvViewMenuFor || {})[uid]; if (m) m.toggle();"))
+        self._view_groups = grouped
+        self._app_context.add_init_script(
+            code=_VIEW_MENU_JS,
+            args={"uid": self._hotkey_scope_id, "btns": dict(preset_btns),
+                  "labels": labels, "groups": [[t, list(ns)] for t, ns in grouped],
+                  "menu_btn": self._view_menu},
+            description="View menu")
         dark = self._dark()
         kids = [Div(text="<b>Views</b>", stylesheets=[dark], width=_SIDEBAR_WIDTH,
                     styles={"color": _SECTION_DARK, "font-size": "13px"},
@@ -14048,10 +14207,11 @@ for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
                 btn = preset_btns[name]
                 btn.width = bw
                 btn.stylesheets = [dark] + list(btn.stylesheets or [])
-                # The menu names the view last chosen, from either place.
+                # The menu names the view last chosen, from either place,
+                # and lists it under Recent.
                 btn.js_on_click(CustomJS(
-                    args={"menu": self._view_menu, "label": labels[name]},
-                    code="menu.label = 'View: ' + label + ' \\u25be';"))
+                    args={"uid": self._hotkey_scope_id, "name": name},
+                    code="const m = (window.__cvViewMenuFor || {})[uid]; if (m) m.chosen(name);"))
                 btns.append(self._hover(btn, f"preset_{name}"))
             for i in range(0, len(btns), per_row):
                 kids.append(row(*btns[i:i + per_row], margin=(0, 0, 0, 0)))
@@ -14078,7 +14238,7 @@ for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
                    "spw": pair(self._spw_iter),
                    "field": pair(self._field_iter)},
             undo=w.get("btn_undo"), redo=w.get("btn_redo"),
-            reach_bl=w.get("reach_bl"),
+            reach_bl=w.get("reach_bl"), flag_bar=getattr(self, "_flag_strip_pin", None),
             owns_window=bool(self._owns_window),
             keys=[list(k) for k in _HOTKEYS],
             uid=self._hotkey_scope_id,

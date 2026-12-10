@@ -111,9 +111,11 @@ class TestLayout:
             assert _in(vp._preset_buttons[name], v), name
         assert _in(vp._pin_layout_cb, v) and _in(vp._time_labels_rbg, v)
         assert _in(vp._grid_section, v)
-        # none left on the toolbar
+        # none left on the toolbar; nor the layout buttons (revision 2)
         tb = vp._toolbar_row
         assert not any(_in(b, tb) for b in vp._preset_buttons.values())
+        for w in (vp._layout_rbg, vp._row_height_sel, vp._export_btn):
+            assert _in(w, v) and not _in(w, tb)
 
     def test_flag_strip_has_reach_reason_undo(self, plotter):
         vp = plotter
@@ -162,10 +164,24 @@ class TestWiring:
     def test_view_menu_lists_every_preset_once(self, plotter):
         from cubevis.toolbox.visplot.visibility_plotter import _PRESET_BUTTONS
         vp = plotter
-        items = [m[1] for m in vp._view_menu.menu if m is not None]
+        items = [n for _t, ns in vp._view_groups for n in ns]
         assert sorted(items) == sorted(n for n, *_ in _PRESET_BUTTONS)
-        cb = vp._view_menu.js_event_callbacks["menu_item_click"][0]
-        assert cb.args["btns"] == vp._preset_buttons
+        scripts = [sc for sc, _i, _d in vp._app_context.init_scripts
+                   if "__cvViewMenuFor[uid] =" in sc.code and sc.args.get("menu_btn") is vp._view_menu]
+        assert len(scripts) == 1 and scripts[0].args["btns"] == vp._preset_buttons
+        assert "m.toggle()" in vp._view_menu.js_event_callbacks["button_click"][0].code
+        for name, btn in vp._preset_buttons.items():
+            assert any("m.chosen(name)" in cb.code and cb.args.get("name") == name
+                       for cb in btn.js_event_callbacks["button_click"]), name
+
+    def test_flag_strip_shows_while_flagging(self, plotter):
+        vp = plotter
+        assert vp._flag_strip.visible is False
+        assert _in(vp._flag_strip_pin, vp._rail) and not _in(vp._flag_strip_pin, vp._flag_strip)
+        for pn in vp._all_panels:
+            tb = pn.figure.toolbar
+            assert any("__cvFlagStripFor" in cb.code
+                       for cb in tb.js_property_callbacks.get("change:active_drag", [])), pn
 
     def test_keys_installed_with_the_controls_they_press(self, plotter):
         vp = plotter
@@ -267,12 +283,13 @@ const layout_rbg = {{labels: ['One', 'Side by Side', 'Over / Under', 'Grid'], ac
 const steps = {{baseline: [btn('bl-'), btn('bl+')], antenna: [btn('ant-'), btn('ant+')],
                spw: [btn('spw-'), btn('spw+')], field: null}};
 const undo = btn('undo'), redo = btn('redo');
+const flag_bar = {{active: false}};
 const reach_bl = {{options: [['drawn', 'As drawn'], ['shared', 'x'], ['all', 'y']], value: 'drawn'}};
 let drawerCalls = [];
 window.__cvDrawerFor = {{u1: {{open: (n) => drawerCalls.push(n), state: {{open: 'data', pinned: false}}}}}};
 new Function('window', 'document', 'plot_btn', 'layout_rbg', 'steps', 'undo', 'redo',
-             'reach_bl', 'owns_window', 'keys', 'uid', 'setTimeout', {json.dumps(_HOTKEYS_JS)})(
-    window, document, plot_btn, layout_rbg, steps, undo, redo, reach_bl,
+             'reach_bl', 'flag_bar', 'owns_window', 'keys', 'uid', 'setTimeout', {json.dumps(_HOTKEYS_JS)})(
+    window, document, plot_btn, layout_rbg, steps, undo, redo, reach_bl, flag_bar,
     {json.dumps(owns_window)}, {json.dumps([list(k) for k in _HOTKEYS])}, 'u1', (f) => f());
 """)
 
@@ -284,13 +301,14 @@ class TestKeysJS:
         r = _node(_keys_js() + """
 const prevented = [key('ArrowRight'), key('ArrowLeft', {shiftKey: true}), key(']'), key('['),
                    key('{'), key('Enter'), key('u'), key('U'), key('3'), key('r'),
-                   key('v'), key('Escape')];
+                   key('v'), key('Escape'), key('b')];
 console.log(JSON.stringify({pressed, prevented, layout: layout_rbg.active,
-                            reach: reach_bl.value, drawerCalls}));""")
+                            reach: reach_bl.value, drawerCalls, bar: flag_bar.active}));""")
         assert r["pressed"] == ["bl+", "ant-", "spw+", "spw-", "plot", "undo", "redo"]
         # { has no field stepper here (one field): not handled, left alone
         assert r["prevented"] == [True, True, True, True, False, True, True, True, True,
-                                  True, True, True]
+                                  True, True, True, True]
+        assert r["bar"] is True
         assert r["layout"] == 2 and r["reach"] == "shared"
         assert r["drawerCalls"] == ["view", None]
 
@@ -311,3 +329,49 @@ for (const [t, f] of listeners) if (t === 'mouseover')
 const b = key('ArrowRight');
 console.log(JSON.stringify({pressed, out: [a, b]}));""")
         assert r == {"pressed": ["bl+"], "out": [False, True]}
+
+
+def _strip_js(pin=False, tool=False, drawer=None):
+    from cubevis.toolbox.visplot.visibility_plotter import _FLAG_STRIP_JS
+    return (f"""
+const strip = {{visible: false}}; const pin = {{active: {json.dumps(pin)}}};
+const tools = [{{id: 't0'}}, {{id: 't1'}}];
+const toolbars = [{{active_drag: {"tools[1]" if tool else "null"}}}, {{active_drag: null}}];
+window.__cvDrawerFor = {{u1: {{state: {{open: {json.dumps(drawer)}}}}}}};
+new Function('window', 'uid', 'strip', 'pin', 'tools', 'toolbars', {json.dumps(_FLAG_STRIP_JS)})(
+    window, 'u1', strip, pin, tools, toolbars);
+""")
+
+
+@needs_node
+class TestFlagStripJS:
+
+    @pytest.mark.parametrize("pin,tool,drawer,shown", [
+        (False, False, None, False), (True, False, None, True),
+        (False, True, None, True), (False, False, "flag", True), (False, False, "data", False)])
+    def test_shown_while_flagging_or_pinned(self, pin, tool, drawer, shown):
+        r = _node(_strip_js(pin, tool, drawer) + "console.log(JSON.stringify(strip.visible));")
+        assert r is shown
+
+    def test_follows_a_tool(self):
+        r = _node(_strip_js() + """
+const a = strip.visible; toolbars[1].active_drag = tools[0]; window.__cvFlagStripFor.u1.update();
+const b = strip.visible; toolbars[1].active_drag = {id: 'pan'}; window.__cvFlagStripFor.u1.update();
+console.log(JSON.stringify([a, b, strip.visible]));""")
+        assert r == [False, True, False]
+
+
+@needs_node
+class TestViewMenuJS:
+
+    def test_recent_newest_first_unique_and_label(self):
+        from cubevis.toolbox.visplot.visibility_plotter import _VIEW_MENU_JS
+        r = _node(f"""
+const menu_btn = {{id: 'm', label: 'View'}};
+new Function('window', 'document', 'uid', 'btns', 'labels', 'groups', 'menu_btn',
+             {json.dumps(_VIEW_MENU_JS)})(window, document, 'u1', {{}},
+             {{a: 'A', b: 'B', c: 'C'}}, [['G', ['a', 'b', 'c']]], menu_btn);
+const m = window.__cvViewMenuFor.u1;
+m.chosen('a'); m.chosen('b'); m.chosen('a'); m.chosen('c');
+console.log(JSON.stringify([m.recent(), menu_btn.label]));""")
+        assert r == [["c", "a", "b"], "View: C ▾"]

@@ -293,7 +293,12 @@ class RemoteReductionContext(ReductionContext):
         open_timeout: float = DEFAULT_OPEN_TIMEOUT,
         create_context_timeout: float = DEFAULT_CREATE_CONTEXT_TIMEOUT,
         call_timeout: Optional[float] = None,
+        share_with: Optional["RemoteReductionContext"] = None,
     ) -> None:
+        """*share_with*: another ``RemoteReductionContext`` whose kernel this
+        one uses, with a worker of its own ("Open MS...", issue #49): no new
+        kernel or connection; the kernel is shut down when the last context
+        using it closes (``RemoteObjectConnection.sibling``)."""
         if backend_kind not in ("msv2", "msv4", "auto"):
             raise ValueError(
                 f"backend_kind must be 'msv2', 'msv4' or 'auto'; got {backend_kind!r}"
@@ -303,10 +308,6 @@ class RemoteReductionContext(ReductionContext):
                 "RemoteReductionContext requires kernel_name= (a kernelspec "
                 "name resolvable by `jupyter kernelspec list`)."
             )
-
-        # Local import -- it pulls in jupyter_client/cubevis.remote, which
-        # every OTHER backend (casa6/radps/null) has no reason to import.
-        from cubevis.remote import RemoteObjectConnection
 
         self._path = path
         self._kernel_name = kernel_name
@@ -327,15 +328,13 @@ class RemoteReductionContext(ReductionContext):
         # supervisor relays every message and must deserialize this
         # application's wire types too (xr.DataArray), hence wire_types.
         log.info("RemoteReductionContext: path=%r, backend_kind=%r", path, backend_kind)
-        self._conn = RemoteObjectConnection(
-            kernel_name, _BACKEND_CLASS_NAME, {"path": path, "backend_kind": backend_kind},
-            register_function=register_function,
-            wire_types=["cubevis.toolbox.visplot._wire_types"],
-            app="visplot", data=path, worker_target_name=worker_target_name,
-            open_timeout=open_timeout, create_context_timeout=create_context_timeout,
-            call_timeout=self._call_timeout, data_methods=DATA_METHODS,
-            data_timeout=self._data_call_timeout, restart_worker=True, restart_hint=RESTART_HINT,
-            repeatable_methods=REPEATABLE_METHODS)
+        if share_with is not None:
+            self._conn = share_with.connection.sibling(
+                {"path": path, "backend_kind": backend_kind}, data=path)
+        else:
+            self._conn = self._connect(kernel_name, path, backend_kind, register_function,
+                                       worker_target_name, open_timeout,
+                                       create_context_timeout)
         self._kernel_name = self._conn.kernel_name
         try:
             # Fetched once, up front -- open_ms/open_ps need an
@@ -353,10 +352,30 @@ class RemoteReductionContext(ReductionContext):
             self._conn.close()
             raise
 
+    def _connect(self, kernel_name, path, backend_kind, register_function,
+                 worker_target_name, open_timeout, create_context_timeout):
+        # Local import -- it pulls in jupyter_client/cubevis.remote, which
+        # every OTHER backend (casa6/radps/null) has no reason to import.
+        from cubevis.remote import RemoteObjectConnection
+        return RemoteObjectConnection(
+            kernel_name, _BACKEND_CLASS_NAME, {"path": path, "backend_kind": backend_kind},
+            register_function=register_function,
+            wire_types=["cubevis.toolbox.visplot._wire_types"],
+            app="visplot", data=path, worker_target_name=worker_target_name,
+            open_timeout=open_timeout, create_context_timeout=create_context_timeout,
+            call_timeout=self._call_timeout, data_methods=DATA_METHODS,
+            data_timeout=self._data_call_timeout, restart_worker=True, restart_hint=RESTART_HINT,
+            repeatable_methods=REPEATABLE_METHODS)
+
     @property
     def connection(self):
         """the ``RemoteObjectConnection`` (diagnostics, tests)"""
         return self._conn
+
+    @property
+    def kernel_name(self) -> str:
+        """the Jupyter kernel this context's worker runs on"""
+        return self._kernel_name
 
     # ------------------------------------------------------------------ #
     # Internal call plumbing                                             #

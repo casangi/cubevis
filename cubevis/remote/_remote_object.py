@@ -705,6 +705,52 @@ class RemoteObjectConnection:
             self._kwargs = old
             raise
 
+    def sibling(self, kwargs: Dict[str, Any], *, data: Optional[str] = None) -> "RemoteObjectConnection":
+        '''Another object (``class_name(**kwargs)``) on this connection's
+        kernel, in a worker of its own (a new execution context): no new
+        kernel, ssh tunnel or link ("Open MS...", visplot issue #49; on
+        zuul06 a new connection is ~2.5 minutes).  The two share the kernel,
+        the link and the bridge's loop; each has its own worker, so one
+        closing (or its worker dying) leaves the other's alone.  The kernel
+        is shut down by the ``close()`` of the last one open.
+
+        The link has one comm, so a long call from one waits for the other's
+        (transport review RK-2).'''
+        if self._closed:
+            raise RuntimeError(f"{self._app}: the remote session is closed")
+        shared = self.__dict__.get("_shared")
+        if shared is None:
+            shared = self._shared = {"open": 1, "session_id": self._session_id}
+        sib = object.__new__(type(self))
+        sib.__dict__.update(self.__dict__)
+        sib._kwargs = dict(kwargs)
+        sib._data = data if data is not None else self._data
+        sib._listeners = []
+        sib._worker_dead = False
+        sib._closed = False
+        sib.call_stats = {}
+        sib._state = "connected"
+        sib._state_detail = {}
+        sib._renew_lock = None
+        # the session record (cubevis.setup.sessions) is the first one's
+        sib._session_id = None
+        t0 = time.perf_counter()
+        sib._ctx = self._bridge.run(self._link.create_context(
+            config=self._context_config, timeout=DEFAULT_CREATE_CONTEXT_TIMEOUT))
+        try:
+            sib._handle = self._bridge.run(sib._acreate_object())
+        except BaseException:
+            try:
+                self._bridge.run(sib._ctx.shutdown(timeout=10), timeout=20)
+            except Exception:
+                pass
+            raise
+        shared["open"] += 1
+        log.info("%s: a second worker on kernel %r in %.1fs (kernel shared, %d open)",
+                 self._app, self._kernel_name, time.perf_counter() - t0, shared["open"])
+        _close_at_exit(sib)
+        return sib
+
     def _timeout_for(self, method: str, timeout: Optional[float]) -> float:
         if timeout is not None:
             return timeout
@@ -888,6 +934,17 @@ class RemoteObjectConnection:
         if self._closed:
             return
         self._closed = True
+        shared = self.__dict__.get("_shared")
+        if shared is not None:
+            shared["open"] -= 1
+            if shared["open"] > 0:
+                # Another object uses this kernel (sibling): only this one's
+                # worker goes; the last close() takes the kernel.
+                try:
+                    self._bridge.run(self._ctx.shutdown(timeout=10), timeout=timeout)
+                except Exception:
+                    log.warning("%s: closing this worker failed", self._app, exc_info=True)
+                return
         try:
             self._bridge.run(self._link.close(), timeout=timeout)
         except Exception:
@@ -899,7 +956,7 @@ class RemoteObjectConnection:
         self._bridge.stop()
         try:
             from cubevis.setup import sessions as _sessions
-            _sessions.forget(self._session_id)
+            _sessions.forget(self._session_id or (shared or {}).get("session_id"))
         except Exception:
             pass
 

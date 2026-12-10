@@ -60,7 +60,8 @@ if _block > 0:
 if os.environ.get("APP") == "panel":
     app = VisibilityPlotter.panel(headless=False, **kw)
 else:
-    app = VisibilityPlotter(headless=False, enable_flagging=True, **kw)
+    # transport="websocket": as the visplot task, which owns its tab (Open MS..., #49)
+    app = VisibilityPlotter(headless=False, enable_flagging=True, transport="websocket", **kw)
 # live.sh starts this in the background, where a non-interactive shell
 # makes SIGINT ignored: put Python's own handler back, so a test can send
 # the Ctrl-C a user would (an orphaned tab, 2026-12-04).

@@ -140,6 +140,19 @@ env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
 requires = ["xradio", "arcae", "xarray_ms"]
 after = "tiny-ms"
 
+[[suite]]
+name = "visplot-open-ms"
+# issue #49 (2026-12-09): "Open MS..." -- another MS in a new plotter and
+# tab: its arguments, where it is offered, the handler's refusals and a
+# second tab served on the same loop, visplot() waiting for every tab, and
+# a remote one's second worker on the same kernel.  The browser half was
+# checked with devel/tools/visplot_headless.
+pytest = ["tests/manual/visplot/test_open_ms.py"]
+args = ["-q"]
+env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
+requires = ["xradio", "arcae", "xarray_ms"]
+after = "tiny-ms"
+
 [[lint]]
 name = "syntax"
 # Lenient on purpose: only what cannot run.  A stricter checker can be

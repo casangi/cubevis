@@ -315,6 +315,7 @@ _STATIC_HINTS = {
     "tb_layout": "<b>Layout</b> \u2014 one panel, or both: side by side or one above the other  | Side by side suits Baseline \u00d7 Time; one above the other gives a waterfall the full width  | Each preset switches to the layout that suits it, unless <b>Pin layout</b> (in the configuration panel) is ticked",
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
+    "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
     "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     "autocorr": (
@@ -1482,6 +1483,28 @@ def _plain(value):
     return f"<{type(value).__name__}>"
 
 
+#: the DocumentReady callbacks plotters in their own tab added to curdoc()
+#: (VisibilityPlotter._on_document_ready)
+_TAB_DOCUMENT_READY: list = []
+
+
+def _forget_earlier_tab_scripts() -> None:
+    """Take the load-time scripts an earlier plotter in its own tab added
+    off ``curdoc()``.  Its page is written already (``show()``), so it keeps
+    them; a later page must not run them (issue #49)."""
+    if not _TAB_DOCUMENT_READY:
+        return
+    try:
+        from bokeh.io import curdoc
+        earlier = {id(cb) for cb in _TAB_DOCUMENT_READY}
+        cbs = curdoc().callbacks.js_event_callbacks.get("document_ready")
+        if cbs:
+            cbs[:] = [cb for cb in cbs if id(cb) not in earlier]
+    except Exception:                                   # noqa: BLE001
+        log.debug("earlier tab scripts not removed", exc_info=True)
+    _TAB_DOCUMENT_READY.clear()
+
+
 def _call_signature(arguments: dict) -> dict:
     """A VisibilityPlotter call's arguments (its ``locals()`` on entry),
     comparable across kernels."""
@@ -1758,7 +1781,13 @@ def _make_radps_context(path: str) -> ReductionContext:
 
 
 def _make_remote_context(path: str, kernel_name, backend_kind: str,
-                          remote_endpoint=None) -> ReductionContext:
+                          remote_endpoint=None, share=None) -> ReductionContext:
+    """*share*: a ``RemoteReductionContext`` whose kernel to use, with a
+    worker of its own (issue #49), instead of starting a kernel."""
+    if share is not None:
+        from .remote_reduction_context import RemoteReductionContext
+        return RemoteReductionContext(path, share.kernel_name,
+                                      backend_kind=backend_kind, share_with=share)
     if not kernel_name:
         raise ValueError(
             "backend='remote' requires kernel_name= (a kernelspec name "
@@ -1827,12 +1856,12 @@ def _resolve_context_msv4(path, backend, remote_endpoint):
 
 
 def open_ms(path, *, backend=ReductionBackend.AUTO, remote_endpoint=None,
-            kernel_name=None):
+            kernel_name=None, share=None):
     """Open an MSv2 measurement set; return (metadata, reader, context)."""
     backend = ReductionBackend(backend)
     if backend == ReductionBackend.REMOTE:
         context = _make_remote_context(
-            path, kernel_name, "msv2", remote_endpoint=remote_endpoint,
+            path, kernel_name, "msv2", remote_endpoint=remote_endpoint, share=share,
         )
         log.debug("open_ms: fields=%d spws=%d context=%s (remote)",
                   len(context.list_fields()), len(context.list_spws()),
@@ -1854,12 +1883,12 @@ def open_ms(path, *, backend=ReductionBackend.AUTO, remote_endpoint=None,
 
 
 def open_ps(path, *, backend=ReductionBackend.AUTO, remote_endpoint=None,
-            kernel_name=None):
+            kernel_name=None, share=None):
     """Open an MSv4 / Processing Set; return (metadata, reader, context)."""
     backend = ReductionBackend(backend)
     if backend == ReductionBackend.REMOTE:
         context = _make_remote_context(
-            path, kernel_name, "msv4", remote_endpoint=remote_endpoint,
+            path, kernel_name, "msv4", remote_endpoint=remote_endpoint, share=share,
         )
         log.debug("open_ps: fields=%d spws=%d context=%s (remote)",
                   len(context.list_fields()), len(context.list_spws()),
@@ -2857,6 +2886,91 @@ if (row.visible) {
     // after Bokeh has laid out the row that was hidden
     requestAnimationFrame(() => requestAnimationFrame(reveal));
 }
+"""
+
+# "Open MS..." (issue #49): send the path; Python checks it, builds a plotter
+# for it and opens that in a new tab, and answers with what happened.  The
+# row stays open on an error, so the path can be corrected.
+_OPEN_MS_JS = """
+const path = (path_input.value || '').trim();
+if (!path) {
+    if (notify_div) notify_div.text = '\u26a0 Give the path of a measurement set';
+    return;
+}
+go_btn.disabled = true;
+if (notify_div) notify_div.text = 'Opening ' + path + ' in a new tab\u2026';
+if (window.__cvSetBusy) window.__cvSetBusy(true);
+ctrl.send(ids['open_ms'], {path: path}, function (resp) {
+    go_btn.disabled = false;
+    if (window.__cvSetBusy) window.__cvSetBusy(false);
+    const ok = !!(resp && resp.status === 'ok');
+    if (ok) { row.visible = false; path_input.value = ''; }
+    // a folder: list it instead (the browser)
+    if (resp && resp.status === 'browse' && window.__cvOpenMsShow) {
+        window.__cvOpenMsShow(resp.listing);
+        if (notify_div) notify_div.text = '';
+        return;
+    }
+    if (!notify_div) return;
+    if (!resp) { notify_div.text = '\u26a0 Not opened: no reply'; return; }
+    notify_div.text = (ok ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
+});
+"""
+
+# The Open MS browser (Darrell, 2026-12-09): window.__cvOpenMsList(path) asks
+# Python for a folder's listing (null: where this plotter's data are) and
+# window.__cvOpenMsShow(listing) puts it in the list.  An option's value is
+# "<kind>|<path>": a folder (or "up") lists that folder, an MS fills the path.
+_OPEN_MS_BROWSER_JS = """
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+window.__cvOpenMsShow = function (ls) {
+    if (!ls) return;
+    window.__cvOpenMsDir = ls.path;
+    let head = '<b>' + esc(ls.path) + '</b>';
+    if (ls.error) head += '<br>\u26a0 ' + esc(ls.error);
+    else if (!ls.entries.length) head += '<br>(no measurement sets or folders)';
+    if (ls.truncated) head += '<br>(the first ' + ls.entries.length + ' only)';
+    dir_div.text = head;
+    const opts = [];
+    if (ls.parent) opts.push(['dir|' + ls.parent, '\u2191 ..']);
+    for (const e of ls.entries) {
+        const name = e[0], kind = e[1], path = e[2];
+        if (kind === 'msv2' || kind === 'msv4')
+            opts.push([kind + '|' + path, '\u25c6 ' + name + '  (' + (kind === 'msv2' ? 'MSv2' : 'MSv4') + ')']);
+        else opts.push(['dir|' + path, '\U0001F4C1 ' + name + '/']);
+    }
+    list.value = [];
+    list.options = opts;
+    // a double click on an MS opens it (once the list's view exists)
+    const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
+    const lv = index && index.find_one ? index.find_one(list) : null;
+    const el = lv ? (lv.input_el || null) : null;
+    if (el && !el.__cvDbl) {
+        el.__cvDbl = true;
+        el.addEventListener('dblclick', function () {
+            const v = (list.value || [])[0] || '';
+            if (/^msv[24][|]/.test(v)) { path_input.value = v.slice(5); go.execute(go_btn); }
+        });
+    }
+};
+window.__cvOpenMsList = function (path) {
+    dir_div.text = 'Listing\u2026';
+    ctrl.send(ids['open_ms_list'], {path: path}, function (resp) {
+        if (!resp || resp.status !== 'ok') {
+            dir_div.text = '\u26a0 ' + esc((resp && resp.message) || 'no reply');
+            return;
+        }
+        window.__cvOpenMsShow(resp.listing);
+    });
+};
+"""
+
+_OPEN_MS_PICK_JS = """
+const v = (cb_obj.value || [])[0];
+if (!v) return;
+const i = v.indexOf('|'), kind = v.slice(0, i), path = v.slice(i + 1);
+if (kind === 'msv2' || kind === 'msv4') path_input.value = path;
+else if (window.__cvOpenMsList) window.__cvOpenMsList(path);
 """
 
 # The companion output's two page-side rules (notebook_state_design.md,
@@ -4644,6 +4758,19 @@ class VisibilityPlotter:
         # again restores its saved view only when it is called the same way
         # (_saved_view, notebook_state_design.md case C).
         self._call_args = _call_signature(dict(locals()))
+        # Every argument as given, for a plotter opened on other data from
+        # this one ("Open MS...", issue #49: open_ms.sibling_arguments).
+        self._init_args = {k: v for k, v in locals().items()
+                           if k not in ("self", "__class__")}
+        # The tab this plotter is shown in is its own (the visplot task;
+        # transport='websocket'), not a notebook cell: only then can it
+        # open another MS in a new tab (issue #49).  Panel mode (vispanel)
+        # and headless exports never offer it.
+        self._owns_window = (transport == "websocket" and not headless
+                             and not plotfile and not self._panel_mode)
+        # The plotters shown from one visplot() call (open_ms.WindowGroup);
+        # made when this one is first served, shared with those it opens.
+        self._window_group = getattr(self, "_window_group", None)
         # Preferences first (prefs.py, issue 6 of issue35_spinoffs.md): an
         # argument left at None takes the preference, else the built-in
         # default, before anything below validates or uses it.  The task
@@ -4772,6 +4899,10 @@ class VisibilityPlotter:
                 self._build_panels()
             return
 
+        if self._owns_window:
+            # This page's load-time scripts only, not an earlier tab's
+            # (Open MS..., issue #49; also visplot() run twice in one session).
+            _forget_earlier_tab_scripts()
         self._build_comm()
         with self._closing_on_error():
             self._build_panels()
@@ -5163,11 +5294,15 @@ class VisibilityPlotter:
         elif kernel_name and ReductionBackend(backend) != ReductionBackend.REMOTE:
             log.warning("kernel_name=%r is ignored with backend=%r (only "
                         "backend='remote' uses a kernel)", kernel_name, backend)
+        # "Open MS..." (issue #49): a plotter opened from a remote one uses
+        # that one's kernel, with a worker of its own (open_ms.py).
+        _share = getattr(self, "_share_remote", None)
         if self._vis_remote:
             if ReductionBackend(backend) != ReductionBackend.REMOTE:
                 raise ValueError(f"vis={vis!r}: no such file or directory")
             ctx = _make_remote_context(vis, kernel_name, "auto",
-                                       remote_endpoint=remote_endpoint)
+                                       remote_endpoint=remote_endpoint,
+                                       share=_share)
             if ctx.backend_kind == _MSV2:
                 self._ms_path = vis
             else:
@@ -5176,12 +5311,12 @@ class VisibilityPlotter:
         elif ms is not None:
             self._meta, self._reader, self._context = open_ms(
                 ms, backend=backend, remote_endpoint=remote_endpoint,
-                kernel_name=kernel_name
+                kernel_name=kernel_name, share=_share
             )
         else:
             self._meta, self._reader, self._context = open_ps(
                 ps, backend=backend, remote_endpoint=remote_endpoint,
-                kernel_name=kernel_name
+                kernel_name=kernel_name, share=_share
             )
 
         # Version check (2026-10-12): a kernel running another cubevis
@@ -5584,6 +5719,9 @@ class VisibilityPlotter:
             # close(): the page parks its GUI (2026-12-06, _park_page)
             "closed": str(uuid4()),
             "reattach": str(uuid4()),
+            # "Open MS..." (issue #49): another MS in a new tab
+            "open_ms": str(uuid4()),
+            "open_ms_list": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once
         # the plotter is closed (_while_open); Done and the theme do not
@@ -5606,6 +5744,9 @@ class VisibilityPlotter:
         # for it, with the panels as drawn now, when it loads (reads data).
         self._pipe["control"].register(self._ids["snapshot"], self._handle_snapshot)
         self._pipe["control"].register(self._ids["reattach"], guard(self._handle_reattach))
+        # reads none of this plotter's data: not guarded
+        self._pipe["control"].register(self._ids["open_ms"], self._handle_open_ms)
+        self._pipe["control"].register(self._ids["open_ms_list"], self._handle_open_ms_list)
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
         # export) on their own pipe WITHOUT queue squashing: a squashing
@@ -6145,6 +6286,19 @@ class VisibilityPlotter:
             code=self._do_plot_js + _PAGE_REATTACH_JS, args=args,
             description="page reattach")
 
+    def _on_document_ready(self, cb) -> None:
+        """Run *cb* once the page has loaded (``DocumentReady`` on
+        ``curdoc()``, which the page written by ``show()`` carries).
+        ``curdoc()`` is the process's: what a plotter in its own tab adds
+        there is noted, and dropped by the next such plotter
+        (``_forget_earlier_tab_scripts``) -- else a second tab got the
+        first one's scripts too, with the first one's pipes (issue #49)."""
+        from bokeh.events import DocumentReady
+        from bokeh.io import curdoc
+        curdoc().js_on_event(DocumentReady, cb)
+        if getattr(self, "_owns_window", False):
+            _TAB_DOCUMENT_READY.append(cb)
+
     def _install_connection_status(self) -> None:
         '''For a remote session: every 2 s while the busy chip is up, ask
         ``_handle_conn_state`` and put its answer in the chip.  Nothing for
@@ -6152,12 +6306,10 @@ class VisibilityPlotter:
         if "conn" not in getattr(self, "_pipe", {}):
             return
         try:
-            from bokeh.events import DocumentReady
-            from bokeh.io import curdoc
             from bokeh.models import CustomJS
             cb = CustomJS(args={"pipe": self._pipe["conn"], "id": self._ids["conn"]},
                           code=_CONNECTION_STATUS_JS)
-            curdoc().js_on_event(DocumentReady, cb)
+            self._on_document_ready(cb)
         except Exception as exc:                      # noqa: BLE001 -- a missing nicety
             log.debug("connection status in the busy chip not installed: %s", exc)
 
@@ -6175,11 +6327,9 @@ class VisibilityPlotter:
         btn = Button(label="? Help", button_type="default", width=70)
         btn.js_on_click(CustomJS(args={"base": base}, code=_helptext.HELP_BUTTON_JS))
         try:
-            from bokeh.events import DocumentReady
-            from bokeh.io import curdoc
             args = {"base": base, "sources": self._help_sources(),
                     "status_row": self._status_row}
-            curdoc().js_on_event(DocumentReady, CustomJS(args=args, code=_helptext.KEY_HANDLER_JS))
+            self._on_document_ready(CustomJS(args=args, code=_helptext.KEY_HANDLER_JS))
         except Exception as exc:                      # noqa: BLE001
             log.debug("help key not installed: %s", exc)
         return btn
@@ -6190,10 +6340,8 @@ class VisibilityPlotter:
         any gear tab is added, which is when such views are made.
         Non-fatal if unavailable."""
         try:
-            from bokeh.events import DocumentReady
-            from bokeh.io import curdoc
             from bokeh.models import CustomJS
-            curdoc().js_on_event(DocumentReady, CustomJS(code=_TEXT_INPUT_VIEW_GUARD_JS))
+            self._on_document_ready(CustomJS(code=_TEXT_INPUT_VIEW_GUARD_JS))
         except Exception as exc:                      # noqa: BLE001
             log.debug("text input view guard not installed: %s", exc)
 
@@ -6211,10 +6359,8 @@ class VisibilityPlotter:
         text input the pointer or the keyboard focus reaches, before the
         browser decides to show its list.  Non-fatal if unavailable."""
         try:
-            from bokeh.events import DocumentReady
-            from bokeh.io import curdoc
             from bokeh.models import CustomJS
-            curdoc().js_on_event(DocumentReady, CustomJS(code=_NO_AUTOFILL_PAGE_JS))
+            self._on_document_ready(CustomJS(code=_NO_AUTOFILL_PAGE_JS))
         except Exception as exc:                      # noqa: BLE001 -- a missing nicety
             log.debug("page-wide autocomplete=off not installed: %s", exc)
 
@@ -6240,13 +6386,11 @@ class VisibilityPlotter:
         if self._theme != "light":
             return
         try:
-            from bokeh.events import DocumentReady
-            from bokeh.io import curdoc
             from bokeh.models import CustomJS
 
             cb = CustomJS(args=dict(self._theme_restyle_args),
                           code="const light = true;\n" + _THEME_RESTYLE_JS)
-            curdoc().js_on_event(DocumentReady, cb)
+            self._on_document_ready(cb)
         except Exception as exc:
             log.warning(
                 "could not apply theme='light' at startup (%s); the GUI "
@@ -7379,6 +7523,26 @@ for (const dt of other.tools) {
 
     async def _task_server(self):
         self._result_future = asyncio.Future()
+        if self._owns_window and self._window_group is None:
+            # The first plotter of this visplot() call ("Open MS...",
+            # issue #49): the tabs it opens are served on this loop.
+            from .open_ms import WindowGroup
+            self._window_group = WindowGroup(self)
+        try:
+            await self._serve()
+        finally:
+            group = self._window_group
+            if group is not None and group.root is not self:
+                # A tab opened by Open MS: its data close with its tab
+                # (the first plotter's are closed by the visplot task).
+                self.close()
+        if group is not None and group.root is self:
+            # visplot() returns once every tab is done; the others run on
+            # this loop, which asyncio.run would otherwise stop under them.
+            await group.wait_for_others()
+        return self.result()
+
+    async def _serve(self):
         if self._comm_mgr.address:
             #
             # The serve() context manager must outlive any individual
@@ -7403,7 +7567,6 @@ for (const dt of other.tools) {
                 await self._result_future
         else:
             await self._comm_mgr.process_messages()
-        return self.result()
 
     def _stop(self, _=None):
         if self._result_future is not None and not self._result_future.done():
@@ -8906,6 +9069,132 @@ for (const dt of other.tools) {
         self._stop()
         return {"result": "stopped"}
 
+    # ------------------------------------------------------------------ #
+    # "Open MS..." (issue #49)                                             #
+    # ------------------------------------------------------------------ #
+
+    def _open_sibling(self, path: str) -> "VisibilityPlotter":
+        """A plotter for *path* with this one's arguments but not its data
+        selection (``open_ms.sibling_arguments``); a remote one uses this
+        one's kernel.  Blocks: opening the data (and, remotely, starting a
+        worker) is done here."""
+        from .open_ms import sibling_arguments
+        kw = sibling_arguments(self._init_args, path)
+        cls = type(self)
+        other = cls.__new__(cls)
+        remote = next((o for o in (self._context, self._reader)
+                       if type(o).__name__ == "RemoteReductionContext"), None)
+        if remote is not None:
+            other._share_remote = remote
+        other._window_group = self._window_group
+        other.__init__(**kw)
+        return other
+
+    def _remote_context(self):
+        """The ``RemoteReductionContext`` of a remote session, else None."""
+        return next((o for o in (getattr(self, "_context", None), getattr(self, "_reader", None))
+                     if type(o).__name__ == "RemoteReductionContext"), None)
+
+    def _list_dir(self, path: Optional[str]) -> dict:
+        """``open_ms.list_dir`` where the data are read: here, or in this
+        plotter's worker on the kernel's host.  *path* None: the folder
+        holding this plotter's data.  Blocks."""
+        from .open_ms import list_dir, remote_list_code
+        if not path:
+            src = str(self._source_path or "")
+            path = os.path.dirname(src.rstrip("/")) or "."
+        remote = self._remote_context()
+        if remote is None:
+            return list_dir(path)
+        listing = remote.exec_code(remote_list_code(path), timeout=120)
+        if not isinstance(listing, dict) or "kind" not in listing:
+            raise RuntimeError(f"the kernel did not list {path}: {listing!r}")
+        return listing
+
+    async def _handle_open_ms_list(self, msg, context=None):
+        """The Open MS browser: one folder's measurement sets and folders."""
+        if not self._owns_window:
+            return {"status": "error", "message": "not offered here"}
+        from .open_ms import error_text
+        path = (msg or {}).get("path") or None
+        try:
+            listing = await asyncio.get_running_loop().run_in_executor(
+                None, self._list_dir, path)
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            log.debug("visplot: listing %r failed", path, exc_info=True)
+            return {"status": "error", "message": error_text(exc, str(path))}
+        if listing["kind"] != "dir" and listing.get("parent") and not listing.get("error"):
+            # an MS or a missing folder given: show the folder it is in
+            listing = await asyncio.get_running_loop().run_in_executor(
+                None, self._list_dir, listing["parent"])
+        return {"status": "ok", "listing": listing}
+
+    async def _handle_open_ms(self, msg, context=None):
+        """Open another MS in a new plotter, shown in a new tab (issue #49).
+
+        The path is checked first where the data are read (here, or on the
+        kernel's host for a remote session, where the new worker opening it
+        is the check), and an MS already open in one of this session's tabs
+        is refused: two sets of pending flags for one MS would each be
+        committed without the other.  Building the plotter runs off the
+        event loop, so this tab (and the others) keep answering meanwhile.
+        """
+        from .open_ms import error_text, normalize_path, same_data, WindowGroup
+        if not self._owns_window:
+            return {"status": "error",
+                    "message": "Open MS\u2026 is offered only where visplot has its own "
+                               "tab; in a notebook, run visplot in another cell"}
+        path = normalize_path((msg or {}).get("path"))
+        if not path:
+            return {"status": "error",
+                    "message": "Give the path of a measurement set (MSv2) or a "
+                               "Processing Set (MSv4)"}
+        # What the path is, where the data are read (here, or on the
+        # kernel's host): a folder is listed instead (the browser).
+        loop = asyncio.get_running_loop()
+        try:
+            listing = await loop.run_in_executor(None, self._list_dir, path)
+        except Exception as exc:                            # noqa: BLE001
+            return {"status": "error", "message": error_text(exc, path)}
+        kind = listing.get("kind")
+        if kind == "dir":
+            return {"status": "browse", "listing": listing,
+                    "message": f"{path} is a folder"}
+        if kind == "missing":
+            return {"status": "error", "message": f"{path!r}: no such file or directory"}
+        if kind not in ("msv2", "msv4"):
+            return {"status": "error",
+                    "message": f"{path!r} is a file; a measurement set is a directory "
+                               "(MSv2: a casacore table; MSv4: a Zarr store)"}
+        if self._window_group is None:
+            self._window_group = WindowGroup(self)
+        for open_path in self._window_group.open_paths():
+            if same_data(open_path, path):
+                return {"status": "error",
+                        "message": f"{os.path.basename(path)} is already open in a visplot "
+                                   "tab; use that tab (two tabs on one MS would each "
+                                   "commit their own pending flags)"}
+        t0 = loop.time()
+        try:
+            other = await loop.run_in_executor(None, self._open_sibling, path)
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            log.warning("visplot: Open MS %r failed", path, exc_info=True)
+            text = error_text(exc, path)
+            return {"status": "error", "message": f"Could not open {path}: {text}"}
+        try:
+            app_context, _task = other(exe.Context(exe.Mode.SYNC), uuid4())
+            # writes the page and opens the browser on it (webbrowser):
+            # off the loop too, a browser start can take a moment
+            await loop.run_in_executor(None, app_context.show)
+        except Exception as exc:                            # noqa: BLE001
+            log.warning("visplot: showing %r failed", path, exc_info=True)
+            other.close()
+            return {"status": "error", "message": f"Could not show {path}: {exc}"}
+        self._window_group.start(other)
+        log.info("visplot: opened %s in a new tab in %.1fs", path, loop.time() - t0)
+        return {"status": "ok",
+                "message": f"Opened {os.path.basename(path)} in a new tab"}
+
     async def _handle_box_select(self, msg: dict, panel: str,
                                  obj=None) -> Optional[dict]:
         """Flag / Unflag box from a FlagTool (FlagDB v2).
@@ -9733,6 +10022,36 @@ setTimeout(function () {
             code="row.visible = false;"
                  "if (window.__cvSavePrefs) window.__cvSavePrefs('app', null, path_input.value);"))
 
+    def _wire_open_ms(self) -> None:
+        """The "Open MS…" button and its path row (issue #49); nothing where
+        this plotter does not own its tab (``_owns_window``)."""
+        if self._open_ms_btn is None:
+            return
+        from bokeh.models import CustomJS
+        self._open_ms_btn.js_on_click(CustomJS(
+            args={"row": self._open_ms_row, "path_input": self._open_ms_path},
+            code=_SAVE_PREFS_OPEN_JS
+                 + "if (row.visible && window.__cvOpenMsList && !window.__cvOpenMsDir)"
+                   " window.__cvOpenMsList(null);"))
+        self._open_ms_cancel.js_on_click(CustomJS(
+            args={"row": self._open_ms_row}, code="row.visible = false;"))
+        go = CustomJS(
+            args={"ctrl": self._pipe["control"], "ids": self._ids,
+                  "notify_div": self._notify_div, "row": self._open_ms_row,
+                  "path_input": self._open_ms_path, "go_btn": self._open_ms_go},
+            code=_OPEN_MS_JS)
+        self._open_ms_go.js_on_click(go)
+        # Enter in the path field opens it, as the button does
+        self._open_ms_path.js_on_event(ValueSubmit, go)
+        self._app_context.add_init_script(
+            code=_OPEN_MS_BROWSER_JS,
+            args={"ctrl": self._pipe["control"], "ids": self._ids,
+                  "list": self._open_ms_list, "dir_div": self._open_ms_dir_div,
+                  "path_input": self._open_ms_path, "go": go, "go_btn": self._open_ms_go},
+            description="open MS browser")
+        self._open_ms_list.js_on_change("value", CustomJS(
+            args={"path_input": self._open_ms_path}, code=_OPEN_MS_PICK_JS))
+
     def _wire_grid(self) -> None:
         """Connect the grid to doPlot (after ``_build_toolbar``): a
         drill-down sets the sidebar to the cell's selection and plots it in
@@ -9880,6 +10199,7 @@ html, body { height: 100%; margin: 0; }
         toolbar                  = self._build_toolbar(toggle_btn)
         self._wire_grid()
         self._wire_save_prefs()
+        self._wire_open_ms()
         side_container, over_container = self._build_plot_area()
 
         # Both containers always in the document; only one visible.
@@ -11359,8 +11679,45 @@ if (!r.ok) {
             self._save_prefs_path,
             row(self._save_prefs_go, self._save_prefs_cancel),
             visible=False, width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+        # "Open MS..." (issue #49): another MS in a new tab, beside the
+        # Source it would be an alternative to.  Only where this plotter
+        # owns its tab (the visplot task); in a notebook cell
+        # (visplot.notebook) the next MS is opened in another cell.  Same
+        # shape as "Save my defaults…": the button opens a path row.
+        self._open_ms_btn = self._open_ms_path = self._open_ms_go = None
+        self._open_ms_row = None
+        _source_rows = [path_div]
+        if self._owns_window:
+            self._open_ms_btn = Button(label="Open MS\u2026", button_type="default",
+                                       width=_SIDEBAR_WIDTH, stylesheets=[dark],
+                                       margin=(2, 0, 4, 0))
+            self._open_ms_path = TextInput(
+                value="", title="Open in a new tab",
+                placeholder="path of an MS or Processing Set",
+                width=_SIDEBAR_WIDTH, stylesheets=[dark])
+            # The browser (Darrell, 2026-12-09): the folder's measurement
+            # sets and sub-folders, listed where the data are read (here,
+            # or on the kernel's host).  A folder opens on a click; an MS
+            # fills the path (a double click opens it).
+            self._open_ms_dir_div = Div(
+                text="", width=_SIDEBAR_WIDTH,
+                styles={"font-family": "monospace", "font-size": "11px",
+                        "word-break": "break-all", "color": "#a6adc8"})
+            self._open_ms_list = MultiSelect(
+                options=[], value=[], size=12, width=_SIDEBAR_WIDTH,
+                stylesheets=[dark])
+            self._open_ms_go = Button(label="Open", button_type="primary", width=80,
+                                      stylesheets=[dark])
+            self._open_ms_cancel = Button(label="Cancel", button_type="default", width=80,
+                                          stylesheets=[dark])
+            self._open_ms_row = column(
+                self._open_ms_path,
+                self._open_ms_dir_div, self._open_ms_list,
+                row(self._open_ms_go, self._open_ms_cancel),
+                visible=False, width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+            _source_rows += [self._hover(self._open_ms_btn, "open_ms"), self._open_ms_row]
         self._sidebar_col = column(
-            path_div,
+            *_source_rows,
             _section("Data"),
             self._hover(self._col_select, "col"),
             self._hover(field_col, "field"), self._spw_select,

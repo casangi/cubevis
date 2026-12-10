@@ -201,7 +201,9 @@ PREFS: Dict[str, Dict[str, Pref]] = {
         "layout":          Pref("side", _choice(LAYOUTS), "the layout at startup", "layout"),
         "pin_layout":      Pref(False, _bool, "presets keep the layout", "pin_layout"),
         "compact_toolbar": Pref(True, _bool, "the compact toolbar", "compact_toolbar"),
-        "sidebar_open":    Pref(True, _bool, "the sidebar is open at startup"),
+        # Issue #55 (2026-12-10): True opens the Data drawer, pinned, at
+        # startup; the default is every drawer closed, the plots full width.
+        "sidebar_open":    Pref(False, _bool, "the Data drawer is open (pinned) at startup"),
     },
     "grid": {
         "rows":  Pref(3, _grid(0), "rows per page", "gridrows"),

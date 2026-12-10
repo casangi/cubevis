@@ -213,6 +213,263 @@ _SPW_ROW_H        = 24    # SPW table row height (px)
 _SPW_HDR_H        = 28    # SPW table header height (px)
 _SPW_MAX_ROWS     = 10    # rows shown before the table scrolls
 _SIDEBAR_WIDTH_COL = 268    # column width including padding
+
+# The drawers and their rail (issue #55, 2026-12-10).  _RAIL_WIDTH is the
+# rail down the left edge; an unpinned drawer floats just right of it.
+_RAIL_WIDTH = 30
+_DRAWER_TITLES = {"data": "Data", "view": "View", "flag": "Flag"}
+_DRAWER_FLOAT_STYLES = {
+    "position": "absolute", "top": "0px", "left": f"{_RAIL_WIDTH}px",
+    "height": "100%", "z-index": "30",
+    "box-shadow": "6px 0 14px rgba(0,0,0,0.45)",
+}
+# Vertical labels on the rail's buttons.
+_RAIL_BTN_CSS = """
+.bk-btn {
+    writing-mode: vertical-rl; transform: rotate(180deg);
+    padding: 6px 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em;
+    width: 100%; height: 100%;
+}
+"""
+
+# The View drawer's groups (issue #55, after visplot_layout_proposal.md
+# §3.3): what each group of views is for.  A preset in no group goes
+# under "Other".
+_VIEW_GROUPS = (
+    ("Survey: which antenna, baseline or time is wrong",
+     ("vplot", "antmatrix", "zscore", "phaserms-time", "phaserms-uvdist")),
+    ("One baseline: look closely, stepping ◀ ▶",
+     ("waterfall", "phase-waterfall", "spectrum", "timeseries")),
+    ("Band and interference: shared by many baselines",
+     ("waterfall-all", "phaserms-freq", "radplot")),
+)
+
+_CHIP_CSS = """
+.cv-chip { font-size: 12px; color: #a6adc8; white-space: nowrap; cursor: pointer; }
+.cv-chip b { color: #cdd6f4; font-weight: 600; display: inline-block; max-width: 100px;
+             overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
+.cv-chip:hover b { text-decoration: underline; }
+"""
+
+# The toolbar's chips (issue #55): the current value of each selection
+# axis.  Args: chips, field_sel, spw_src, corr_cbg, scan_inp, ant_src,
+# bl_src.  A chip opens the Data drawer when clicked.
+_STEP_SUMMARY_JS = r"""
+window.__cvStepSummary = function () {
+const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
+const pick = (src, col) => {
+    const names = (src.data[col] || []);
+    const idx = src.selected.indices || [];
+    const n = names.length;
+    // Mid-iteration: the current row (iteration_subset.py, the ▶ in the table).
+    const cur = (src.data['iter_cur'] || []).indexOf(1);
+    if (cur >= 0) {
+        const v = String(names[cur]);
+        return {short: '\u25b6 ' + v, full: v + ' (stepping; ticked: ' + (idx.length || 'all') + ')'};
+    }
+    if (!idx.length || idx.length === n) return {short: 'all', full: 'all ' + n};
+    if (idx.length === 1) { const v = String(names[idx[0]]); return {short: v, full: v}; }
+    const list = idx.map(i => String(names[i]));
+    return {short: idx.length + ' of ' + n, full: list.join(', ')};
+};
+let fieldLabel = field_sel.value;
+for (const o of (field_sel.options || [])) {
+    if (Array.isArray(o) && String(o[0]) === String(field_sel.value)) { fieldLabel = o[1]; break; }
+}
+const corr = (corr_cbg.active || []).map(i => corr_cbg.labels[i]);
+const scanCur = window.__cvScanCur && window.__cvScanCur.scan;
+const scan = (scanCur != null) ? '\u25b6 ' + scanCur : String(scan_inp.value || '').trim();
+const vals = {
+    field: {short: fieldLabel || 'all', full: fieldLabel || 'all'},
+    spw: pick(spw_src, 'name'),
+    corr: {short: corr.length === corr_cbg.labels.length ? 'all' : (corr.join(',') || 'none'),
+           full: corr.join(', ') || 'none'},
+    scan: {short: scan || 'all', full: scan || 'all'},
+    antenna: pick(ant_src, 'name'),
+    baseline: pick(bl_src, 'name'),
+};
+for (const k in chips) {
+    const c = chips[k]; if (!c || !vals[k]) continue;
+    const name = (c.tags && c.tags[0]) || k;
+    c.text = "<span class='cv-chip' title='" + esc(name + ': ' + vals[k].full + ' (click: Data drawer)') +
+             "' onclick=\"(window.__cvDrawerFor || {})['" + uid + "'] && window.__cvDrawerFor['" + uid +
+             "'].open('data', {keep: true})\">" +
+             esc(name) + " <b>" + esc(vals[k].short) + "</b></span>";
+}
+};
+window.__cvStepSummary();
+"""
+# On a change of a selection widget, or a step: refresh the chips once the
+# change has settled (the steppers' own callbacks run asynchronously).
+_STEP_SUMMARY_LATER_JS = (
+    "setTimeout(function () { if (window.__cvStepSummary) window.__cvStepSummary(); }, 60);")
+
+# The keys (issue #55): (key, what it does), in the order the key sheet
+# lists them.  _HOTKEYS_JS acts on them; this table is only for the sheet
+# (and the documentation).
+_HOTKEYS = (
+    ("←  →", "previous / next baseline, and plot"),
+    ("Shift+←  →", "previous / next antenna, and plot"),
+    ("[  ]", "previous / next spectral window, and plot"),
+    ("{  }", "previous / next field, and plot"),
+    ("Enter", "Plot ▶"),
+    ("U  /  Shift+U", "undo / redo the last flag"),
+    ("R", "flag reach: next Baselines choice"),
+    ("1  2  3  4", "One / Side by Side / Over / Under / Grid"),
+    ("D  V  G", "open or close the Data / View / Flag drawer"),
+    ("Esc", "close the drawer (unless pinned); leave a text field"),
+    ("?", "help for the control under the pointer; else this list"),
+)
+
+# Installed once per page.  Args: plot_btn, layout_rbg, steps {axis:
+# [prev, next] or null}, undo, redo, reach_bl, owns_window, keys.  Keys
+# are ignored while typing (inputs, selects, the tables' cells), with
+# Ctrl / Cmd / Alt held, and -- in a notebook, where visplot shares the
+# page -- unless the pointer is over visplot.
+_HOTKEYS_JS = r"""
+window.__cvKeys = window.__cvKeys || {};
+if (!window.__cvKeys[uid]) {
+    window.__cvKeys[uid] = true;
+    let inside = owns_window;
+    const isOurs = (e) => {
+        const path = e.composedPath ? e.composedPath() : [e.target];
+        return path.some(el => el && el.classList && el.classList.contains('cv-root-' + uid));
+    };
+    if (!owns_window) {
+        document.addEventListener('mouseover', (e) => { inside = isOurs(e); }, true);
+    }
+    const typing = (e) => {
+        const path = e.composedPath ? e.composedPath() : [e.target];
+        for (const el of path) {
+            if (!el || !el.tagName) continue;
+            const t = el.tagName;
+            if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable) return true;
+            if (el.classList && (el.classList.contains('slick-cell') || el.classList.contains('slick-viewport'))) return true;
+        }
+        return false;
+    };
+    const press = (b) => {
+        if (!b || b.disabled) return false;
+        for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
+        return true;
+    };
+    const step = (axis, d) => {
+        const p = steps[axis];
+        return p ? press(p[d < 0 ? 0 : 1]) : false;
+    };
+    const sheetId = '__cv_key_sheet';
+    const hideSheet = () => { const el = document.getElementById(sheetId); if (el) el.remove(); };
+    const showSheet = () => {
+        if (document.getElementById(sheetId)) { hideSheet(); return; }
+        const o = document.createElement('div');
+        o.id = sheetId;
+        o.style.cssText = 'position:fixed;inset:0;z-index:2147482500;display:flex;align-items:center;' +
+            'justify-content:center;background:rgba(17,17,27,0.55);font:13px system-ui,sans-serif';
+        const box = document.createElement('div');
+        box.style.cssText = 'background:#1e1e2e;color:#cdd6f4;border:1px solid #45475a;border-radius:10px;' +
+            'padding:14px 20px;box-shadow:0 10px 30px rgba(0,0,0,0.45);min-width:26rem';
+        let h = '<div style="font-size:15px;font-weight:600;margin-bottom:8px">visplot keys</div><table>';
+        for (const [k, what] of keys)
+            h += '<tr><td style="padding:2px 14px 2px 0;white-space:nowrap;font-family:monospace;color:#f9e2af">' +
+                 k + '</td><td>' + what + '</td></tr>';
+        h += '</table><div style="margin-top:8px;color:#a6adc8;font-size:11px">Any key or click closes this.</div>';
+        box.innerHTML = h;
+        o.appendChild(box);
+        o.addEventListener('click', hideSheet);
+        document.body.appendChild(o);
+    };
+    document.addEventListener('keydown', (e) => {
+        if (document.getElementById(sheetId)) { hideSheet(); e.preventDefault(); return; }
+        if (e.ctrlKey || e.metaKey || e.altKey) return;
+        if (!inside || typing(e)) return;
+        // '?' with a control's help under the pointer was handled by the
+        // help key (help_text.py), which runs first and prevents default.
+        if (e.key === '?') { setTimeout(() => { if (!e.defaultPrevented) showSheet(); }, 0); return; }
+        if (e.defaultPrevented || e.repeat && e.key === 'Enter') return;
+        let done = false;
+        const dr = (window.__cvDrawerFor || {})[uid];
+        const st = dr ? dr.state : {};
+        switch (e.key) {
+        case 'ArrowLeft':  done = step(e.shiftKey ? 'antenna' : 'baseline', -1); break;
+        case 'ArrowRight': done = step(e.shiftKey ? 'antenna' : 'baseline', 1); break;
+        case '[': done = step('spw', -1); break;
+        case ']': done = step('spw', 1); break;
+        case '{': done = step('field', -1); break;
+        case '}': done = step('field', 1); break;
+        case 'Enter': {
+            const path = e.composedPath ? e.composedPath() : [];
+            if (path.some(el => el && el.tagName === 'BUTTON')) return;   // the button's own Enter
+            done = press(plot_btn); break;
+        }
+        case 'u': done = press(undo); break;
+        case 'U': done = press(redo); break;
+        case 'r': case 'R':
+            if (reach_bl && reach_bl.options && reach_bl.options.length) {
+                const vals = reach_bl.options.map(o => Array.isArray(o) ? o[0] : o);
+                const i = vals.indexOf(reach_bl.value);
+                reach_bl.value = vals[(i + 1) % vals.length];
+                done = true;
+            }
+            break;
+        case '1': case '2': case '3': case '4':
+            if (layout_rbg) {
+                const i = parseInt(e.key, 10) - 1;
+                if (i < layout_rbg.labels.length) { layout_rbg.active = i; done = true; }
+            }
+            break;
+        case 'd': case 'D': if (dr) { dr.open('data'); done = true; } break;
+        case 'v': case 'V': if (dr) { dr.open('view'); done = true; } break;
+        case 'g': case 'G': if (dr) { dr.open('flag'); done = true; } break;
+        case 'Escape':
+            if (dr && st.open && !st.pinned) { dr.open(null); done = true; }
+            break;
+        }
+        if (done) { e.preventDefault(); e.stopPropagation(); }
+    }, true);
+}
+"""
+
+# window.__cvDrawer(name, opts) opens drawer *name* ('data', 'view', 'flag')
+# or, with null, closes the one open; a click on the open one's rail button
+# closes it (unless opts.keep).  window.__cvDrawerPin(on) docks the drawer
+# beside the plots or floats it over them.  Installed once per page (an
+# init script); args: sidebar, drawers, rail, title, pin, titles,
+# float_styles, start, pinned.
+_DRAWER_JS = r"""
+const st = {open: start || null, pinned: !!pinned};
+const applyPin = function () {
+    const s = Object.assign({}, sidebar.styles);
+    for (const k in float_styles) delete s[k];
+    if (!st.pinned) Object.assign(s, float_styles);
+    sidebar.styles = s;
+};
+const open = function (name, opts) {
+    opts = opts || {};
+    if (name && st.open === name && !opts.keep) name = null;
+    if (name && !drawers[name]) return;
+    st.open = name || null;
+    for (const k in drawers) drawers[k].visible = (k === st.open);
+    for (const k in rail) rail[k].button_type = (k === st.open) ? 'primary' : 'default';
+    if (st.open) title.text = titles[st.open] || '';
+    sidebar.visible = !!st.open;
+    applyPin();
+};
+const setPin = function (on) {
+    st.pinned = !!on;
+    if (pin.active !== st.pinned) pin.active = st.pinned;
+    applyPin();
+};
+// Per plotter (uid): a notebook can show several visplots on one page.
+// The window-wide names are the last plotter's, for a page with one.
+window.__cvDrawerFor = window.__cvDrawerFor || {};
+window.__cvDrawerFor[uid] = {open: open, pin: setPin, state: st};
+window.__cvDrawer = open;
+window.__cvDrawerPin = setPin;
+window.__cvDrawerState = st;
+"""
+# What a rail button, the header's Pin / close, a chip and the grid's gear
+# run: this plotter's drawers.  Args: uid (and name / cb_obj as used).
+_DRAWER_CALL_JS = "const _d = (window.__cvDrawerFor || {})[uid]; if (_d) "
 # Height of the status / help area at the bottom of the window: five lines
 # of help text at 12 px.  Fixed, so showing help never moves anything.
 _STATUS_HEIGHT     = 96
@@ -309,7 +566,13 @@ _STATIC_HINTS = {
     "flag_shown": "<b>Show flagged data</b> \u2014 also draw samples that are flagged now, on disk or pending, in the chosen color  | Needed to unflag: an Unflag box can only take what is drawn",
     "flag_undo": "<b>Undo / Redo / Clear</b> \u2014 step back through the pending flags one box at a time, forward again, or drop them all  | Nothing here touches the data on disk",
     "flag_report": "<b>Describe pending flags</b> \u2014 open a page listing every pending flag in order: what it covers, how far it reached, its filter, its reason and how many samples it changes",
-    "tb_sidebar": "<b>\u27e8 / \u27e9</b> \u2014 hide or show the configuration panel on the left, to give the plots the full width",
+    "rail_data": "<b>Data</b> \u2014 open the Data drawer: which rows are read (the MS, column, field, spectral windows, correlations, scans, antennas, baselines, time and UV range)  | Click again, press <b>Esc</b> or \u2715 to close it  | Key: <b>D</b>",
+    "rail_view": "<b>View</b> \u2014 open the View drawer: the views (presets), grouped by what they are for, the Grid controls, Pin layout, Time labels and Save my defaults  | Key: <b>V</b>",
+    "rail_flag": "<b>Flag</b> \u2014 open the Flag drawer: the filter, Preview, how pending and flagged data are shown, export / commit and Describe pending flags  | What a flag box reaches, the reason and Undo are in the strip under the plots  | Key: <b>G</b>",
+    "drawer_pin": "<b>Pin</b> \u2014 keep the drawer beside the plots instead of over them  | Unpinned, a drawer floats over the left of the plots and the plots keep the full width; pinned, the plots move over to make room",
+    "drawer_close": "<b>Close</b> the drawer (or press <b>Esc</b>, or click its name on the rail again)",
+    "tb_view": "<b>View</b> \u2014 choose a view (preset): both panels set up for one way of looking at the data, then plotted  | The same views, with their groups, are in the View drawer  | Keys: none yet",
+    "tb_step": "<b>What is plotted</b> \u2014 the current field, spectral windows, correlations, scan, antennas and baselines  | <b>\u25c0 \u25b6</b> step to the previous / next one and plot, as the buttons in the Data drawer do  | Click a name to open the Data drawer  | Keys: <b>\u2190 \u2192</b> baseline, <b>Shift+\u2190 \u2192</b> antenna, <b>[ ]</b> spectral window, <b>{ }</b> field",
     "tb_plot": "<b>Plot</b> \u2014 draw both panels with everything as now set in the panel on the left  | Selections, axes, quantities and window settings take effect only when this is pressed; color scaling applies at once  | <b>Orange</b>: something has been changed since the last Plot and is not shown yet  | Pending flags are kept",
     "tb_reload": "<b>Reload</b> \u2014 read the data again and redraw  | Use after something else has changed the data on disk  | <span style=\"color:#f38ba8\"><b>Discards pending (unapplied) flags</b></span>",
     "tb_layout": "<b>Layout</b> \u2014 one panel, or both: side by side or one above the other  | Side by side suits Baseline \u00d7 Time; one above the other gives a waterfall the full width  | Each preset switches to the layout that suits it, unless <b>Pin layout</b> (in the configuration panel) is ticked",
@@ -9865,14 +10128,10 @@ btn.label = '\u2699 Grid panel ' + (tab.visible ? '\u25be' : '\u25b8');
         # The toolbar's gear: the sidebar shown, the tab open, and the
         # sidebar scrolled to it (the Grid section is at the top, but the
         # sidebar may have been scrolled down to the selection).
+        # Issue #55: the Grid section is in the View drawer.
         self._grid_gear_js.args = {"tab": self._grid_tab, "btn": self._grid_tab_btn,
-                                   "sidebar": self._sidebar_col,
-                                   "toggle_btn": getattr(self, "_sidebar_toggle_btn", None)}
-        self._grid_gear_js.code = """
-if (!sidebar.visible) {
-    sidebar.visible = true;
-    if (toggle_btn) toggle_btn.label = '\u27e8';
-}
+                                   "uid": self._hotkey_scope_id}
+        self._grid_gear_js.code = _DRAWER_CALL_JS + """_d.open('view', {keep: true});
 tab.visible = true;
 btn.label = '\u2699 Grid panel \u25be';
 setTimeout(function () {
@@ -9888,8 +10147,8 @@ setTimeout(function () {
             self._hover(self._grid_tab_btn, "grid_panel"),
             self._grid_tab, visible=self._grid_on, width=_SIDEBAR_WIDTH,
             margin=(0, 0, 10, 0), styles={"max-height": "none"})   # as the other sections
-        kids = list(self._sidebar_col.children)
-        self._sidebar_col.children = kids[:1] + [self._grid_section] + kids[1:]
+        view = self._drawers["view"]
+        view.children = [self._grid_section] + list(view.children)
         self._grid_nav = row(*w["nav"], b_play, visible=self._grid_on)
         w["status"].width = 160
         w["probe"].width = 1100
@@ -10147,6 +10406,9 @@ document.documentElement.style.background = '#181825';
             text="""<style>
 html, body { height: 100%; margin: 0; }
 .cv-light .cv-sidebar { background: #f8f8f0 !important; border-right: 1px solid #ccc !important; }
+.cv-light .cv-rail, .cv-light .cv-flag-strip { background: #f0f0e8 !important; border-color: #ccc !important; }
+.cv-light .cv-flag-strip .bk-input { background: #ffffff !important; color: #222222 !important; }
+.cv-light .cv-flag-strip label { color: #222222 !important; }
 .cv-light .cv-sidebar .bk-input { background: #ffffff !important; color: #222222 !important; border-color: #aaa !important; }
 .cv-light .cv-sidebar select.bk-input option { background: #fff; color: #222; }
 .cv-light .cv-sidebar .bk-input-group label,
@@ -10194,7 +10456,7 @@ html, body { height: 100%; margin: 0; }
                          getattr(panel, "_unflag_tool", None)):
                 if tool is not None:
                     tool.response_callback = _flag_resp_cb
-        self._sidebar_toggle_btn = toggle_btn     # the grid's gear opens the sidebar
+        self._sidebar_toggle_btn = None           # issue #55: the rail (self._rail) instead
         self._build_grid()
         toolbar                  = self._build_toolbar(toggle_btn)
         self._wire_grid()
@@ -10297,13 +10559,31 @@ html, body { height: 100%; margin: 0; }
             code=_VIEW_GUARD_JS + "window.__cvInstallSelectViewGuard();",
             description="view guards",
         )
-        body = row(
-            sidebar_col, plot_area, self._grid_area,
-            sizing_mode="stretch_both",
+        # Issue #55: the rail, then the drawer container (floating over
+        # the plots unless pinned: position:absolute inside this row, so
+        # the row is the box it is placed in), then the plots.
+        self._app_context.add_init_script(
+            code=_DRAWER_JS,
+            args=dict(sidebar=self._sidebar_col, drawers=dict(self._drawers),
+                      rail=dict(self._rail_btns), title=self._drawer_title,
+                      pin=self._drawer_pin, titles=dict(_DRAWER_TITLES),
+                      float_styles=dict(_DRAWER_FLOAT_STYLES),
+                      start=self._drawer_start or "", pinned=self._drawer_pinned,
+                      uid=self._hotkey_scope_id),
+            description="drawers",
         )
-        return column(_css_div, toolbar, body, self._grid_readout, status_bar,
-                      self._flag_preview_box,
-                      sizing_mode="stretch_both")
+        body = row(
+            self._rail, sidebar_col, plot_area, self._grid_area,
+            sizing_mode="stretch_both",
+            styles={"position": "relative"},
+        )
+        self._body_row = body
+        self._toolbar_row = toolbar
+        return column(_css_div, toolbar, body, self._grid_readout,
+                      *([self._flag_strip] if self._flag_strip is not None else []),
+                      status_bar, self._flag_preview_box,
+                      sizing_mode="stretch_both",
+                      css_classes=["cv-root", f"cv-root-{self._hotkey_scope_id}"])
 
     @staticmethod
     def _cmap_states(panel) -> list:
@@ -11716,9 +11996,19 @@ if (!r.ok) {
                 row(self._open_ms_go, self._open_ms_cancel),
                 visible=False, width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
             _source_rows += [self._hover(self._open_ms_btn, "open_ms"), self._open_ms_row]
-        self._sidebar_col = column(
+        # ---- Drawers (issue #55, 2026-12-10) ------------------------------
+        #
+        # The one long sidebar is now three drawers, in workflow order:
+        # Data (what is read), View (how it is shown) and Flag, opened by
+        # a click on the rail down the left edge (_build_rail; Darrell,
+        # 2026-12-09: click to open, no hover).  One drawer shows at a
+        # time, in the same container (self._sidebar_col), which either
+        # floats over the left of the plots (unpinned, the default: the
+        # plots keep the window's whole width and nothing redraws when a
+        # drawer opens) or, pinned, sits beside them as the sidebar did.
+        # window.__cvDrawer (_DRAWER_JS) opens, closes and pins.
+        data_kids = [
             *_source_rows,
-            _section("Data"),
             self._hover(self._col_select, "col"),
             self._hover(field_col, "field"), self._spw_select,
             self._hover(column(corr_label, self._corr_cbg,
@@ -11730,23 +12020,86 @@ if (!r.ok) {
             self._hover(column(self._scan_iter.row, scan_inp, self._scan_note,
                                width=_SIDEBAR_WIDTH, margin=(0, 0, 10, 0)), "scan"),
             antenna_col, baseline_col, time_inp, uv_inp,
-            # "Axes" header removed (Group 3 piece 2, 2026-07-31) along
-            # with self._raster_axis_section/_scatter_axis_section that
-            # used to sit under it — axis controls now live in each
-            # panel's gear column, beside the panel (issue #50).
-            *([self._flags.build_widgets(self._pipe["flag"], self._ids["flag"],
-                                         section=_section("Flagging"),
-                                         width=_SIDEBAR_WIDTH,
-                                         stylesheet=self._dark,
-                                         hover=self._hover)]
-              if self._enable_flagging else []),
+        ]
+        # The views (the presets, grouped) are filled in by _build_toolbar,
+        # where their buttons are made; the Grid section goes first when
+        # _build_grid adds it.
+        self._views_col = column(width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+        view_kids = [
+            self._views_col,
             _section("Panels"),
             self._hover(self._pin_layout_cb, "pin_layout"),
             self._hover(_time_labels_col, "time_labels"),
             self._hover(self._save_prefs_btn, "save_prefs_app"),
             self._save_prefs_row,
+        ]
+        flag_kids = ([self._flags.build_widgets(self._pipe["flag"], self._ids["flag"],
+                                                section=None,
+                                                width=_SIDEBAR_WIDTH,
+                                                stylesheet=self._dark,
+                                                hover=self._hover, strip=True)]
+                     if self._enable_flagging else [])
+        # What a flag box reaches, the reason and Undo: under the plots
+        # (_build_layout), seen while flagging whether or not the Flag
+        # drawer is open.
+        self._flag_strip = self._flags.strip if self._enable_flagging else None
+
+        # Whether a drawer is open at startup: the app preference
+        # sidebar_open (issue 6) opens the Data drawer, pinned, so the
+        # window starts as the sidebar used to.
+        _start_open = bool(self._prefs.get("app", "sidebar_open"))
+        self._drawer_start = "data" if _start_open else None
+        self._drawer_pinned = _start_open
+
+        def _drawer(name, kids):
+            d = column(*kids, width=_SIDEBAR_WIDTH, visible=(name == self._drawer_start),
+                       css_classes=[f"cv-drawer-{name}"], margin=(0, 0, 0, 0))
+            # Every section keeps its own height (2026-10-08).  Bokeh's
+            # layout stylesheet caps each child of a column at
+            # ``max-height: 100%``; in a drawer that scrolls, a section
+            # taller than the window (the Flagging panel) was cut to the
+            # window's height and the next section drawn over the rest of
+            # it.  The drawer scrolls instead.
+            for child in kids:
+                child.styles = {**dict(child.styles or {}), "max-height": "none"}
+            d.styles = {"max-height": "none"}
+            return d
+
+        self._drawers = {"data": _drawer("data", data_kids),
+                         "view": _drawer("view", view_kids)}
+        if flag_kids:
+            self._drawers["flag"] = _drawer("flag", flag_kids)
+
+        # Header: which drawer this is, Pin, and close.
+        self._drawer_title = Div(
+            text=_DRAWER_TITLES.get(self._drawer_start or "data", ""),
+            width=_SIDEBAR_WIDTH - 2 * 34 - 8, stylesheets=[dark],
+            styles={"font-weight": "bold", "font-size": "14px", "color": _SECTION_DARK},
+            margin=(4, 0, 6, 0))
+        self._drawer_title.tags = ["section-label", "drawer"]
+        self._section_divs.append(self._drawer_title)
+        self._drawer_pin = Toggle(label="📌", active=self._drawer_pinned,
+                                  width=30, height=26, button_type="default",
+                                  stylesheets=[dark], margin=(2, 2, 6, 2))
+        self._drawer_close = Button(label="✕", width=30, height=26,
+                                    button_type="default", stylesheets=[dark],
+                                    margin=(2, 0, 6, 2))
+        _uid = self._hotkey_scope_id
+        self._drawer_pin.js_on_change("active", CustomJS(
+            args={"uid": _uid}, code=_DRAWER_CALL_JS + "_d.pin(cb_obj.active);"))
+        self._drawer_close.js_on_click(CustomJS(
+            args={"uid": _uid}, code=_DRAWER_CALL_JS + "_d.open(null);"))
+        _drawer_head = row(self._drawer_title,
+                           self._hover(self._drawer_pin, "drawer_pin"),
+                           self._hover(self._drawer_close, "drawer_close"),
+                           width=_SIDEBAR_WIDTH, margin=(0, 0, 0, 0),
+                           styles={"max-height": "none"})
+
+        self._sidebar_col = column(
+            _drawer_head,
+            *self._drawers.values(),
             width       = _SIDEBAR_WIDTH_COL,
-            visible     = True,
+            visible     = self._drawer_start is not None,
             sizing_mode = "stretch_height",
             css_classes = ["cv-sidebar"],
             styles      = {
@@ -11757,60 +12110,36 @@ if (!r.ok) {
                 # sizing_mode="stretch_height" above (2026-09, third
                 # attempt at this, verified in an actual headless
                 # browser this time -- see _build_layout()'s matching
-                # comment on plot_area/body/root for the full story,
-                # including why the previous attempt -- forcing height
-                # via an add_init_script setting inline styles directly
-                # -- was a real, reported regression: Bokeh's own layout
-                # engine continuously reasserts its own computed inline
-                # styles on any layout pass, silently undoing a one-time
-                # external override on the very next resize or DOM
-                # change). Matches plot_area's own sizing_mode="stretch_
-                # both" so both fill body's real height and their
-                # bottoms align, each still scrolling independently via
-                # its own overflow-y here.
+                # comment on plot_area/body/root for the full story).
+                # Matches plot_area's own sizing_mode="stretch_both" so
+                # both fill body's real height and their bottoms align,
+                # each still scrolling independently via its own
+                # overflow-y here.
+                **({} if self._drawer_pinned else _DRAWER_FLOAT_STYLES),
             },
         )
-        # Every section keeps its own height (2026-10-08).  Bokeh's
-        # layout stylesheet caps each child of a column at
-        # ``max-height: 100%``; in a sidebar that scrolls, a section
-        # taller than the window (the Flagging panel, or an open gear
-        # tab) was cut to the window's height and the next section drawn
-        # over the rest of it -- seen on a laptop as the gear tabs on top
-        # of the export controls.  The sidebar scrolls instead.
-        for child in self._sidebar_col.children:
-            child.styles = {**dict(child.styles or {}), "max-height": "none"}
 
-
-        # ---- Collapse toggle button --------------------------------------- #
-        toggle_btn = Button(
-            label       = "⟨",
-            button_type = "default",
-            width       = 28,
-            styles      = {"font-size": "14px", "padding": "0 4px"},
+        # ---- The rail (issue #55) -------------------------------------------
+        # One button per drawer, down the left edge; replaces the toolbar's
+        # sidebar toggle.  A click opens that drawer, or closes it if it is
+        # the one open.
+        self._rail_btns = {}
+        rail_css = InlineStyleSheet(css=_RAIL_BTN_CSS)
+        for name in self._drawers:
+            b = Button(label=_DRAWER_TITLES[name], width=_RAIL_WIDTH - 4, height=86,
+                       button_type="primary" if name == self._drawer_start else "default",
+                       stylesheets=[rail_css], margin=(4, 2, 2, 2))
+            b.js_on_click(CustomJS(args={"name": name, "uid": _uid},
+                                   code=_DRAWER_CALL_JS + "_d.open(name);"))
+            self._rail_btns[name] = b
+        self._rail = column(
+            *[self._hover(b, f"rail_{n}") for n, b in self._rail_btns.items()],
+            width=_RAIL_WIDTH, sizing_mode="stretch_height",
+            css_classes=["cv-rail"],
+            styles={"background": "#181825", "border-right": "1px solid #45475a"},
         )
-        # Store on self so _build_plot_area can patch side_container /
-        # over_container into the args after they are created.
-        self._sidebar_toggle_js = CustomJS(
-            args={
-                "sidebar": self._sidebar_col,
-                "btn":     toggle_btn,
-                "side_container": None,   # patched in _build_plot_area
-                "over_container": None,   # patched in _build_plot_area
-            },
-            code="""
-const collapsing = sidebar.visible;
-sidebar.visible  = !collapsing;
-btn.label        = collapsing ? '⟩' : '⟨';
-// sizing_mode="stretch_width" on figures and containers handles the
-// reflow automatically — no explicit width manipulation needed.
-""",
-        )
-        toggle_btn.js_on_click(self._sidebar_toggle_js)
-        # Whether the sidebar starts open: the app preference sidebar_open
-        # (issue 6).  Closed, it is as the toggle leaves it.
-        if not self._prefs.get("app", "sidebar_open"):
-            self._sidebar_col.visible = False
-            toggle_btn.label = "⟩"
+        toggle_btn = self._rail
+        self._sidebar_toggle_js = None
 
         # ---- Each panel's gear column (issue #50, 2026-12-07) ---------------
         #
@@ -11980,7 +12309,7 @@ if (window.__cvApplySizes) { window.__cvApplySizes(); }
             labels = ["One", "Side by Side", "Over / Under", "Grid"],
             active = (3 if self._grid_on
                       else {"one": 0, "side": 1, "over": 2}.get(self._layout, 1)),
-            width  = 380,
+            width  = 280,   # issue #55: 380 -> 280, room for the chips
         )
         self._layout_rbg = layout_rbg
 
@@ -11992,7 +12321,7 @@ if (window.__cvApplySizes) { window.__cvApplySizes(); }
         # not list (or a list, one height per row) is added to it.
         self._row_height_sel = Select(
             options=self._row_height_options(), value=self._row_height_value(),
-            width=150, stylesheets=[self._dark()])
+            width=130, stylesheets=[self._dark()])
         self._row_height_sel.js_on_change("value", CustomJS(
             args={"size_src": self._size_source},
             code=_ROW_HEIGHT_JS))
@@ -13371,6 +13700,14 @@ doPlot();
                   else _preset_js(name))
             self._preset_js_objects.append(js)
             btn.js_on_click(js)
+        # Issue #55: the presets go to the View drawer (and the View menu);
+        # the toolbar shows what is plotted.  Built here, before the theme
+        # toggle, so its restyle list below includes their widgets.
+        self._build_views(preset_btns)
+        step_strip = self._build_step_strip()
+        self._theme_slot = column(margin=(6, 0, 4, 0), styles={"max-height": "none"})
+        _vk = list(self._drawers["view"].children)
+        self._drawers["view"].children = _vk[:-2] + [self._theme_slot] + _vk[-2:]
 
         # ---- Dark / Light mode toggle ------------------------------------- #
         # The toggle's initial state must follow the constructor's
@@ -13489,6 +13826,10 @@ doPlot();
                                 + list(getattr(self, "_grid_sidebar_widgets", []))
                                 + _all_axis_widgets
                                 + list(getattr(self, "_gear_theme_widgets", []))
+                                # issue #55: the drawers' header, the views, the steppers
+                                + [self._drawer_pin, self._drawer_close]
+                                + list(self._view_buttons)
+                                + [b for p in self._step_btns.values() for b in p]
                                 + self._flags.themed_widgets(),
                 # Colormap histogram figures + reset-button icons (added
                 # to fix a reported light-mode gap: these previously had
@@ -13553,6 +13894,9 @@ doPlot();
                 "theme_img_srcs": _theme_img_srcs,
         }
 
+        # Issue #55: Light / Dark is in the View drawer (Panels), not on
+        # the toolbar, to leave the toolbar room for what is plotted.
+        self._theme_slot.children = [self._hover(dark_btn, "tb_theme")]
         dark_btn.js_on_change("active", CustomJS(
             args=dict(self._theme_restyle_args),
             code="""
@@ -13616,21 +13960,25 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
         # Help for every toolbar control goes to the status area, like
         # the sidebar's (2026-10-07; these were Bokeh tooltips, a second
         # kind of help in one application).
+        # Issue #55: the presets are listed, grouped, in the View drawer,
+        # and chosen from the View menu here; the toolbar has what is
+        # plotted, with stepping, instead.
+        self._install_hotkeys(plot_btn, layout_rbg)
+        # Plot ▶ ends any iteration (iteration_subset.py): the chips follow.
+        plot_btn.js_on_click(CustomJS(code=_STEP_SUMMARY_LATER_JS))
         return row(
-            self._hover(sidebar_toggle_btn, "tb_sidebar"),
-            _sep(),
             self._hover(plot_btn,   "tb_plot"),
             self._hover(reload_btn, "tb_reload"),
+            _sep(),
+            self._hover(step_strip, "tb_step"),
+            _sep(),
+            self._hover(self._view_menu, "tb_view"),
             _sep(),
             self._hover(layout_rbg, "tb_layout"),
             self._hover(self._row_height_sel, "tb_row_height"),
             _sep(),
-            *[self._hover(btn, f"preset_{name}")
-              for name, btn in preset_btns.items()],
-            _sep(),
             self._hover(export_btn, "tb_export"),
             _sep(),
-            self._hover(dark_btn, "tb_theme"),
             self._hover(self._help_button(dark_btn), "tb_help"),
             self._grid_nav,
             # A window too narrow for the whole row (a laptop, with the
@@ -13642,6 +13990,162 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
             styles={"flex-wrap": "wrap", "padding-right": "6px",
                     "box-sizing": "border-box"},
         )
+
+    # ---------------------------------------------------------------------- #
+    # Views and the stepping strip (issue #55)                                #
+    # ---------------------------------------------------------------------- #
+
+    def _build_views(self, preset_btns: dict) -> None:
+        """The presets as a grouped list in the View drawer, and the View
+        menu on the toolbar that presses them.
+
+        The buttons are the toolbar's former preset buttons, unchanged
+        (their CustomJS, their status-area help); only where they sit
+        moved.  The menu runs the chosen button's own callbacks, so a
+        view behaves the same from either place, and both name the view
+        last chosen.
+        """
+        from bokeh.models import Dropdown
+        labels = {name: label for name, label, _w, _h in _PRESET_BUTTONS}
+        grouped, seen = [], set()
+        for title, names in _VIEW_GROUPS:
+            names = [n for n in names if n in preset_btns]
+            seen.update(names)
+            if names:
+                grouped.append((title, names))
+        rest = [n for n in preset_btns if n not in seen]
+        if rest:
+            grouped.append(("Other", rest))
+
+        menu = []
+        for title, names in grouped:
+            if menu:
+                menu.append(None)
+            menu += [(labels[n], n) for n in names]
+        self._view_menu = Dropdown(label="View ▾", menu=menu, width=130,
+                                   button_type="default")
+        self._view_menu.js_on_event("menu_item_click", CustomJS(
+            args={"btns": dict(preset_btns)},
+            code="""
+const b = btns[this.item];
+if (!b) return;
+for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
+"""))
+        dark = self._dark()
+        kids = [Div(text="<b>Views</b>", stylesheets=[dark], width=_SIDEBAR_WIDTH,
+                    styles={"color": _SECTION_DARK, "font-size": "13px"},
+                    tags=["section-label", "Views"])]
+        self._section_divs.append(kids[0])
+        per_row = 3
+        bw = (_SIDEBAR_WIDTH - 4 * per_row) // per_row
+        for title, names in grouped:
+            head = Div(text=title, width=_SIDEBAR_WIDTH,
+                       styles={"color": "#a6adc8", "font-size": "11px"},
+                       margin=(6, 0, 2, 5))
+            kids.append(head)
+            btns = []
+            for name in names:
+                btn = preset_btns[name]
+                btn.width = bw
+                btn.stylesheets = [dark] + list(btn.stylesheets or [])
+                # The menu names the view last chosen, from either place.
+                btn.js_on_click(CustomJS(
+                    args={"menu": self._view_menu, "label": labels[name]},
+                    code="menu.label = 'View: ' + label + ' \\u25be';"))
+                btns.append(self._hover(btn, f"preset_{name}"))
+            for i in range(0, len(btns), per_row):
+                kids.append(row(*btns[i:i + per_row], margin=(0, 0, 0, 0)))
+        self._view_buttons = [preset_btns[n] for _t, ns in grouped for n in ns]
+        self._views_col.children = kids
+
+    def _install_hotkeys(self, plot_btn, layout_rbg) -> None:
+        """The keyboard (issue #55): a small fixed set for the inner loop
+        -- step, plot, undo, reach, layout, drawers -- after the AIPS
+        habit of the same few keys meaning the same thing everywhere
+        (visplot_issue55_layout_research.md §4).  ``?`` with nothing
+        under the pointer shows the list (_HOTKEYS_JS).
+
+        Every key presses an existing control's own callbacks, so a key
+        does exactly what its button does.
+        """
+        def pair(it):
+            return [it.prev_btn, it.next_btn] if it is not None else None
+        w = getattr(self._flags, "_widgets", {}) if self._enable_flagging else {}
+        args = dict(
+            plot_btn=plot_btn, layout_rbg=layout_rbg,
+            steps={"baseline": pair(self._baseline_iter),
+                   "antenna": pair(self._antenna_iter),
+                   "spw": pair(self._spw_iter),
+                   "field": pair(self._field_iter)},
+            undo=w.get("btn_undo"), redo=w.get("btn_redo"),
+            reach_bl=w.get("reach_bl"),
+            owns_window=bool(self._owns_window),
+            keys=[list(k) for k in _HOTKEYS],
+            uid=self._hotkey_scope_id,
+        )
+        self._app_context.add_init_script(code=_HOTKEYS_JS, args=args,
+                                          description="visplot keys")
+
+    def _build_step_strip(self):
+        """What is plotted, on the toolbar: one chip per selection axis
+        (Field, SPW, Correlation, Scan, Antenna, Baseline) giving its
+        current value, with ◀ ▶ for the axes the Data drawer steps.
+
+        ◀ ▶ run the Data drawer's own Prev / Next buttons' callbacks
+        (_IterButtons), so stepping from here is exactly stepping there.
+        A chip's name opens the Data drawer.  The chips follow the
+        selection widgets (_STEP_SUMMARY_JS on each one's change).
+        """
+        dark = self._dark()
+        icon = self._icon_btn_css
+        axes = (("field", "Field", self._field_iter),
+                ("spw", "SPW", self._spw_iter),
+                ("corr", "Corr", None),
+                ("scan", "Scan", self._scan_iter),
+                ("antenna", "Ant", self._antenna_iter),
+                ("baseline", "BL", self._baseline_iter))
+        self._step_chips = {}
+        self._step_btns = {}
+        parts = []
+        for key, name, it in axes:
+            chip = Div(text=f"<span class='cv-chip'>{name}</span>",
+                       stylesheets=[InlineStyleSheet(css=_CHIP_CSS)],
+                       margin=(0, 2, 0, 6), align="center")
+            chip.tags = [name]
+            self._step_chips[key] = chip
+            parts.append(chip)
+            if it is None:
+                continue
+            pair = []
+            for delta, lab, src in ((-1, "◀", it.prev_btn), (1, "▶", it.next_btn)):
+                b = Button(label=lab, button_type="default", disabled=src.disabled,
+                           stylesheets=[dark, icon], margin=(0, 0, 0, 1),
+                           **_IterButtons.BTN_DIMS)
+                b.js_on_click(CustomJS(args={"src": src}, code="""
+for (const cb of (src.js_event_callbacks['button_click'] || [])) cb.execute(src);
+"""))
+                pair.append(b)
+            self._step_btns[key] = tuple(pair)
+            parts += pair
+        args = dict(chips=dict(self._step_chips),
+                    field_sel=self._field_select, spw_src=self._spw_source,
+                    corr_cbg=self._corr_cbg, scan_inp=self._scan_inp,
+                    ant_src=self._antenna_source, bl_src=self._baseline_source,
+                    uid=self._hotkey_scope_id)
+        upd = CustomJS(code=_STEP_SUMMARY_LATER_JS)
+        self._field_select.js_on_change("value", upd)
+        self._corr_cbg.js_on_change("active", upd)
+        self._scan_inp.js_on_change("value", upd)
+        for src in (self._spw_source, self._antenna_source, self._baseline_source):
+            src.selected.js_on_change("indices", upd)
+            src.js_on_change("data", upd)
+        for it in (self._field_iter, self._spw_iter, self._scan_iter,
+                   self._antenna_iter, self._baseline_iter):
+            for b in (it.prev_btn, it.next_btn, it.all_btn):
+                b.js_on_click(upd)
+        self._app_context.add_init_script(code=_STEP_SUMMARY_JS, args=args,
+                                          description="what is plotted (toolbar)")
+        return row(*parts, margin=(3, 0, 0, 0), align="center")
 
     # ---------------------------------------------------------------------- #
     # Plot area                                                                #
@@ -13899,8 +14403,6 @@ if (x != null && !isNaN(x)) {
         for pjs in self._preset_js_objects:
             pjs.args["side_container"] = side_container
             pjs.args["over_container"] = over_container
-        self._sidebar_toggle_js.args["side_container"] = side_container
-        self._sidebar_toggle_js.args["over_container"] = over_container
         for sjs in self._swap_js_objects:
             sjs.args["side_container"] = side_container
             sjs.args["over_container"] = over_container

@@ -129,12 +129,15 @@ after = "tiny-ms"
 
 [[suite]]
 name = "visplot-panels"
+# issue #55 (2026-12-10): the drawers, the rail, the toolbar's stepping
+# chips and View menu, the flag strip and the keys (test_drawers.py).
 # issue #50 / #48 (2026-12-07): each panel's gear column beside its plot
 # (the toolbar's Plot in it, the gear sending nothing, vispanel built by the
 # same code) and a zoomed raster keeping its picture through Plot, on the
 # tiny MS.  The browser half was checked with devel/tools/visplot_headless.
 pytest = ["tests/manual/visplot/test_gear_columns.py",
-          "tests/manual/visplot/test_plot_keeps_zoom.py"]
+          "tests/manual/visplot/test_plot_keeps_zoom.py",
+          "tests/manual/visplot/test_drawers.py"]
 args = ["-q"]
 env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
 requires = ["xradio", "arcae", "xarray_ms"]

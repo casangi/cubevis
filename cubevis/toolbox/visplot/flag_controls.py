@@ -1359,7 +1359,7 @@ class FlagController:
     # ================================================================== #
 
     def build_widgets(self, comm, msg_id: str, section=None, width: int = 260,
-                      stylesheet=None, hover=None):
+                      stylesheet=None, hover=None, strip=False):
         """Flag section of the sidebar.  Returns a ``column``.
 
         *stylesheet* is a factory returning the sidebar's themed
@@ -1373,6 +1373,11 @@ class FlagController:
         here goes that way (2026-10-07); no widget carries a tooltip.
         The names are the ``flag_*`` keys of the plotter's static hints
         plus ``flagf_<filter>`` per filter (``filter_hints()``).
+
+        *strip* (issue #55): what is needed at the moment of flagging --
+        Flag reaches, the reason, Undo / Redo / Clear and the pending
+        count -- goes in a row of its own, ``self.strip``, for under the
+        plots, instead of in the returned column.
         """
         if hover is None:
             def hover(widget, _name):
@@ -1518,6 +1523,40 @@ class FlagController:
         self._themed = themed
         # One hover region per subject, so the help does not flicker
         # while the pointer moves between the parts of one group.
+        if strip:
+            # A row under the plots: the same widgets, laid out flat.
+            reach_bl.width = 170
+            reason_in.width = 210
+            info.width = 230
+            reach_note.width = 200
+            for b in btns.values():
+                b.width = 56
+            self._widgets.update(btn_undo=btns["undo"], btn_redo=btns["redo"],
+                                 btn_clear=btns["clear"])
+            reach_head.text = "<b>Flag reaches</b>"
+            reach_head.width = 90
+            self.strip = row(
+                hover(row(column(reach_head, reach_note, width=200, margin=(0, 4, 0, 0)),
+                          reach_bl,
+                          column(ext_chan, ext_corr, margin=(14, 4, 0, 4)),
+                          column(reach_spw, reach_scan, margin=(14, 4, 0, 4)),
+                          column(reach_field, margin=(14, 4, 0, 4))), "flag_reach"),
+                hover(reason_in, "flag_reason"),
+                hover(row(*btns.values(), margin=(18, 4, 0, 4)), "flag_undo"),
+                column(info, margin=(10, 0, 0, 6)),
+                css_classes=["cv-flag-strip"],
+                styles={"flex-wrap": "wrap", "background": "#181825",
+                        "border-top": "1px solid #45475a", "padding": "2px 6px"})
+            kids = ([section] if section is not None else []) + [
+                hover(filt_sel, "flag_filter"),
+                *param_cols.values(),
+                hover(preview_cb, "flag_preview"),
+                hover(column(display, color, width=width), "flag_display"),
+                hover(column(show_flagged, flagged_color, width=width), "flag_shown"),
+                hover(column(exp_sel, exp_backups, exp_path, exp_go, width=width), "flag_export"),
+                hover(report_btn, "flag_report")]
+            return column(*kids, width=width)
+        self.strip = None
         kids = ([section] if section is not None else []) + [
             hover(filt_sel, "flag_filter"),
             *param_cols.values(),

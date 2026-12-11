@@ -11785,7 +11785,7 @@ if (!r.ok) {
         toggle_btn = Button(
             label       = "⟨",
             button_type = "default",
-            width       = 28,
+            width       = 36,
             styles      = {"font-size": "14px", "padding": "0 4px"},
         )
         # Store on self so _build_plot_area can patch side_container /

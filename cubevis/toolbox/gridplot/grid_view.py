@@ -486,6 +486,7 @@ class GridView:
         # grid itself only ever holds the page's rows x cols.
         toolbar = Toolbar(tools=group_tools([t for f in figs for t in f.tools]),
                           autohide=False)
+        toolbar.logo = None
         kids = [(figs[r * pc + c], r, c) for r in range(self._rows) for c in range(self._cols)]
         # toolbar at the right: the X axis name sits right over the top axis
         grid = GridPlot(children=kids, toolbar=toolbar, toolbar_location="right")

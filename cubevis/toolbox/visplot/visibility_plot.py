@@ -1387,6 +1387,7 @@ class VisibilityPlot(Model):
         )
         # Client-side only (bokeh.models.Toolbar.autohide) — no server
         # round-trip, no JS beyond what Bokeh already generates for it.
+        self._fig.toolbar.logo = None
         self._fig.toolbar.autohide = self._compact_toolbar
         # A long default title comes back from _effective_title() on two
         # lines (wrap_title); show those a little smaller.

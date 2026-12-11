@@ -6701,6 +6701,18 @@ class VisibilityPlotter:
         there is noted, and dropped by the next such plotter
         (``_forget_earlier_tab_scripts``) -- else a second tab got the
         first one's scripts too, with the first one's pipes (issue #49)."""
+        # The app context's init scripts, when there is one (2026-12-11):
+        # the page a tab gets is saved from the app context, not from
+        # curdoc(), so DocumentReady callbacks on curdoc() never ran there
+        # -- theme='light' opened dark, and ? (help), the remote
+        # connection status, the no-autofill and text-input guards were
+        # all missing.  Init scripts run as the page loads, in a tab and
+        # in a notebook alike, and belong to this plotter alone.
+        ctx = getattr(self, "_app_context", None)
+        if ctx is not None and hasattr(ctx, "add_init_script"):
+            ctx.add_init_script(code=cb.code, args=dict(cb.args),
+                                description="visplot: on page load")
+            return
         from bokeh.events import DocumentReady
         from bokeh.io import curdoc
         curdoc().js_on_event(DocumentReady, cb)

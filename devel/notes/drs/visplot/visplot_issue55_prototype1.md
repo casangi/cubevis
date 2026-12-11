@@ -166,3 +166,29 @@ The plots' toolbars no longer show Bokeh's logo (#57), because users clicked it 
 5. **Prefs:** `sidebar_open` now means "Data drawer pinned at start". The flag bar's pin and the Recent views are not saved. That is fine for a first round; ask testers whether they miss them.
 6. **Full test suite:** the TW Hya-dependent tests (e.g. test_layout_pin_and_stepping) cannot run in the cloud env; run them locally before tagging.
 7. **Feedback:** give testers a short list of what to try and a place to report it (an issue template or one tracking issue). Ask them to include the version from the Bokeh mark's hover.
+
+## Revision 6 (2026-12-11): page-load scripts in a tab
+
+`theme='light'`, or a saved light pref, opened with light colormaps on a dark page. The cause was wider than the theme: `_on_document_ready` put its callbacks on `curdoc()` as DocumentReady callbacks. But the page a tab gets is saved from the app context (`BokehAppContext.show` → `save(self, ...)`), and that document never carried them. So in a tab, none of these ran:
+
+- the startup light theme;
+- **?** opening the documentation (the key sheet still showed; it comes from a different script);
+- the remote connection status in the busy chip;
+- the no-autofill and text-input view guards.
+
+They are now init scripts of the plotter's own app context, which run as the page loads, in a tab and in a notebook alike. Because each plotter has its own context, the second tab of Open MS no longer needs `_forget_earlier_tab_scripts`. That function stays for the curdoc() fallback (no app context). test_open_ms checks the new arrangement.
+
+## Installing the branch for testers
+
+The JavaScript is prebuilt and committed (`cubevis/__js__`), so pip can build the branch straight from GitHub. It needs only git and pdm-backend, and pip fetches pdm-backend itself. Checked here: it builds `cubevis-1.1.11.devN+g<commit>`.
+
+    pip3 install "cubevis[visplot] @ git+https://github.com/casangi/cubevis@55-second-ui-refactor"
+
+- **Update** to the latest push (dependencies untouched):
+
+      pip3 install --force-reinstall --no-deps "cubevis @ git+https://github.com/casangi/cubevis@55-second-ui-refactor"
+
+- **Back to the release:** `pip3 install cubevis==1.1.10`
+- **The version** is shown in the Bokeh mark's hover at the bottom right, e.g. `1.1.11.dev12+g28885dd`. The `g…` part is the commit.
+- **Remote kernels:** the kernel side must match by fingerprint, and a branch build matches no release. Those testers need a clone, `pip3 install .` from it, and `python -m cubevis.setup HOST --devel` (not tried here: no ssh rig). Local testing needs none of this.
+- **Without git:** build one wheel (`pip3 wheel --no-deps git+https://...@55-second-ui-refactor`, about 2.5 MB) and share the file, e.g. as a GitHub pre-release asset. The research note's rolling pre-release is the automated form of this.

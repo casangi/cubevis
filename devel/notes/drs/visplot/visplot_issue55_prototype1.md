@@ -10,9 +10,9 @@
 |---|---|
 | The View dropdown did not close on a second click | View ▾ is now our own pop-up: a second click, a pick, `Esc` or a click elsewhere closes it |
 | A history of views | **Recent** at the top of the View menu: the last 5 views chosen, newest first, for this session. Not saved in the preferences yet (see below) |
-| The flag strip could pop down, e.g. as a tab | The **flag bar** (renamed from flag strip) is hidden unless you are flagging: it shows by itself while a Flag or Unflag tool is chosen on a plot, or while the Flag drawer is open. A **Flag bar** tab at the bottom of the rail (or key `B`) keeps it shown |
+| The flag strip could pop down, e.g. as a tab | The **flag bar** (renamed from flag strip) is hidden unless you are flagging: it shows by itself while a Flag or Unflag tool is chosen on a plot, or while the Flag drawer is open. Its own 📌 (or key `B`) keeps it shown. Revision 3: a "Flag bar" tab at the bottom of the rail sat oddly above the bar, so the one Flag tab now covers both, with a pin on each part (the drawer's 📌 and the bar's 📌) |
 | Move the layout buttons off the toolbar | Layout (One / Side / Over / Grid, labels shortened to fit), Row height and Export PNG are in the View drawer under **Layout**. Keys `1`–`4` still switch it, and the views set it themselves |
-| Tabs along the bottom for flagging and view | Only the Flag bar tab, at the bottom of the same rail. View stays one rail button (see below) |
+| Tabs along the bottom for flagging and view | Tried a Flag bar tab at the bottom of the rail; dropped in revision 3 (above). View stays one rail button (see below) |
 
 The toolbar is now Plot, Reload, what is plotted (with ◀ ▶), View ▾ and
 Help. It fits one line down to about 1100 px.

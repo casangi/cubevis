@@ -177,7 +177,8 @@ class TestWiring:
     def test_flag_strip_shows_while_flagging(self, plotter):
         vp = plotter
         assert vp._flag_strip.visible is False
-        assert _in(vp._flag_strip_pin, vp._rail) and not _in(vp._flag_strip_pin, vp._flag_strip)
+        # its pin is on the bar (revision 3), not a tab on the rail
+        assert _in(vp._flag_strip_pin, vp._flag_strip) and not _in(vp._flag_strip_pin, vp._rail)
         for pn in vp._all_panels:
             tb = pn.figure.toolbar
             assert any("__cvFlagStripFor" in cb.code

@@ -418,7 +418,7 @@ _HOTKEYS = (
     ("R", "flag reach: next Baselines choice"),
     ("1  2  3  4", "One / Side by Side / Over / Under / Grid"),
     ("D  V  G", "open or close the Data / View / Flag drawer"),
-    ("B", "keep the flag bar shown, or not"),
+    ("B", "pin / unpin the flag bar"),
     ("Esc", "close the drawer (unless pinned); leave a text field"),
     ("?", "help for the control under the pointer; else this list"),
 )
@@ -673,9 +673,9 @@ _STATIC_HINTS = {
     "flag_report": "<b>Describe pending flags</b> \u2014 open a page listing every pending flag in order: what it covers, how far it reached, its filter, its reason and how many samples it changes",
     "rail_data": "<b>Data</b> \u2014 open the Data drawer: which rows are read (the MS, column, field, spectral windows, correlations, scans, antennas, baselines, time and UV range)  | Click again, press <b>Esc</b> or \u2715 to close it  | Key: <b>D</b>",
     "rail_view": "<b>View</b> \u2014 open the View drawer: the views (presets), grouped by what they are for, the Grid controls, Pin layout, Time labels and Save my defaults  | Key: <b>V</b>",
-    "rail_flag": "<b>Flag</b> \u2014 open the Flag drawer: the filter, Preview, how pending and flagged data are shown, export / commit and Describe pending flags  | What a flag box reaches, the reason and Undo are in the strip under the plots  | Key: <b>G</b>",
+    "rail_flag": "<b>Flag</b> \u2014 open the Flag drawer: the filter, Preview, how pending and flagged data are shown, export / commit and Describe pending flags  | It also shows the flag bar under the plots (what a flag box reaches, the reason, Undo); \U0001f4cc on the bar keeps it shown  | Key: <b>G</b>",
     "drawer_pin": "<b>Pin</b> \u2014 keep the drawer beside the plots instead of over them  | Unpinned, a drawer floats over the left of the plots and the plots keep the full width; pinned, the plots move over to make room",
-    "flag_strip_pin": "<b>Flag bar</b> \u2014 keep the bar under the plots shown: what a flag box reaches, the reason, Undo / Redo and the pending count  | It shows by itself while a Flag or Unflag tool is chosen on a plot, or the Flag drawer is open; this keeps it there the rest of the time  | Key: <b>B</b>",
+    "flag_strip_pin": "<b>Pin the flag bar</b> \u2014 keep this bar (what a flag box reaches, the reason, Undo / Redo, the pending count) shown  | Unpinned, it shows by itself while a Flag or Unflag tool is chosen on a plot, or the Flag drawer is open, and is hidden the rest of the time  | Key: <b>B</b>",
     "drawer_close": "<b>Close</b> the drawer (or press <b>Esc</b>, or click its name on the rail again)",
     "tb_view": "<b>View</b> \u2014 choose a view (preset): both panels set up for one way of looking at the data, then plotted  | <b>Recent</b> at the top: the views chosen last, to go back to one in a click  | The same views, with their groups, are in the View drawer",
     "tb_step": "<b>What is plotted</b> \u2014 the current field, spectral windows, correlations, scan, antennas and baselines  | <b>\u25c0 \u25b6</b> step to the previous / next one and plot, as the buttons in the Data drawer do  | Click a name to open the Data drawer  | Keys: <b>\u2190 \u2192</b> baseline, <b>Shift+\u2190 \u2192</b> antenna, <b>[ ]</b> spectral window, <b>{ }</b> field",
@@ -12162,16 +12162,19 @@ if (!r.ok) {
         # under the plots the rest of the time.
         self._flag_strip_pin = None
         if self._flag_strip is not None:
-            # Its toggle is a tab at the bottom of the rail (Darrell,
-            # 2026-12-10: "vertical tabs along the bottom"), so it costs no
-            # room of its own.
-            self._flag_strip_pin = Toggle(label="Flag bar", active=False,
-                                          width=_RAIL_WIDTH - 4, height=86,
-                                          button_type="default",
-                                          stylesheets=[InlineStyleSheet(css=_RAIL_BTN_CSS)],
-                                          margin=(2, 2, 6, 2))
+            # Its pin is on the bar itself, as the drawer's is on the drawer
+            # (Darrell, 2026-12-10: one Flag tab, a pin for each part; a
+            # "Flag bar" tab at the bottom of the rail sat oddly above the
+            # bar it opened).  To bring the bar back when it is hidden:
+            # the Flag tab (the drawer open shows it), a Flag tool, or B.
+            self._flag_strip_pin = Toggle(label="\U0001f4cc", active=False, width=30, height=26,
+                                          button_type="default", stylesheets=[dark],
+                                          margin=(16, 6, 0, 6))
             self._flag_strip_pin.js_on_change("active", CustomJS(
                 args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
+            self._flag_strip.children = ([column(self._hover(self._flag_strip_pin, "flag_strip_pin"),
+                                                 width=44, min_width=44)]
+                                         + list(self._flag_strip.children))
             self._flag_strip.visible = False
             # A Flag / Unflag tool chosen: each figure's toolbar's active_drag
             # (a js_on_change on the FlagTool's own "active" breaks the page:
@@ -12268,13 +12271,8 @@ if (!r.ok) {
             b.js_on_click(CustomJS(args={"name": name, "uid": _uid},
                                    code=_DRAWER_CALL_JS + "_d.open(name);"))
             self._rail_btns[name] = b
-        from bokeh.models import Spacer
-        _rail_bottom = ([Spacer(sizing_mode="stretch_height", width=_RAIL_WIDTH - 4),
-                         self._hover(self._flag_strip_pin, "flag_strip_pin")]
-                        if getattr(self, "_flag_strip_pin", None) is not None else [])
         self._rail = column(
             *[self._hover(b, f"rail_{n}") for n, b in self._rail_btns.items()],
-            *_rail_bottom,
             width=_RAIL_WIDTH, sizing_mode="stretch_height",
             css_classes=["cv-rail"],
             styles={"background": "#181825", "border-right": "1px solid #45475a"},
@@ -13972,6 +13970,7 @@ doPlot();
                                 + list(getattr(self, "_gear_theme_widgets", []))
                                 # issue #55: the drawers' header, the views, the steppers
                                 + [self._drawer_pin, self._drawer_close, layout_rbg, export_btn]
+                                + ([self._flag_strip_pin] if getattr(self, "_flag_strip_pin", None) else [])
                                 + list(self._view_buttons)
                                 + [b for p in self._step_btns.values() for b in p]
                                 + self._flags.themed_widgets(),

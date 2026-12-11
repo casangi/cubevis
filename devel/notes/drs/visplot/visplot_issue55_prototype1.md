@@ -147,3 +147,22 @@ Light mode also had pale text that the theme switch did not reach: the rail and 
 
 - **Code:** these colors are now CSS custom properties (`--cv-bar-bg`, `--cv-bar-border`, `--cv-chip-c`, `--cv-chip-b`, `--cv-muted`). The theme switch sets them on `<html>`, and they inherit into each widget's shadow root, which a page-level class rule cannot reach.
 - **Suggestion:** with the drawer pinned, Height "fit" makes the plots fill what is left. The default height is fixed at 550 px, so the plot area scrolls instead.
+
+## Revision 5 (2026-12-11): Bokeh attribution
+
+The plots' toolbars no longer show Bokeh's logo (#57), because users clicked it and ended up at bokeh.org. Darrell wants visplot to still say what it is built with, outside the menus and controls.
+
+- **Where:** the right end of the status line, at the bottom right. It shows Bokeh's own 20 px logo (from bokeh.min.js, embedded) and the word "Bokeh", dimmed.
+- **Hover:** "visplot (cubevis *version*) is built with Bokeh *version* ...". The cubevis version is there so testers can quote it in a report.
+- **Click:** opens bokeh.org in a new tab, so the session is not lost.
+- It hides with the status line while help is shown, like the rest of that line.
+
+## Before a devel release (suggestions, 2026-12-11)
+
+1. **User docs and the key sheet:** the user docs still describe the old sidebar and toolbar. A one-page "what changed" note (the rail and drawers, pins, the View menu and Recent, the chips with stepping, the flag bar, the keys) would save each tester from finding it all alone.
+2. **Light theme at launch:** `theme='light'` (or the saved pref) gives light colormaps on a dark page. This happens on the unmodified branch too (8ad53392), headless; check it in a real browser. Light/Dark in the View drawer works.
+3. **Browsers:** checked only in Chrome. The rail's vertical labels (`writing-mode`) and the CSS custom properties should be checked in Safari and Firefox.
+4. **Jupyter:** the drawers and keys are kept per plotter for a notebook with several visplots, but this was not tried in a real notebook.
+5. **Prefs:** `sidebar_open` now means "Data drawer pinned at start". The flag bar's pin and the Recent views are not saved. That is fine for a first round; ask testers whether they miss them.
+6. **Full test suite:** the TW Hya-dependent tests (e.g. test_layout_pin_and_stepping) cannot run in the cloud env; run them locally before tagging.
+7. **Feedback:** give testers a short list of what to try and a place to report it (an issue template or one tracking issue). Ask them to include the version from the Bokeh mark's hover.

@@ -376,3 +376,14 @@ const m = window.__cvViewMenuFor.u1;
 m.chosen('a'); m.chosen('b'); m.chosen('a'); m.chosen('c');
 console.log(JSON.stringify([m.recent(), menu_btn.label]));""")
         assert r == [["c", "a", "b"], "View: C ▾"]
+
+
+def test_bokeh_mark_in_status_row(plotter):
+    """Darrell, 2026-12-11: the toolbars lost Bokeh's logo (#57); visplot
+    still says it is built with Bokeh, at the right end of the status line,
+    with a link to bokeh.org that opens a new tab."""
+    vp = plotter
+    assert vp._bokeh_mark in vp._status_row.children
+    t = vp._bokeh_mark.text
+    assert "href='https://bokeh.org'" in t and "target='_blank'" in t
+    assert "data:image/png;base64," in t and "built with Bokeh" in t

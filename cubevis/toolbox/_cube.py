@@ -660,6 +660,7 @@ class CubeMask:
 
             self._spectrum = set_attributes( figure( tools=[ self._hover['spectrum'] ] ), **kw )
             self._spectrum.add_layout(self._sp_span)
+            self._spectrum.toolbar.logo = None
 
             self._spectrum.x_range.range_padding = self._spectrum.y_range.range_padding = 0
             self._spectrum.line( x='pixel' if orient == 'vertical' else 'chan', y='chan' if orient == 'vertical' else 'pixel', source=self._image_spectrum )
@@ -836,10 +837,8 @@ class CubeMask:
 
         ###
         ### remove bokeh logo from toolbar
-        ### due to a bokeh bug, currently removing the bokeh logo pushes one of the tools into
-        ### the ellipsis at the right of the GUI... Mon Jul  8 14:54:01 EDT 2024
         ###
-        #self._cm_adjust['fig'].toolbar.logo = None
+        self._cm_adjust['fig'].toolbar.logo = None
 
         # Create a new BasicTickFormatter
         formatter = BasicTickFormatter()

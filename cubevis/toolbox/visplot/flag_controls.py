@@ -1414,7 +1414,7 @@ class FlagController:
                 w.tags = [spec.name, spec.kind]
                 ws.append(w)
             param_widgets[n] = ws
-            desc = Div(text=f"<span style='color:#a6adc8;font-size:11px'>"
+            desc = Div(text=f"<span style='color:var(--cv-muted, #a6adc8);font-size:11px'>"
                             f"{html.escape(f.description)}</span>", width=width)
             # The block and its help region are one thing to show and
             # hide: the wrapper (or the bare column without hover).
@@ -1425,7 +1425,7 @@ class FlagController:
         from bokeh.models import TextInput
         reach_head = Div(text="<b>Flag reaches</b>", width=width,
                          styles={"font-size": "12px", "margin-top": "4px",
-                                 "color": "#a6adc8"})
+                                 "color": "var(--cv-muted, #a6adc8)"})
         reach_bl = Select(title="Baselines", value=self.scope["baselines"], width=width,
                           options=list(REACH_BASELINES.items()))
         ext_chan = Checkbox(label="All channels", active=self.extend_chan)
@@ -1527,7 +1527,7 @@ class FlagController:
             # A row under the plots: the same widgets, laid out flat.
             reach_bl.width = 170
             reason_in.width = 210
-            info.width = 230
+            info.width = 200
             reach_note.width = 200
             for b in btns.values():
                 b.width = 56
@@ -1542,11 +1542,15 @@ class FlagController:
                           column(reach_spw, reach_scan, margin=(14, 4, 0, 4)),
                           column(reach_field, margin=(14, 4, 0, 4))), "flag_reach"),
                 hover(reason_in, "flag_reason"),
-                hover(row(*btns.values(), margin=(18, 4, 0, 4)), "flag_undo"),
-                column(info, margin=(10, 0, 0, 6)),
+                # The pending count under Undo / Redo / Clear, not after
+                # them, so the bar is one line in a 1300 px window
+                # (Darrell, 2026-12-10: the bar took the plots' room).
+                column(hover(row(*btns.values()), "flag_undo"), info,
+                       margin=(18, 4, 0, 4)),
                 css_classes=["cv-flag-strip"],
-                styles={"flex-wrap": "wrap", "background": "#181825",
-                        "border-top": "1px solid #45475a", "padding": "2px 6px"})
+                styles={"flex-wrap": "wrap", "background": "var(--cv-bar-bg, #181825)",
+                        "border-top": "1px solid var(--cv-bar-border, #45475a)",
+                        "padding": "2px 6px"})
             kids = ([section] if section is not None else []) + [
                 hover(filt_sel, "flag_filter"),
                 *param_cols.values(),

@@ -272,7 +272,7 @@ console.log(JSON.stringify([a, b, c, pin.active, window.__cvDrawerFor.u1.open ==
         a, b, c, active, same = r
         assert same
         assert a["open"] == "view" and a["position"] == "absolute"
-        assert b["position"] is None and b["background"] == "#1e1e2e"
+        assert b["position"] == "relative" and b["background"] == "#1e1e2e"
         assert c["position"] == "absolute" and active is False
 
 

@@ -131,3 +131,19 @@ so a key does exactly what its button does.
   missing?
 - Did the chips tell you what is plotted without opening Data?
 - Is the View menu or the View drawer the way you pick a view?
+
+## Revision 4 (2026-12-10)
+
+Darrell's feedback on revision 3, and what changed:
+
+| Feedback | Change |
+|---|---|
+| Reload, View and Help stay white in dark mode | They take the theme like the drawers' buttons. Plot ▶ keeps its green |
+| Rail tabs: maybe light blue, darker when selected; the same in both themes | Done as suggested, and fixed in both themes: pale blue tabs (`#d6e4fb`, navy text) and the open drawer's tab strong blue (`#2563eb`, white text) |
+| Pinned panels cover the plot | A bug: pinning showed the pin as on but left the drawer floating. Bokeh keeps a style that is deleted from `.styles` on the element, so `position: absolute` stayed. Each floating style is now overwritten, and pinning moves the plots over (they scroll sideways if they do not fit) |
+| The bottom bar takes plot room, and can run past the bottom of the window | The bar never overlays the plots: the plot area gets shorter and scrolls ("more below"). The pending count now sits under Undo / Redo / Clear, so the bar is one line in a 1300 px window (about 100 px). It could not be made to run past the window here (1300×800 and 1100×650, headless Chrome); a screenshot of that case would help |
+
+Light mode also had pale text that the theme switch did not reach: the rail and flag bar backgrounds, the toolbar's chips, the View drawer's captions and the Flag drawer's notes, and the Layout heading.
+
+- **Code:** these colors are now CSS custom properties (`--cv-bar-bg`, `--cv-bar-border`, `--cv-chip-c`, `--cv-chip-b`, `--cv-muted`). The theme switch sets them on `<html>`, and they inherit into each widget's shadow root, which a page-level class rule cannot reach.
+- **Suggestion:** with the drawer pinned, Height "fit" makes the plots fill what is left. The default height is fixed at 550 px, so the plot area scrolls instead.

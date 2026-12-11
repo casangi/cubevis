@@ -320,7 +320,8 @@ def test_wiring_in_plotter():
     import inspect
     src = inspect.getsource(vp)
     assert "tags=_helptext.help_tag(label)" in src
-    assert 'self._hover(self._help_button(dark_btn), "tb_help")' in src
+    assert "self._tb_help_btn = self._help_button(dark_btn)" in src
+    assert 'self._hover(self._tb_help_btn, "tb_help")' in src
     assert "_helptext.KEY_HANDLER_JS" in src
     assert "window.__cvHelpCue(hint)" in vp._SHOW_HINT_JS
     assert "window.__cvHelpCue(_shown)" in vp._NOTIFY_CHANGED_JS

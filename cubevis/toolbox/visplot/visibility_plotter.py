@@ -230,6 +230,18 @@ _RAIL_BTN_CSS = """
     padding: 6px 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em;
     width: 100%; height: 100%;
 }
+/* The same in both themes (Darrell, 2026-12-10): pale blue tabs, the open
+   drawer's tab a strong blue.  Pale enough to read as tabs on the dark
+   rail, blue enough not to vanish on the light one. */
+.bk-btn-default {
+    background: #d6e4fb !important; color: #1e3a8a !important;
+    border-color: #a5c0ec !important;
+}
+.bk-btn-default:hover { background: #bcd3f8 !important; }
+.bk-btn-primary, .bk-btn-primary:hover {
+    background: #2563eb !important; color: #ffffff !important;
+    border-color: #1d4ed8 !important;
+}
 """
 
 # The View drawer's groups (issue #55, after visplot_layout_proposal.md
@@ -346,8 +358,8 @@ _FLAG_STRIP_UPDATE_JS = ("const _f = (window.__cvFlagStripFor || {})[uid]; "
                          "if (_f) setTimeout(_f.update, 0);")
 
 _CHIP_CSS = """
-.cv-chip { font-size: 12px; color: #a6adc8; white-space: nowrap; cursor: pointer; }
-.cv-chip b { color: #cdd6f4; font-weight: 600; display: inline-block; max-width: 100px;
+.cv-chip { font-size: 12px; color: var(--cv-chip-c, #a6adc8); white-space: nowrap; cursor: pointer; }
+.cv-chip b { color: var(--cv-chip-b, #cdd6f4); font-weight: 600; display: inline-block; max-width: 100px;
              overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
 .cv-chip:hover b { text-decoration: underline; }
 """
@@ -541,10 +553,16 @@ if (!window.__cvKeys[uid]) {
 _DRAWER_JS = r"""
 const st = {open: start || null, pinned: !!pinned};
 const applyPin = function () {
+    // Each floating style is overwritten, not deleted: Bokeh leaves a
+    // style that is dropped from .styles on the element, so a pinned
+    // drawer stayed absolute and covered the plots (Darrell, 2026-12-10).
+    const docked = {position: 'relative', top: 'auto', left: 'auto',
+                    height: 'auto', 'z-index': 'auto', 'box-shadow': 'none'};
     const s = Object.assign({}, sidebar.styles);
-    for (const k in float_styles) delete s[k];
-    if (!st.pinned) Object.assign(s, float_styles);
+    for (const k in float_styles) s[k] = st.pinned ? (docked[k] || 'initial') : float_styles[k];
     sidebar.styles = s;
+    // The plots' "fit" height and the more-below chips follow.
+    setTimeout(function () { try { window.dispatchEvent(new Event('resize')); } catch (e) {} }, 50);
 };
 const open = function (name, opts) {
     opts = opts || {};
@@ -3068,6 +3086,19 @@ _step('source path', () => {
         "<span style='font-family:monospace;font-size:11px;color:" +
         source_c + "'>" + source_basename + "</span>";
 });
+// Colors that CSS reads through custom properties (issue #55): they
+// inherit into every widget's shadow root, which a page-level class rule
+// cannot reach.  The rail, the flag bar, the toolbar's chips and the View
+// drawer's captions use them.
+try {
+    const r = document.documentElement.style;
+    r.setProperty('--cv-bar-bg',     light ? '#f0f0e8' : '#181825');
+    r.setProperty('--cv-bar-border', light ? '#cccccc' : '#45475a');
+    r.setProperty('--cv-chip-c',     light ? '#555555' : '#a6adc8');
+    r.setProperty('--cv-chip-b',     light ? '#1e3a8a' : '#cdd6f4');
+    r.setProperty('--cv-muted',      light ? '#444444' : '#a6adc8');
+} catch(e) { console.error('[visplot theme] custom properties failed:', e); }
+
 // Sidebar container background
 try {
     const s = Object.assign({}, sidebar.styles);
@@ -12275,7 +12306,8 @@ if (!r.ok) {
             *[self._hover(b, f"rail_{n}") for n, b in self._rail_btns.items()],
             width=_RAIL_WIDTH, sizing_mode="stretch_height",
             css_classes=["cv-rail"],
-            styles={"background": "#181825", "border-right": "1px solid #45475a"},
+            styles={"background": "var(--cv-bar-bg, #181825)",
+                    "border-right": "1px solid var(--cv-bar-border, #45475a)"},
         )
         toggle_btn = self._rail
         self._sidebar_toggle_js = None
@@ -13870,6 +13902,17 @@ doPlot();
             button_type = "default",
             width       = 78,
         )
+        # The toolbar's plain buttons follow the theme like the drawers'
+        # (Darrell, 2026-12-10: Reload, View and Help stayed white on the
+        # dark page).  Plot ▶ keeps its green: it is the one to press.
+        self._tb_help_btn = self._help_button(dark_btn)
+        # Made here, before the theme's list of headings is handed over.
+        _lay_head = Div(text="<b>Layout</b>", width=_SIDEBAR_WIDTH,
+                        styles={"color": _SECTION_DARK, "font-size": "13px"},
+                        tags=["section-label", "Layout"])
+        self._section_divs.append(_lay_head)
+        for _b in (reload_btn, self._view_menu, self._tb_help_btn):
+            _b.stylesheets = [self._dark()] + list(_b.stylesheets or [])
         # Group 3 piece 2 (added 2026-07-31): flattened list of every
         # per-slot, per-kind axis widget + colormap widget, replacing the
         # old self._ry_select/_rx_select/_rq_select/_sx_select/_sy_select
@@ -13970,6 +14013,9 @@ doPlot();
                                 + list(getattr(self, "_gear_theme_widgets", []))
                                 # issue #55: the drawers' header, the views, the steppers
                                 + [self._drawer_pin, self._drawer_close, layout_rbg, export_btn]
+                                # the toolbar's plain buttons (Darrell, 2026-12-10:
+                                # they stayed white in dark mode)
+                                + [reload_btn, self._view_menu, self._tb_help_btn]
                                 + ([self._flag_strip_pin] if getattr(self, "_flag_strip_pin", None) else [])
                                 + list(self._view_buttons)
                                 + [b for p in self._step_btns.values() for b in p]
@@ -14049,10 +14095,6 @@ doPlot();
         self._row_height_sel.width = _SIDEBAR_WIDTH
         export_btn.width = _SIDEBAR_WIDTH
         export_btn.stylesheets = [self._dark()] + list(export_btn.stylesheets or [])
-        _lay_head = Div(text="<b>Layout</b>", width=_SIDEBAR_WIDTH,
-                        styles={"color": _SECTION_DARK, "font-size": "13px"},
-                        tags=["section-label", "Layout"])
-        self._section_divs.append(_lay_head)
         self._layout_slot.children = [
             _lay_head,
             self._hover(layout_rbg, "tb_layout"),
@@ -14136,7 +14178,7 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
             _sep(),
             self._hover(self._view_menu, "tb_view"),
             _sep(),
-            self._hover(self._help_button(dark_btn), "tb_help"),
+            self._hover(self._tb_help_btn, "tb_help"),
             self._grid_nav,
             # A window too narrow for the whole row (a laptop, with the
             # Spectrum / Time series presets added, 2026-10-09) wraps it
@@ -14198,7 +14240,7 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
         bw = (_SIDEBAR_WIDTH - 4 * per_row) // per_row
         for title, names in grouped:
             head = Div(text=title, width=_SIDEBAR_WIDTH,
-                       styles={"color": "#a6adc8", "font-size": "11px"},
+                       styles={"color": "var(--cv-muted, #a6adc8)", "font-size": "11px"},
                        margin=(6, 0, 2, 5))
             kids.append(head)
             btns = []

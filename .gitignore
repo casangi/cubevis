@@ -123,3 +123,4 @@ docs/build/
 
 # pdm-backend build staging (pdm build, setup HOST --devel)
 .pdm-build/
+tests/manual/visplot/visplot-tests.toml

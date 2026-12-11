@@ -192,3 +192,26 @@ The JavaScript is prebuilt and committed (`cubevis/__js__`), so pip can build th
 - **The version** is shown in the Bokeh mark's hover at the bottom right, e.g. `1.1.11.dev12+g28885dd`. The `g…` part is the commit.
 - **Remote kernels:** the kernel side must match by fingerprint, and a branch build matches no release. Those testers need a clone, `pip3 install .` from it, and `python -m cubevis.setup HOST --devel` (not tried here: no ssh rig). Local testing needs none of this.
 - **Without git:** build one wheel (`pip3 wheel --no-deps git+https://...@55-second-ui-refactor`, about 2.5 MB) and share the file, e.g. as a GitHub pre-release asset. The research note's rolling pre-release is the automated form of this.
+
+## Revision 7 (2026-12-11): tests the layout change broke
+
+Darrell's local run (TW Hya) failed `test_root_body_plot_area_and_sidebar_use_stretch_both_sizing`, then seemed to hang in `test_gear_column_has_no_close_glyph_in_page`. Fixed in the tests; nothing in the code needed to change:
+
+- **stretch_both:** the body row is now rail, drawer, plot area, grid area, so the plot area is `children[2]`. A floating drawer's `height: 100%` is allowed: it is absolute, outside Bokeh's layout, so nothing reasserts it. The same applies in `test_sidebar_has_no_leftover_height_override`.
+- **The "hang":**
+  - The test rendered the whole page and asserted that it held no ✕. The drawer header's close is a ✕, so the test failed.
+  - pytest then built its failure diff of the page's HTML, megabytes with the TW Hya data, and that is what took forever.
+  - The two gear-column tests now walk the gear column's layout tree, not `references()`: since #55 the Plot button's callbacks name the drawers, so references reach the whole page. They also check that the drawer's close is the only ✕ on the page.
+- **test_panel_sizes:** it found "the toolbar" as the first wrapping row, which can now be the flag bar. It uses `_toolbar_row` instead.
+
+**How this was checked here:** a stand-in MS was made from the tiny CI MS, with field `3c279` and correlations XX, YY. Every `tests/manual/visplot/test_*.py` was then run with it, before and after the refactor (8ad53392). Failures that are the same on both come from the stand-in data, not the GUI: TW Hya antenna names and counts, flag commit and frame cache. After these fixes, none are left that the refactor caused.
+
+## Revision 8 (2026-12-11): a test runner with a saved setup
+
+`tests/manual/visplot/run_suite.py` (see that directory's README) replaces running `pytest test_*.py` from shell history.
+
+- **Setup:** read from `visplot-tests.toml`, which `--init` writes. It holds the env (MS, PS, the remote kernel, the frame cache) and the run options (files, skips, timeout, open files, outdir).
+- **Memory:** it runs each file in its own process, and `_backend_matrix` files once per backend. One pytest process for everything held the process-wide frame cache (8 GiB as Darrell ran it) and every plotter until the end. On macOS that brought up the "quit some applications" prompt unless Chrome was closed.
+- **Runs:** each run gets a directory of logs, `summary.txt` and `results.json`. The summary ends with what changed since the previous run. `--failed` reruns only the failures, `-k` picks files by name, and `--list` shows the plan.
+- **Fixtures:** three module fixtures now close their plotter: test_info_block_integration, test_frame_cache and test_colorize_by_axis_part5d_legend_status.
+- **Old script:** `devel/tools/visplot_headless/runtests.sh` is left in place and notes that it is superseded.

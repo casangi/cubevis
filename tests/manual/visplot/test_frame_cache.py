@@ -591,8 +591,12 @@ def plotter():
     # ~2.4 GB ambient default on the machine this was diagnosed on.
     from cubevis.toolbox.visplot.data import reader as rd
     rd._GLOBAL_FRAME_CACHE = rd._FrameCache(4096 * 2 ** 20)
-    return VisibilityPlotter(ms=_ms_path(), backend="auto", field="3c279",
-                             correlation="XX,YY", layout="side")
+    # Closed at the end of the module, so its data and cache go with it
+    # (2026-12-11: left open, they stayed for the rest of the run).
+    vp = VisibilityPlotter(ms=_ms_path(), backend="auto", field="3c279",
+                           correlation="XX,YY", layout="side")
+    yield vp
+    vp.close()
 
 
 def _run(coro):

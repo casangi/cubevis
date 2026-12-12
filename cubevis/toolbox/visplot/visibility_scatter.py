@@ -1630,7 +1630,12 @@ window.__cvSetBusy(false);
         try:
             avg = self.scatter_average()
             if avg is not None and any(_averages(lyr.y_axis) for lyr in self._layers):
-                title = f"{title}  ({avg.describe()})"
+                # Only uv-plane positions averaged: a plain mean, so the
+                # vector / scalar word would mislead (uvcoverage).
+                from .axes import UV_PLANE_AXES
+                plain = all(lyr.y_axis in UV_PLANE_AXES for lyr in self._layers
+                            if _averages(lyr.y_axis))
+                title = f"{title}  ({avg.describe(plain=plain)})"
         except Exception:
             pass
         # Long default titles go on two lines (see wrap_title).

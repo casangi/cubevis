@@ -70,7 +70,7 @@ from typing import Any, Optional
 import numpy as np
 import xarray as xr
 
-from .axes import Axis
+from .axes import Axis, UV_PLANE_AXES
 from .flag_filters import BUILTIN_FILTERS, ALL, FlagFilter, zscore_values
 from ..gridplot.raster_grid import overlapping, positions_of
 from .data.reader import expand_polarization, partition_cell_width
@@ -1258,7 +1258,13 @@ def _scatter_layer_masks(backend, ds, bc, req, x_axis, xr_, yr_):
             y = _scatter_zscore(backend, ds, bc, req, pol)
             template = backend._lazy_quantity(vis, no_flag, Axis.REAL, pol)
         else:
-            q = backend._lazy_quantity(vis, no_flag, yax, pol)
+            # The uv-plane axes are computed from UVW and need ds (both
+            # backends); passed only for them, as the scatter query does,
+            # so replacements of _lazy_quantity with the four-argument
+            # signature keep working.  Without it a box on U / V as Y
+            # raised here (uvcoverage, 2026-12).
+            _kw = {"ds": ds} if yax in UV_PLANE_AXES else {}
+            q = backend._lazy_quantity(vis, no_flag, yax, pol, **_kw)
             template = q
             y = np.asarray(q.transpose(*canon[:3]).values, dtype=np.float64)
         x = backend._lazy_x_axis(ds, x_axis, template)

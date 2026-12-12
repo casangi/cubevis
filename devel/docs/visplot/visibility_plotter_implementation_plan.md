@@ -700,8 +700,8 @@ the same rows in `FlagDB`.
 - Quantity (color): AMPLITUDE, PHASE, REAL, IMAGINARY (working); FLAG_FRACTION (planned); WEIGHT (planned)
 
 **Scatter:**
-- X: TIME, UVDIST, UVDIST_LAMBDA, FREQUENCY, CHANNEL, U, V (working — CHANNEL and UVDIST_LAMBDA added to GUI this session); W, BASELINE, ANTENNA1 (planned)
-- Y (per layer): AMPLITUDE, PHASE, REAL, IMAGINARY, U, V (working — U/V added this session; unmasked by flags: UV-coverage shows sampling coverage); WEIGHT (planned)
+- X: TIME, UVDIST, UVDIST_LAMBDA, FREQUENCY, CHANNEL, U, V, U_LAMBDA, V_LAMBDA (working — CHANNEL and UVDIST_LAMBDA added to GUI this session; U/V in wavelengths added for uvcoverage, 2026-12); W, BASELINE, ANTENNA1 (planned)
+- Y (per layer): AMPLITUDE, PHASE, REAL, IMAGINARY, U, V, U_LAMBDA, V_LAMBDA (working, both backends since uvcoverage slice 1, 2026-12; masked by flags like every quantity — the earlier "unmasked" rule held only on the uncached path, see `devel/notes/drs/visplot/uvcoverage_slice1.md`); WEIGHT (planned)
 
 ### 4.4 Averaging
 

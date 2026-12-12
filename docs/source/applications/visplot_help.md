@@ -379,8 +379,10 @@ needs.
   phase. The amplitude drops where the samples do not add up (noise, an
   uncalibrated phase, a delay across the averaged channels).
 * **Scalar**: average the amplitudes.
-* Amplitude, Phase, Real and Imaginary only. Flagged samples are left
-  out, and a flag box takes every sample behind the points it encloses.
+* Amplitude, Phase, Real and Imaginary; and U and V (the plain mean of
+  the positions, for {ref}`vp-preset-uvcoverage`), where Vector and
+  Scalar make no difference. Flagged samples are left out, and a flag
+  box takes every sample behind the points it encloses.
 
 ## Presets
 
@@ -417,6 +419,32 @@ of AIPS LISTR.
   low where the phase is not calibrated yet. Use Scalar, or narrow the
   time range.
 * Flag on Baseline × Time once the antenna is found.
+
+(vp-preset-uvcoverage)=
+
+### uv coverage
+
+Where the array samples the uv plane, like AIPS UVPLT (`BPARM 6, 7`),
+plotms with `uwave` / `vwave`, and difmap `uvplot`.
+
+* The scatter panel shows V against U in wavelengths (axis labels in kλ
+  or Mλ), colored by baseline.
+* Each spectral window's channels are averaged ({ref}`vp-s-avg`: Average
+  over channels is set to *All*): one point per baseline, integration
+  and window, at the window's mean frequency. Windows at different
+  frequencies lie at different radii. Set Average over channels to *Off*
+  to see every channel's position (many more points).
+* Flagged samples are not drawn, as in every other view; a point is drawn
+  while any of its channels is unflagged. **Show flagged data** in the
+  Flagging panel draws the flagged ones, to see what flagging has taken
+  out of the coverage.
+* The raster panel is Baseline × Time: which baselines have data when.
+* Each source has its own coverage: tick one field, or step with
+  Field ◀ ▶.
+* Only the measured points are drawn, not their mirror images at
+  (−u, −v).
+* A flag box on the coverage flags every sample behind the points it
+  encloses; that is rarely what is wanted, so flag on Baseline × Time.
 
 ## Flagging
 

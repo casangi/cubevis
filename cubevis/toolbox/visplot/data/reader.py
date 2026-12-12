@@ -1206,6 +1206,12 @@ def _compute_axis_values(
             return (uvdist_m / wavelength).assign_attrs(
                 {"long_name": "UV Distance", "units": "λ"}
             )
+        case Axis.U_LAMBDA | Axis.V_LAMBDA:
+            i = 0 if axis == Axis.U_LAMBDA else 1
+            comp = ds["UVW"].sel(uvw_index=i).drop_vars("uvw_index")
+            return (comp * ds["frequency"] / 299_792_458.0).assign_attrs(
+                {"long_name": axis.label, "units": "λ"}
+            )
         case Axis.AZIMUTH | Axis.ELEVATION | Axis.HOUR_ANGLE | Axis.PARALLACTIC_ANGLE:
             # Observational geometry: requires POINTING subtable.
             # Stub — implementation deferred until POINTING integration.
@@ -3777,29 +3783,37 @@ class XArrayReader(abc.ABC):
         or flags the samples themselves.
         """
         from ._scatter_average import (scatter_average_of, averages, aligned,
-                                       group_rows, average_frame)
+                                       group_rows, average_frame, needs_complex)
         from ..flag_engine import frame_keep_mask
         spec = scatter_average_of(selection)
         if spec is None or not averages(key[0]):
             return None
         pol = key[1]
-        need = [key, (Axis.REAL, pol), (Axis.IMAGINARY, pol)]
+        # The uv-plane positions average their own values (uvcoverage,
+        # 2026-12): no Real / Imaginary frames, so no VISIBILITY read.
+        cplx = needs_complex(key[0])
+        need = [key, (Axis.REAL, pol), (Axis.IMAGINARY, pol)] if cplx else [key]
         raw = self._raw_frames(xaxis, need, selection, cache=cache)
         if raw is None or any(k not in raw for k in need):
             return None
-        base, rr, ri = raw[key], raw[need[1]], raw[need[2]]
+        base = raw[key]
         if len(base) == 0 or "__disk_flag" not in base.columns:
             return None          # nothing to average: the caller draws the rows
-        if not (aligned(base, rr) and aligned(base, ri)):
-            log.warning("scatter averaging: the frames of %s do not line up; "
-                        "drawing samples instead", pol)
-            return None
+        if cplx:
+            rr, ri = raw[need[1]], raw[need[2]]
+            if not (aligned(base, rr) and aligned(base, ri)):
+                log.warning("scatter averaging: the frames of %s do not line up; "
+                            "drawing samples instead", pol)
+                return None
         keep = frame_keep_mask(self, base, pol, view)
         rows = np.flatnonzero(keep)
         sub = base.iloc[rows]
         codes = group_rows(sub, spec)
-        avg = average_frame(key[0], sub, rr["y"].to_numpy(np.float64)[rows],
-                            ri["y"].to_numpy(np.float64)[rows], codes, spec)
+        if cplx:
+            avg = average_frame(key[0], sub, rr["y"].to_numpy(np.float64)[rows],
+                                ri["y"].to_numpy(np.float64)[rows], codes, spec)
+        else:
+            avg = average_frame(key[0], sub, None, None, codes, spec)
         return avg, rows, codes
 
     # ------------------------------------------------------------------ #

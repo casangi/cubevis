@@ -382,10 +382,13 @@ class _visplot:
         Named preset: ``"vplot"``, ``"radplot"``, ``"waterfall"``,
         ``"zscore"``, ``"phaserms-time"``, ``"phaserms-freq"``,
         ``"phaserms-uvdist"``, ``"phase-waterfall"``,
-        ``"waterfall-all"``, ``"antmatrix"``, ``"spectrum"``,
-        ``"timeseries"``, or ``None``.  ``"antmatrix"`` is the antenna x
-        antenna matrix (raster Antenna 1 x Antenna 2: each baseline over
-        time and channels).  ``"spectrum"`` and ``"timeseries"`` show two scatter
+        ``"waterfall-all"``, ``"antmatrix"``, ``"uvcoverage"``,
+        ``"spectrum"``, ``"timeseries"``, or ``None``.  ``"antmatrix"``
+        is the antenna x antenna matrix (raster Antenna 1 x Antenna 2:
+        each baseline over time and channels).  ``"uvcoverage"`` is the
+        uv coverage (scatter V against U in wavelengths, one point per
+        baseline, integration and spectral window); it supplies
+        ``scatter_avg_chan="all"`` where that is left at ``"off"``.  ``"spectrum"`` and ``"timeseries"`` show two scatter
         panels, Amplitude over Phase, against Frequency (each scan
         averaged) or Time (all channels averaged); they set ``layout``
         to ``"over"`` and supply ``scatter_avg_time`` /
@@ -488,11 +491,14 @@ class _visplot:
     scatter_x, scatter_y : str | None
         Explicit scatter X/Y axis, e.g. ``"UVDIST"``, ``"TIME"``,
         ``"FREQUENCY"``, ``"CHANNEL"``, ``"UVDIST_LAMBDA"``, ``"U"``,
-        ``"V"`` for X; ``"AMPLITUDE"``, ``"PHASE"``, ``"REAL"``,
-        ``"IMAGINARY"``, ``"U"``, ``"V"`` for Y. Same precedence and
-        validation. E.g. ``scatter_x="U", scatter_y="V"`` launches
-        directly into a U-vs-V UV-coverage scatter plot with no manual
-        axis-picker step needed.
+        ``"V"``, ``"U_LAMBDA"``, ``"V_LAMBDA"`` for X; ``"AMPLITUDE"``,
+        ``"PHASE"``, ``"REAL"``, ``"IMAGINARY"``, ``"U"``, ``"V"``,
+        ``"U_LAMBDA"``, ``"V_LAMBDA"`` for Y (U and V in metres, or in
+        wavelengths at each channel's frequency). Same precedence and
+        validation. E.g. ``scatter_x="U_LAMBDA", scatter_y="V_LAMBDA"``
+        launches directly into a uv-coverage scatter plot with no
+        manual axis-picker step needed (``preset="uvcoverage"`` also
+        averages each window's channels).
     time_range : tuple[float, float] | list[float] | None
         ``(start, end)`` in UNIX seconds (UTC), the programmatic form of
         ``timerange``; shown in the Time range box as text.  Give one or

@@ -254,6 +254,8 @@ _VIEW_GROUPS = (
      ("waterfall", "phase-waterfall", "spectrum", "timeseries")),
     ("Band and interference: shared by many baselines",
      ("waterfall-all", "phaserms-freq", "radplot")),
+    ("Sampling: where the array measures",
+     ("uvcoverage",)),
 )
 
 # The View menu (issue #55, revision 2): a pop-up under the toolbar's View
@@ -805,6 +807,36 @@ _PRESETS = {
         Axis.UVDIST,   Axis.AMPLITUDE,
         "side",
     ),
+    # uvcoverage (2026-12): where the array samples the uv plane, like
+    # AIPS UVPLT (BPARM 6, 7), plotms u / v and difmap uvplot.  Scatter:
+    # V against U in wavelengths, each window's channels averaged (one
+    # point per baseline, integration and window, at the window's mean
+    # frequency: _PRESET_SCATTER_AVG), flagged samples hidden as in every
+    # view; the button also colors it by baseline.  Raster: vplot's, to
+    # see which baselines have data when -- flags drawn there take their
+    # points off the coverage at the next Plot.
+    "uvcoverage": (
+        Axis.BASELINE, Axis.TIME,    Axis.AMPLITUDE,
+        Axis.U_LAMBDA, Axis.V_LAMBDA,
+        "side",
+    ),
+}
+
+# Scatter averaging a (raster + scatter) preset sets: preset ->
+# ("Average over time", "Average over channels").  The button sets the
+# scatter's gear controls (_PRESET_SETS); preset= in the constructor
+# supplies them where scatter_avg_time / scatter_avg_chan were left at
+# "off", as for _PAIR_PRESETS.
+_PRESET_SCATTER_AVG = {
+    "uvcoverage": ("off", "all"),
+}
+
+# Scatter coloring a preset button sets: preset -> colorize axis name, set
+# Categorical on every layer of the scatter (slot B).  Constructor-time
+# preset= sets axes only, as for "zscore" (the coloring is staged UI
+# state with no constructor argument).
+_PRESET_COLORIZE = {
+    "uvcoverage": "BASELINE",
 }
 
 # HRS H6 slice 2 (2026-10-09): the commissioning line plots.  Both panels
@@ -853,6 +885,8 @@ _PAIR_PRESET_Y = (Axis.AMPLITUDE, Axis.PHASE)
 _PRESET_SETS = {
     "waterfall":     (("panel0_rm_sel", "mean"),),
     "waterfall-all": (("panel0_rm_sel", "max"),),
+    **{name: (("panel1_sat_sel", at), ("panel1_sac_sel", ac))
+       for name, (at, ac) in _PRESET_SCATTER_AVG.items()},
 }
 
 # Presets that also put the Phase RMS / Coherence controls back to their
@@ -884,6 +918,8 @@ _PRESET_BUTTONS = (
      ("<b>All-baseline waterfall</b> \u2014 Time \u00d7 Channel with every selected baseline in one image, like AIPS FTFLG; each cell shows the largest amplitude (Baselines combined: Maximum)  | A quick survey for interference. A flag box here flags <b>every selected baseline</b>", "vp-preset-waterfall-all")),
     ("antmatrix", "Ant\u00d7Ant", 68,
      ("<b>Antenna \u00d7 antenna</b> \u2014 one cell per baseline, averaged over time and channels, like AIPS LISTR\u2019s matrix; mirrored, so an antenna bad on every baseline is a whole row and column  | Hover a cell for its baseline  | Scatter: Amplitude vs UV Distance, where that antenna\u2019s baselines stand apart  | Flag on Baseline \u00d7 Time once the antenna is found", "vp-preset-antmatrix")),
+    ("uvcoverage", "uv cov", 64,
+     ("<b>uv coverage</b> \u2014 where the array samples the uv plane, like AIPS UVPLT and difmap uvplot  | Scatter: V against U in wavelengths, one point per baseline, integration and spectral window (its channels averaged), colored by baseline  | Raster: Baseline \u00d7 Time, to see which baselines have data when  | Flagged data is not drawn; <b>Show flagged data</b> draws it  | Step through fields with Field \u25c0 \u25b6: each source has its own coverage", "vp-preset-uvcoverage")),
     ("spectrum", "Spectrum", 74,
      "<b>Spectrum</b> \u2014 amplitude above phase against frequency, each scan averaged, like AIPS POSSM  | Both panels are scatter plots, one above the other  | Read one baseline at a time: tick one, or step with Baseline \u25c0 \u25b6 (or Antenna \u25c0 \u25b6 for every baseline to one antenna)  | Shows the bandpass shape, edge channels, and a phase slope across the band (a delay)  | Average over time is set to Scan; change it in either panel's gear settings"),
     ("timeseries", "Time series", 84,
@@ -1196,13 +1232,19 @@ _SCATTER_X_OPTIONS  = [("UVDIST",        "UV Distance"),
                        ("FREQUENCY",     "Frequency"),
                        ("CHANNEL",       "Channel"),
                        ("U",             "U"),
-                       ("V",             "V")]
+                       ("V",             "V"),
+                       # uvcoverage (2026-12): U / V in wavelengths, per
+                       # channel (see Axis.U_LAMBDA).
+                       ("U_LAMBDA",      "U (wavelengths)"),
+                       ("V_LAMBDA",      "V (wavelengths)")]
 _SCATTER_Y_OPTIONS  = [("AMPLITUDE", "Amplitude"),
                        ("PHASE",     "Phase"),
                        ("REAL",      "Real"),
                        ("IMAGINARY", "Imaginary"),
                        ("U",         "U"),
                        ("V",         "V"),
+                       ("U_LAMBDA",  "U (wavelengths)"),
+                       ("V_LAMBDA",  "V (wavelengths)"),
                        # HRS H2 slice 3 (2026-10): the statistic of the
                        # window each sample falls in, per baseline; the
                        # x axis decides the window (scatter_stat_spec).
@@ -4812,10 +4854,13 @@ class VisibilityPlotter:
         Named preset: ``"vplot"``, ``"radplot"``, ``"waterfall"``,
         ``"zscore"``, ``"phaserms-time"``, ``"phaserms-freq"``,
         ``"phaserms-uvdist"``, ``"phase-waterfall"``,
-        ``"waterfall-all"``, ``"antmatrix"``, ``"spectrum"``,
-        ``"timeseries"``, or ``None``.  ``"antmatrix"`` is the antenna x
-        antenna matrix (raster Antenna 1 x Antenna 2: each baseline over
-        time and channels).  ``"spectrum"`` and ``"timeseries"`` show two scatter
+        ``"waterfall-all"``, ``"antmatrix"``, ``"uvcoverage"``,
+        ``"spectrum"``, ``"timeseries"``, or ``None``.  ``"antmatrix"``
+        is the antenna x antenna matrix (raster Antenna 1 x Antenna 2:
+        each baseline over time and channels).  ``"uvcoverage"`` is the
+        uv coverage (scatter V against U in wavelengths, one point per
+        baseline, integration and spectral window); it supplies
+        ``scatter_avg_chan="all"`` where that is left at ``"off"``.  ``"spectrum"`` and ``"timeseries"`` show two scatter
         panels, Amplitude over Phase, against Frequency (each scan
         averaged) or Time (all channels averaged); they set ``layout``
         to ``"over"`` and supply ``scatter_avg_time`` /
@@ -4918,11 +4963,14 @@ class VisibilityPlotter:
     scatter_x, scatter_y : str | None
         Explicit scatter X/Y axis, e.g. ``"UVDIST"``, ``"TIME"``,
         ``"FREQUENCY"``, ``"CHANNEL"``, ``"UVDIST_LAMBDA"``, ``"U"``,
-        ``"V"`` for X; ``"AMPLITUDE"``, ``"PHASE"``, ``"REAL"``,
-        ``"IMAGINARY"``, ``"U"``, ``"V"`` for Y. Same precedence and
-        validation. E.g. ``scatter_x="U", scatter_y="V"`` launches
-        directly into a U-vs-V UV-coverage scatter plot with no manual
-        axis-picker step needed.
+        ``"V"``, ``"U_LAMBDA"``, ``"V_LAMBDA"`` for X; ``"AMPLITUDE"``,
+        ``"PHASE"``, ``"REAL"``, ``"IMAGINARY"``, ``"U"``, ``"V"``,
+        ``"U_LAMBDA"``, ``"V_LAMBDA"`` for Y (U and V in metres, or in
+        wavelengths at each channel's frequency). Same precedence and
+        validation. E.g. ``scatter_x="U_LAMBDA", scatter_y="V_LAMBDA"``
+        launches directly into a uv-coverage scatter plot with no
+        manual axis-picker step needed (``preset="uvcoverage"`` also
+        averages each window's channels).
     time_range : tuple[float, float] | list[float] | None
         ``(start, end)`` in UNIX seconds (UTC), the programmatic form of
         ``timerange``; shown in the Time range box as text.  Give one or
@@ -5852,6 +5900,14 @@ class VisibilityPlotter:
             self._kind = "scatter"
             if not getattr(self, "_pin_layout", False):
                 self._layout = "over"
+            if self._scatter_avg_time == "off":
+                self._scatter_avg_time = normalize_avg_time(at)
+            if self._scatter_avg_chan == "off":
+                self._scatter_avg_chan = normalize_avg_chan(ac)
+        # uvcoverage (2026-12): a raster + scatter preset's scatter
+        # averaging, where the arguments were left at "off".
+        if self._preset in _PRESET_SCATTER_AVG:
+            at, ac = _PRESET_SCATTER_AVG[self._preset]
             if self._scatter_avg_time == "off":
                 self._scatter_avg_time = normalize_avg_time(at)
             if self._scatter_avg_chan == "off":
@@ -13679,6 +13735,19 @@ if (!one && val !== 3) {
 try {
     panel1_colorize_handles.forEach(function(h) { h.mode_group.active = 2; });
 } catch(e) { console.warn('preset colorize-mode sync failed:', e); }
+"""
+            elif preset_name in _PRESET_COLORIZE:
+                # uvcoverage (2026-12): Categorical by the preset's axis on
+                # every layer.  One statement per try, as for the axis
+                # selects: a widget of a never-opened gear tab throws on
+                # a change, and must not stop the rest.
+                colorize_mode_js = f"""
+try {{
+    panel1_colorize_handles.forEach(function(h) {{
+        try {{ h.mode_group.active = 1; }} catch(e) {{}}
+        try {{ h.axis_select.value = '{_PRESET_COLORIZE[preset_name]}'; }} catch(e) {{}}
+    }});
+}} catch(e) {{ console.warn('preset colorize-mode sync failed:', e); }}
 """
             else:
                 colorize_mode_js = """

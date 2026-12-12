@@ -104,6 +104,7 @@ from ._raster_stats import (
 )
 from ..selection import DEFAULT_AVERAGING, DEFAULT_BASELINE_COMBINE
 from ..axes import Axis, AxisInfo, AxisType, UV_PLANE_AXES
+from . import _uv_coverage as _uvc
 from ..selection import SelectionSpec
 
 log = logging.getLogger(__name__)
@@ -1104,6 +1105,12 @@ class MSv2Backend(XArrayReader):
         # Part 6: frames come from the per-layer cache when this selection
         # was already read (a pan, zoom, recolor or export), else from disk.
         dataframes = self._query_columns_cached(xaxis, all_keys, selection)
+        # uv coverage (uvcoverage slice 2): the mirror points (-u, -v),
+        # appended after every cache -- the same visibilities drawn twice,
+        # so extents, the canvas and the hover grid all follow.
+        _uv_y = [lyr.y_axis for lyr in layers]
+        if _uvc.mirror_on(xaxis, _uv_y, selection):
+            dataframes = {k: _uvc.mirror_frame(df) for k, df in dataframes.items()}
         # Gaps closed (issue #36): X = Time or Frequency on the closed
         # axis the widget made from the selection's runs (reader.axis_runs).
         if x_runs and xaxis in (Axis.TIME, Axis.FREQUENCY):
@@ -1160,6 +1167,12 @@ class MSv2Backend(XArrayReader):
             *((min(x0_all), max(x1_all)) if x0_all else (0.0, 1.0)))
         full_y_range = _scatter_render.nonzero_span(
             *((min(y0_all), max(y1_all)) if y0_all else (0.0, 1.0)))
+        # uv coverage: equal scales on both axes, centred on (0, 0), for
+        # the frame the plot is drawn in -- the full extent, so Plot and
+        # Reset show it; a zoom is free (uvcoverage slice 2).
+        if _uvc.uv_pair(xaxis, _uv_y) and x0_all:
+            full_x_range, full_y_range = _uvc.equal_scale_ranges(
+                full_x_range, full_y_range, width, height)
 
         xr_ = x_range if x_range is not None else full_x_range
         yr_ = y_range if y_range is not None else full_y_range

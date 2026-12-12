@@ -1817,6 +1817,11 @@ def _Axis_Z_SCORE():
 #: applied to the cached rows (flag view, scatter averaging).
 _NOT_IN_RAW_KEY = ("flag_view", "avg_time", "avg_chan", "averaging")
 
+#: Selection fields no frame depends on: freshness tokens compared
+#: separately (``_FrameCache.get``), and ``uv_mirror``, applied to the
+#: frames at render time (uvcoverage slice 2).
+_NOT_IN_FINGERPRINT = ("cache_generation", "pending_version", "uv_mirror")
+
 
 def _selection_fingerprint(selection) -> Optional[tuple]:
     """Hashable identity of everything in *selection* that decides which rows
@@ -1827,7 +1832,7 @@ def _selection_fingerprint(selection) -> Optional[tuple]:
         if dataclasses.is_dataclass(selection):
             fp = tuple((f.name, _freeze(getattr(selection, f.name)))
                        for f in dataclasses.fields(selection)
-                       if f.name not in ("cache_generation", "pending_version"))
+                       if f.name not in _NOT_IN_FINGERPRINT)
         else:
             fp = _freeze(selection)
         hash(fp)
@@ -3585,9 +3590,16 @@ class XArrayReader(abc.ABC):
         """
         cache = self._frame_cache_obj()
         sel_fp = _selection_fingerprint(selection)
+        # uv coverage at window level (uvcoverage slice 2): one row per
+        # integration, baseline and window, read from UVW and the flags;
+        # cached per flag state like the frames below, never as raw
+        # per-sample frames (see data._uv_coverage).
+        from ._uv_coverage import window_mode
+        uvwin = window_mode(xaxis, [k[0] for k in yaxes], selection)
+        build = self._uv_window_frames if uvwin else self._query_columns_raw
         if cache.max_bytes <= 0 or sel_fp is None:
-            return self._query_columns_raw(xaxis, yaxes, selection)
-        if not getattr(self, "_cv_raw_unsupported", False):
+            return build(xaxis, yaxes, selection)
+        if not uvwin and not getattr(self, "_cv_raw_unsupported", False):
             raw = self._query_columns_cached_raw(xaxis, yaxes, selection, cache, sel_fp)
             if raw is not None:
                 return raw
@@ -3595,7 +3607,7 @@ class XArrayReader(abc.ABC):
                int(getattr(selection, "pending_version", 0) or 0))
         token = self._frame_token()
         def key_of(k):
-            return (token, xaxis, k[0], k[1], sel_fp)
+            return (token, xaxis, k[0], k[1], sel_fp, "uvwin" if uvwin else "")
         out: dict = {}
         with cache.lock:
             missing = []
@@ -3608,7 +3620,7 @@ class XArrayReader(abc.ABC):
                 else:
                     out[k] = frame
             if missing:
-                built = self._query_columns_raw(xaxis, missing, selection)
+                built = build(xaxis, missing, selection)
                 for k, df in built.items():
                     ext = _frame_extent(df)
                     if ext is not None:
@@ -3616,6 +3628,62 @@ class XArrayReader(abc.ABC):
                     cache.put(key_of(k), gen, df)
                     out[k] = df
         return {k: out[k].copy(deep=False) for k in yaxes if k in out}
+
+    def _uv_window_frames(self, xaxis, yaxes, selection) -> dict:
+        """Scatter frames of a uv plot at window level (uvcoverage slice
+        2): one row per integration, baseline and spectral window, at the
+        mean frequency of the window's selected channels, drawn when any
+        of its channels is drawn in the current flag view.  Reads UVW and
+        the flags only.  Same return contract as ``_query_columns_raw``
+        (plus ``avg_n``, the channels drawn behind each point).  See
+        ``data._uv_coverage``."""
+        from ._uv_coverage import window_values, window_frequency
+        from ..flag_engine import _bdim, _canon
+        self._require_open()
+        bdim = _bdim(self)
+        canon = _canon(self)
+        parts: dict = {k: [] for k in yaxes}
+        for raw_ds in self._iter_visibility_partitions(selection):
+            ds = self._apply_selection(raw_ds, selection)
+            if any(ds.sizes.get(d, 0) == 0 for d in canon[:3]):
+                continue
+            pols = ([str(p) for p in ds.coords["polarization"].values]
+                    if "polarization" in ds.coords else [])
+            keys = [k for k in yaxes if k[1] in pols]
+            if not keys:
+                continue
+            scan_lookup = self._scan_lookup_for_partition(raw_ds)
+            hidden = np.asarray(self._flag_mask(ds).transpose(*canon).values, dtype=bool)
+            xv = window_values(self, ds, xaxis, bdim)
+            fmean = window_frequency(ds)
+            times = np.asarray(ds.coords["time"].values)
+            bids = np.asarray(ds.coords[bdim].values)
+            spw_ident, _kind = self._partition_spw_ident(ds)
+            tidx = self._scan_time_index(scan_lookup, ds)
+            tidx = None if tidx is None else np.asarray(tidx.values)
+            yv_of = {}
+            for axis, pol in keys:
+                if axis not in yv_of:
+                    yv_of[axis] = window_values(self, ds, axis, bdim)
+                yv = yv_of[axis]
+                n_drawn = (~hidden[..., pols.index(pol)]).sum(axis=2)
+                with np.errstate(invalid="ignore"):
+                    ok = (n_drawn > 0) & np.isfinite(xv) & np.isfinite(yv)
+                ti, bi = np.nonzero(ok)
+                df = pd.DataFrame({
+                    "x": xv[ok], "y": yv[ok],
+                    "time": times[ti], "baseline_id": bids[bi],
+                    "frequency": np.full(len(ti), fmean),
+                    "avg_n": n_drawn[ok].astype(np.int64),
+                }, copy=False)
+                for name, cat in self._identity_categoricals(
+                        scan_lookup, None if tidx is None else tidx[ti], bids[bi],
+                        spw_ident=spw_ident, pol=pol, n=len(df)).items():
+                    df[name] = cat
+                parts[(axis, pol)].append(df)
+        return {k: (pd.concat(v, ignore_index=True) if v
+                    else pd.DataFrame({"x": [], "y": []}))
+                for k, v in parts.items()}
 
     def _raw_frames(self, xaxis, yaxes, selection, cache=None) -> Optional[dict]:
         """``{(y_axis, pol): raw frame}`` for *yaxes* -- every valid sample

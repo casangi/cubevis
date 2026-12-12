@@ -94,7 +94,7 @@ import websockets
 from bokeh.events import MouseEnter, MouseLeave, ValueSubmit
 from bokeh.layouts import column, row
 from bokeh.models import (
-    Button, CheckboxGroup, ColumnDataSource, CustomAction, CustomJS,
+    Button, Checkbox, CheckboxGroup, ColumnDataSource, CustomAction, CustomJS,
     DataTable, Div, HTMLTemplateFormatter, InlineStyleSheet, MultiSelect,
     RadioButtonGroup,
     Select, TabPanel, Tabs, TableColumn, TextInput, Toggle,
@@ -108,7 +108,7 @@ from cubevis.bokeh.transport import CommMgr
 from cubevis.bokeh.state import _companion
 from cubevis import exe
 
-from .axes import Axis
+from .axes import Axis, UV_PLANE_AXES
 from .selection import (
     SelectionSpec, normalize_averaging, normalize_baseline_combine,
 )
@@ -667,6 +667,8 @@ _STATIC_HINTS = {
         "<b>Time gaps</b> \u2014 with X = Time, how this scatter treats stretches with no data  | <b>Shown</b>: time to scale  | <b>Closed</b>: each stretch with data to scale, side by side, every gap removed, as on a raster; the ticks read the real times  | Applied by Plot", "vp-time-gaps"),
     "tgaps": (
         "<b>Time gaps</b> \u2014 how this raster's Time axis treats stretches with no data  | <b>Shown</b>: time to scale; a field observed in short scans is mostly blank space between thin bands  | <b>Closed</b>: each stretch with data to scale, side by side, every gap removed; the ticks read the real times  | Applied by Plot", "vp-time-gaps"),
+    "s_mirror": (
+        "<b>Mirror points</b> \u2014 with U and V on the axes, also draw each point at (\u2212u, \u2212v): the same visibility, as imaging uses it, so the coverage is symmetric  | Off: only the measured points, as plotms and difmap show them  | A flag box on a mirror point flags the visibility it mirrors  | Applied by Plot", "vp-preset-uvcoverage"),
     "s_fgaps": (
         "<b>Frequency gaps</b> \u2014 with X = Frequency, how this scatter treats the gaps between spectral windows  | <b>Shown</b>: frequency to scale  | <b>Closed</b>: the windows side by side, every gap removed, as on a raster; the ticks read the real frequencies  | Applied by Plot", "vp-freq-gaps"),
     "fgaps": (
@@ -675,7 +677,7 @@ _STATIC_HINTS = {
         "<b>Baseline order</b> \u2014 how the Baseline axis of this raster is laid out  | <b>By number</b>: the Baseline table\u2019s order; baselines to one antenna sit together  | <b>By length</b>: shortest first. Trouble that grows along the axis is about distance; trouble in scattered columns is about particular antennas", "vp-border"),
     "info": "<b>Info block</b> \u2014 which facts about this panel are listed in the block left of the plots (selection, axes, averaging, counts)  | Tick what you want to see there; it does not change the plot",
     # ---- scatter gear tab
-    "s_x": "<b>Scatter X axis</b>  | <b>UV Distance</b>: baseline length; in wavelengths to compare across frequency  | <b>Time</b>: stability through the observation  | <b>Frequency / Channel</b>: the spectrum  | <b>U / V</b>: with V or U as Y, the uv coverage  | For Phase RMS and Coherence, X also decides what one point is (see the window controls)",
+    "s_x": "<b>Scatter X axis</b>  | <b>UV Distance</b>: baseline length; in wavelengths to compare across frequency  | <b>Time</b>: stability through the observation  | <b>Frequency / Channel</b>: the spectrum  | <b>U / V</b> (metres or wavelengths): with V or U as Y, the uv coverage, on equal scales  | For Phase RMS and Coherence, X also decides what one point is (see the window controls)",
     "s_y": "<b>Scatter Y axis</b> \u2014 the value plotted for every sample  | <b>Amplitude / Phase / Real / Imaginary</b>: one point per visibility, drawn as density  | <b>Phase RMS / Coherence</b>: one point per window (per integration, channel or scan, depending on X)  | <b>Z-Score</b>: how unusual each sample is for its baseline",
     "colorize": "<b>Layer coloring</b> \u2014 each ticked correlation is a layer with its own colors  | <b>Continuous</b>: density of points; scaling works as for the raster  | <b>Categorical</b>: color by antenna, baseline, field, scan or SPW; tick which values to show  | <b>Statistical</b>: color by Z-Score so outliers stand out  | <b>Layer</b> chooses which layer the controls below apply to",
     # ---- toolbar
@@ -919,7 +921,7 @@ _PRESET_BUTTONS = (
     ("antmatrix", "Ant\u00d7Ant", 68,
      ("<b>Antenna \u00d7 antenna</b> \u2014 one cell per baseline, averaged over time and channels, like AIPS LISTR\u2019s matrix; mirrored, so an antenna bad on every baseline is a whole row and column  | Hover a cell for its baseline  | Scatter: Amplitude vs UV Distance, where that antenna\u2019s baselines stand apart  | Flag on Baseline \u00d7 Time once the antenna is found", "vp-preset-antmatrix")),
     ("uvcoverage", "uv cov", 64,
-     ("<b>uv coverage</b> \u2014 where the array samples the uv plane, like AIPS UVPLT and difmap uvplot  | Scatter: V against U in wavelengths, one point per baseline, integration and spectral window (its channels averaged), colored by baseline  | Raster: Baseline \u00d7 Time, to see which baselines have data when  | Flagged data is not drawn; <b>Show flagged data</b> draws it  | Step through fields with Field \u25c0 \u25b6: each source has its own coverage", "vp-preset-uvcoverage")),
+     ("<b>uv coverage</b> \u2014 where the array samples the uv plane, like AIPS UVPLT and difmap uvplot  | Scatter: V against U in wavelengths on equal scales, one point per baseline, integration and spectral window (its channels averaged), with its mirror at (\u2212u, \u2212v), colored by baseline  | Raster: Baseline \u00d7 Time, to see which baselines have data when  | Flagged data is not drawn; <b>Show flagged data</b> draws it  | Step through fields with Field \u25c0 \u25b6: each source has its own coverage", "vp-preset-uvcoverage")),
     ("spectrum", "Spectrum", 74,
      "<b>Spectrum</b> \u2014 amplitude above phase against frequency, each scan averaged, like AIPS POSSM  | Both panels are scatter plots, one above the other  | Read one baseline at a time: tick one, or step with Baseline \u25c0 \u25b6 (or Antenna \u25c0 \u25b6 for every baseline to one antenna)  | Shows the bandpass shape, edge channels, and a phase slope across the band (a delay)  | Average over time is set to Scan; change it in either panel's gear settings"),
     ("timeseries", "Time series", 84,
@@ -1224,6 +1226,15 @@ sel.value = value;
 inp.value = '';
 inp.visible = false;
 """
+
+
+def _normalize_uv_mirror(value) -> bool:
+    """``scatter_uv_mirror``: a bool (uvcoverage slice 2)."""
+    if isinstance(value, bool):
+        return value
+    if isinstance(value, int) and value in (0, 1):
+        return bool(value)
+    raise ValueError(f"scatter_uv_mirror must be True or False, not {value!r}")
 
 
 _SCATTER_X_OPTIONS  = [("UVDIST",        "UV Distance"),
@@ -3816,7 +3827,7 @@ _PANEL_PAYLOAD_JS = """
                                 colorize_handles, ra_sel, rd_sel, rt_sel, rc_sel,
                                 rb_sel, rm_sel, sat_sel, sac_sel, sam_sel,
                                 sd_sel, st_sel, sc_sel, rk_sel, tg_sel, stg_sel,
-                                fg_sel, sfg_sel) {
+                                fg_sel, sfg_sel, smir_cb) {
         if (kind_switch.active === 0) {
             return {kind: 'raster', y: ry_sel.value, x: rx_sel.value, qty: rq_sel.value,
                     averaging: ra_sel.value, detrend: rd_sel.value,
@@ -3834,7 +3845,9 @@ _PANEL_PAYLOAD_JS = """
                      avg_chan: sac_sel ? sac_sel.value : null,
                      averaging: sam_sel ? sam_sel.value : null,
                      time_gaps: stg_sel ? stg_sel.value : null,
-                     freq_gaps: sfg_sel ? sfg_sel.value : null};
+                     freq_gaps: sfg_sel ? sfg_sel.value : null,
+                     // uvcoverage slice 2: the mirror points, with U / V
+                     uv_mirror: smir_cb ? !!smir_cb.active : null};
         }
     }
 """ + _RASTER_AXES_RULE_JS + """
@@ -3928,6 +3941,22 @@ _APPLY_PANEL_JS = """
         }
 // cvApplyPanel: the kind that rendered (resp.panels[id].kind) decides which
 // of the slot's figure / image source / state source are updated.
+// A uv plot's ranges (uvcoverage slice 2): (x0..x1, y0..y1), centred on
+// (0, 0), widened on the narrower side so that one unit is as many pixels
+// across as up in the frame as drawn -- Python renders for a size it was
+// told, which a figure shown for the first time does not report.  null
+// when the frame has no size yet (the ranges are then used as sent).
+function cvEqualScale(fig, x0, x1, y0, y1) {
+    try {
+        const v = Bokeh.index.find_one_by_id(fig.id);
+        const bb = v && v.frame ? v.frame.bbox : null;
+        const w = bb ? bb.width : 0, h = bb ? bb.height : 0;
+        if (!(w > 0 && h > 0) || !(x1 > x0) || !(y1 > y0)) return null;
+        const u = Math.max((x1 - x0) / w, (y1 - y0) / h);
+        const cx = (x0 + x1) / 2, cy = (y0 + y1) / 2;
+        return [cx - u * w / 2, cx + u * w / 2, cy - u * h / 2, cy + u * h / 2];
+    } catch (e) { return null; }
+}
 function cvApplyPanel(p, h, hide) {
         if (!p) return;
         const kind  = (p.kind === 'scatter') ? 'scatter' : 'raster';
@@ -3975,10 +4004,14 @@ function cvApplyPanel(p, h, hide) {
                 img.data['y']  = [p.y0];
                 img.data['dw'] = [p.x1 - p.x0];
                 img.data['dh'] = [p.y1 - p.y0];
-                fig.x_range.start = p.x0; fig.x_range.end = p.x1;
-                fig.y_range.start = p.y0; fig.y_range.end = p.y1;
-                fig.x_range.reset_start = p.x0; fig.x_range.reset_end = p.x1;
-                fig.y_range.reset_start = p.y0; fig.y_range.reset_end = p.y1;
+                // A uv plot: one scale on both axes for the frame as drawn
+                // (uvcoverage slice 2); the picture keeps its place.
+                const rr = (p.equal_scale ? cvEqualScale(fig, p.x0, p.x1, p.y0, p.y1) : null)
+                           || [p.x0, p.x1, p.y0, p.y1];
+                fig.x_range.start = rr[0]; fig.x_range.end = rr[1];
+                fig.y_range.start = rr[2]; fig.y_range.end = rr[3];
+                fig.x_range.reset_start = rr[0]; fig.x_range.reset_end = rr[1];
+                fig.y_range.reset_start = rr[2]; fig.y_range.reset_end = rr[3];
             }
             // Single emit *after* image and x/y/dw/dh are both settled — a
             // ColumnDataSource.data mutation is a plain dict write and does
@@ -4109,7 +4142,8 @@ const payload = buildPanelPayload(
     kind_switch, rw.y_sel, rw.x_sel, rw.q_sel, sw.x_sel, sw.y_sel, sw.colorize_handles,
     rw.avg_sel, rw.detrend_sel, rw.twin_sel, rw.cwin_sel, rw.border_sel, rw.bcombine_sel,
     sw.avg_time_sel, sw.avg_chan_sel, sw.avg_mode_sel, sw.detrend_sel, sw.twin_sel,
-    sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel);
+    sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel,
+    sw.mirror_cb);
 // render at the size of the figure on screen (the kind may change)
 const f = h.raster_layout.visible ? h.raster_fig : h.scatter_fig;
 if (f && f.inner_width > 0 && f.inner_height > 0) { payload.w = f.inner_width; payload.h = f.inner_height; }
@@ -4143,7 +4177,8 @@ function cvPanelSig(kind_switch, rw, sw) {
         kind_switch, rw.y_sel, rw.x_sel, rw.q_sel, sw.x_sel, sw.y_sel, sw.colorize_handles,
         rw.avg_sel, rw.detrend_sel, rw.twin_sel, rw.cwin_sel, rw.border_sel, rw.bcombine_sel,
         sw.avg_time_sel, sw.avg_chan_sel, sw.avg_mode_sel, sw.detrend_sel, sw.twin_sel,
-        sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel));
+        sw.cwin_sel, rw.corr_sel, rw.tgaps_sel, sw.tgaps_sel, rw.fgaps_sel, sw.fgaps_sel,
+        sw.mirror_cb));
 }
 function cvPanelPending(apply_btn, kind_switch, rw, sw) {
     const now = cvPanelSig(kind_switch, rw, sw);
@@ -4802,6 +4837,13 @@ class VisibilityPlotter:
         number of channels, or ``"all"`` (one point per spectral window).
         For a time series (with X Time).  Same rules as
         ``scatter_avg_time``.
+    scatter_uv_mirror : bool
+        With U and V on a scatter's axes (uv coverage), also draw each
+        point's mirror at (-u, -v): the same visibility, as imaging uses
+        it.  ``True`` (default) or ``False`` (only the measured points, as
+        plotms and difmap draw them).  A flag box on a mirror point flags
+        the visibility it mirrors.  Initial value for every scatter panel;
+        each panel's "Mirror points" control changes it afterwards.
     time_gaps : str | None
         How a Time axis treats the gaps between scans and other breaks in
         the data: ``"shown"`` (default; time to scale) or ``"closed"``
@@ -5149,6 +5191,7 @@ class VisibilityPlotter:
         stat_chan_window                = "off",
         scatter_avg_time                = "off",
         scatter_avg_chan                = "off",
+        scatter_uv_mirror: bool         = True,
         time_gaps:        Optional[str] = None,
         freq_gaps:        Optional[str] = None,
         layout:           Optional[str] = None,
@@ -5319,6 +5362,7 @@ class VisibilityPlotter:
                 stat_chan_window=stat_chan_window,
                 scatter_avg_time=scatter_avg_time,
                 scatter_avg_chan=scatter_avg_chan,
+                scatter_uv_mirror=scatter_uv_mirror,
                 time_gaps=time_gaps, freq_gaps=freq_gaps,
                 layout=layout, kind=kind, preset=preset,
                 raster_y=raster_y, raster_x=raster_x, raster_qty=raster_qty,
@@ -5578,6 +5622,7 @@ class VisibilityPlotter:
         stat_time_window, stat_chan_window,
         scatter_avg_time, scatter_avg_chan,
         layout, kind, preset,
+        scatter_uv_mirror=True,
         time_gaps="shown", freq_gaps="shown",
         raster_y, raster_x, raster_qty, scatter_x, scatter_y,
         time_range, freq_range, uvdist_range, enable_flagging,
@@ -5660,6 +5705,8 @@ class VisibilityPlotter:
         # HRS H6: scatter averaging; initial value here, per panel after.
         self._scatter_avg_time = normalize_avg_time(scatter_avg_time)
         self._scatter_avg_chan = normalize_avg_chan(scatter_avg_chan)
+        # uvcoverage slice 2: mirror points; initial value, per panel after.
+        self._scatter_uv_mirror = _normalize_uv_mirror(scatter_uv_mirror)
         # #36: gaps closed on a Time / frequency axis; initial value here,
         # per panel afterwards.  Validated now so a typo fails here.
         self._time_gaps = normalize_time_gaps(time_gaps)
@@ -5950,7 +5997,7 @@ class VisibilityPlotter:
                    "baseline_order", "baseline_combine", "detrend",
                    "stat_time_window", "stat_chan_window", "scatter_x",
                    "scatter_y", "scatter_avg_time", "scatter_avg_chan",
-                   "time_gaps", "freq_gaps",
+                   "scatter_uv_mirror", "time_gaps", "freq_gaps",
                    "scaling", "vmin", "vmax")
     MAX_PANELS = 2
 
@@ -5978,6 +6025,7 @@ class VisibilityPlotter:
             scatter_x=self._scatter_x, scatter_y=self._scatter_y,
             scatter_avg_time=self._scatter_avg_time,
             scatter_avg_chan=self._scatter_avg_chan,
+            scatter_uv_mirror=getattr(self, "_scatter_uv_mirror", True),
             time_gaps=getattr(self, "_time_gaps", "shown"),
             freq_gaps=getattr(self, "_freq_gaps", "shown"),
             scaling=None, vmin=None, vmax=None,
@@ -6054,6 +6102,7 @@ class VisibilityPlotter:
                 "stat_chan_window": normalize_chan_window,
                 "scatter_avg_time": normalize_avg_time,
                 "scatter_avg_chan": normalize_avg_chan,
+                "scatter_uv_mirror": _normalize_uv_mirror,
                 "time_gaps": normalize_time_gaps,
                 "freq_gaps": lambda v: normalize_time_gaps(v, "freq_gaps")}
         for k, f in norm.items():
@@ -6409,6 +6458,7 @@ class VisibilityPlotter:
                 layer_cmaps          = scatter_ramps,
                 avg_time             = c["scatter_avg_time"],
                 avg_chan             = c["scatter_avg_chan"],
+                uv_mirror            = c.get("scatter_uv_mirror", True),
                 time_gaps            = c.get("time_gaps", "shown"),
                 freq_gaps            = c.get("freq_gaps", "shown"),
                 averaging            = c["averaging"],
@@ -7069,7 +7119,7 @@ class VisibilityPlotter:
                                  "corr_sel", "tgaps_sel", "fgaps_sel")}
         sw = {k: sw[k] for k in ("x_sel", "y_sel", "colorize_handles", "avg_time_sel",
                                  "avg_chan_sel", "avg_mode_sel", "detrend_sel", "twin_sel",
-                                 "cwin_sel", "tgaps_sel", "fgaps_sel")}
+                                 "cwin_sel", "tgaps_sel", "fgaps_sel", "mirror_cb")}
         handles = dict(
             name="panel", raster_fig=slot.raster.figure, scatter_fig=slot.scatter.figure,
             raster_img=slot.raster._image_source, scatter_img=slot.scatter._image_source,
@@ -7449,6 +7499,7 @@ for (const dt of other.tools) {
         stat_chan_window                = "off",
         scatter_avg_time                = "off",
         scatter_avg_chan                = "off",
+        scatter_uv_mirror: bool         = True,
         time_gaps:        Optional[str] = None,
         freq_gaps:        Optional[str] = None,
         time_labels:      Optional[str] = None,
@@ -7504,6 +7555,7 @@ for (const dt of other.tools) {
             baseline_combine=baseline_combine, detrend=detrend,
             stat_time_window=stat_time_window, stat_chan_window=stat_chan_window,
             scatter_avg_time=scatter_avg_time, scatter_avg_chan=scatter_avg_chan,
+            scatter_uv_mirror=scatter_uv_mirror,
             time_gaps=time_gaps, freq_gaps=freq_gaps, time_labels=time_labels,
             time_range=time_range, freq_range=freq_range, uvdist_range=uvdist_range,
             row_height=height, theme=theme,
@@ -7808,6 +7860,7 @@ for (const dt of other.tools) {
         sc._layers = sc._with_default_cmaps(_make_scatter_layers(
             c["scatter_y"], pols, cmaps=self._scatter_ramps))
         sc._avg_time, sc._avg_chan = c["scatter_avg_time"], c["scatter_avg_chan"]
+        sc._uv_mirror = c.get("scatter_uv_mirror", True)
         sc._averaging = c["averaging"]
         if c.get("scatter_stat_own"):
             sc._detrend = bool(c["detrend"])
@@ -9389,6 +9442,9 @@ for (const dt of other.tools) {
                             if panel_msg.get("freq_gaps") else panel.freq_gaps)
                 except ValueError:
                     s_fg = panel.freq_gaps
+                # Mirror points with U / V (uvcoverage slice 2).  Absent: keep.
+                s_um = (bool(panel_msg["uv_mirror"])
+                        if panel_msg.get("uv_mirror") is not None else panel.uv_mirror)
 
                 never_rendered = (not panel._layers or
                                   all(img is None for img in panel._layer_images))
@@ -9421,7 +9477,8 @@ for (const dt of other.tools) {
                     _differs(s_ac,   s_eff.avg_chan) or
                     _differs(s_am,   s_eff.averaging) or
                     s_tg != panel.time_gaps or
-                    s_fg != panel.freq_gaps
+                    s_fg != panel.freq_gaps or
+                    s_um != panel.uv_mirror
                 )
                 try:
                     if axes_changed:
@@ -9442,7 +9499,7 @@ for (const dt of other.tools) {
                                 detrend=s_det, stat_time_window=s_twin,
                                 stat_chan_window=s_cwin, avg_time=s_at,
                                 avg_chan=s_ac, averaging=s_am, time_gaps=s_tg,
-                                freq_gaps=s_fg)
+                                freq_gaps=s_fg, uv_mirror=s_um)
                         # POST-2026-09: _layer_aggs is permanently
                         # [None] * n now (vestigial -- see
                         # ScatterRenderResult's docstring in
@@ -9482,6 +9539,10 @@ for (const dt of other.tools) {
                     "x1":      float(img_data["x"][0]) + float(img_data["dw"][0])      if axes_changed else None,
                     "y0":      float(img_data["y"][0])                                if axes_changed else None,
                     "y1":      float(img_data["y"][0]) + float(img_data["dh"][0])      if axes_changed else None,
+                    # A uv plot (uvcoverage slice 2): the page widens the
+                    # narrower range so both axes have one scale for the
+                    # frame as drawn (Python does not know its size).
+                    "equal_scale": bool(axes_changed and panel.uv_plot),
                     # See the raster branch: labels come from the panel
                     # so they carry the resolved axis and its SI prefix.
                     "x_label": panel._panel_spec().axis_label("x")
@@ -11448,12 +11509,24 @@ for (let i = 0; i < cols.length; i++) {
         sx_sel.js_on_change("value", CustomJS(
             args={"box": sfg_box},
             code="box.visible = (cb_obj.value === 'FREQUENCY');"))
+        # Mirror points (uvcoverage slice 2): with U and V on both axes.
+        smir_cb = Checkbox(label="Mirror points (\u2212u, \u2212v)",
+                           active=bool(slot.scatter.uv_mirror),
+                           stylesheets=[dark], width=_SIDEBAR_WIDTH)
+        smir_box = self._hover(smir_cb, "s_mirror")
+        _uvs = sorted(a.name for a in UV_PLANE_AXES)
+        smir_box.visible = (sx_sel.value in _uvs and sy_sel.value in _uvs)
+        _smir_js = CustomJS(
+            args={"box": smir_box, "sx": sx_sel, "sy": sy_sel, "uv": _uvs},
+            code="box.visible = uv.includes(sx.value) && uv.includes(sy.value);")
+        sx_sel.js_on_change("value", _smir_js)
+        sy_sel.js_on_change("value", _smir_js)
 
         panel = column(
             Div(text="<span style='color:#89b4fa;font-weight:bold'>"
                      "── Scatter ──</span>", width=_SIDEBAR_WIDTH),
             self._hover(sx_sel, "s_x"), stg_box, sfg_box, self._hover(sy_sel, "s_y"),
-            savg_box,
+            smir_box, savg_box,
             sd_box, st_box, sc_box,
             self._hover(column(*extra_children, width=_SIDEBAR_WIDTH),
                         "colorize"),
@@ -11463,7 +11536,8 @@ for (let i = 0; i < cols.length; i++) {
             "x_sel": sx_sel, "y_sel": sy_sel,
             "detrend_sel": sd_sel, "twin_sel": st_sel, "cwin_sel": sc_sel,
             "avg_time_sel": sat_sel, "avg_chan_sel": sac_sel, "avg_mode_sel": sam_sel,
-            "tgaps_sel": stg_sel, "fgaps_sel": sfg_sel,
+            "tgaps_sel": stg_sel, "fgaps_sel": sfg_sel, "mirror_cb": smir_cb,
+            "mirror_box": smir_box,
             "info_selectors": info_sel,
             "layer_select": layer_select, "layer_columns": layer_columns,
             "cmap_widgets": cmap_widgets,
@@ -12749,7 +12823,8 @@ function doPlot(reload) {
         (typeof panel0_tg_sel !== 'undefined') ? panel0_tg_sel : null,
         (typeof panel0_stg_sel !== 'undefined') ? panel0_stg_sel : null,
         (typeof panel0_fg_sel !== 'undefined') ? panel0_fg_sel : null,
-        (typeof panel0_sfg_sel !== 'undefined') ? panel0_sfg_sel : null);
+        (typeof panel0_sfg_sel !== 'undefined') ? panel0_sfg_sel : null,
+        (typeof panel0_smir_cb !== 'undefined') ? panel0_smir_cb : null);
     panels[panel1_id] = buildPanelPayload(
         panel1_kind_switch, panel1_ry_sel, panel1_rx_sel, panel1_rq_sel,
         panel1_sx_sel, panel1_sy_sel, panel1_colorize_handles, panel1_ra_sel,
@@ -12759,16 +12834,29 @@ function doPlot(reload) {
         (typeof panel1_tg_sel !== 'undefined') ? panel1_tg_sel : null,
         (typeof panel1_stg_sel !== 'undefined') ? panel1_stg_sel : null,
         (typeof panel1_fg_sel !== 'undefined') ? panel1_fg_sel : null,
-        (typeof panel1_sfg_sel !== 'undefined') ? panel1_sfg_sel : null);
+        (typeof panel1_sfg_sel !== 'undefined') ? panel1_sfg_sel : null,
+        (typeof panel1_smir_cb !== 'undefined') ? panel1_smir_cb : null);
 
     // Each panel renders at its figure's current size (2026-10-09).
     [[panels[panel0_id], panel0_raster_fig, panel0_scatter_fig],
      [panels[panel1_id], panel1_raster_fig, panel1_scatter_fig]].forEach(function(e) {
-        const f = e[0].kind === 'raster' ? e[1] : e[2];
         // The plot frame, which the image fills; its size as it will be
         // once this Plot's layout change (if any) has been laid out is not
         // known yet, so a redraw follows a resize (visibility_plot.py).
-        if (f && f.inner_width > 0 && f.inner_height > 0) { e[0].w = f.inner_width; e[0].h = f.inner_height; }
+        // A figure never laid out (hidden since the page loaded) has no
+        // inner size: reading it throws (UnsetValueError).  Then, for a
+        // panel switching kind (a preset, the kind switch), the figure it
+        // replaces fills the same place, so its frame is the best measure
+        // -- a uv plot's equal scales are set for it (uvcoverage slice 2).
+        const size = function (g) {
+            try {
+                return (g && g.inner_width > 0 && g.inner_height > 0)
+                    ? [g.inner_width, g.inner_height] : null;
+            } catch (err) { return null; }
+        };
+        const wh = size(e[0].kind === 'raster' ? e[1] : e[2])
+                   || size(e[0].kind === 'raster' ? e[2] : e[1]);
+        if (wh) { e[0].w = wh[0]; e[0].h = wh[1]; }
     });
     // A drill-down from the grid (gridplot G3) brings the grid panel's
     // color scaling to the panel it is shown in.
@@ -13132,6 +13220,7 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
             "panel0_rk_sel": self._panel_axis_widgets[self._slots[0].id]["raster"]["corr_sel"],
             "panel0_tg_sel": self._panel_axis_widgets[self._slots[0].id]["raster"]["tgaps_sel"],
             "panel0_stg_sel": self._panel_axis_widgets[self._slots[0].id]["scatter"]["tgaps_sel"],
+            "panel0_smir_cb": self._panel_axis_widgets[self._slots[0].id]["scatter"]["mirror_cb"],
             "panel0_fg_sel": self._panel_axis_widgets[self._slots[0].id]["raster"]["fgaps_sel"],
             "panel0_sfg_sel": self._panel_axis_widgets[self._slots[0].id]["scatter"]["fgaps_sel"],
             "panel0_sx_sel": self._panel_axis_widgets[self._slots[0].id]["scatter"]["x_sel"],
@@ -13163,6 +13252,7 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
             "panel1_rk_sel": self._panel_axis_widgets[self._slots[1].id]["raster"]["corr_sel"],
             "panel1_tg_sel": self._panel_axis_widgets[self._slots[1].id]["raster"]["tgaps_sel"],
             "panel1_stg_sel": self._panel_axis_widgets[self._slots[1].id]["scatter"]["tgaps_sel"],
+            "panel1_smir_cb": self._panel_axis_widgets[self._slots[1].id]["scatter"]["mirror_cb"],
             "panel1_fg_sel": self._panel_axis_widgets[self._slots[1].id]["raster"]["fgaps_sel"],
             "panel1_sfg_sel": self._panel_axis_widgets[self._slots[1].id]["scatter"]["fgaps_sel"],
             "panel1_sx_sel": self._panel_axis_widgets[self._slots[1].id]["scatter"]["x_sel"],

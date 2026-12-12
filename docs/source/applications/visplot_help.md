@@ -428,12 +428,25 @@ Where the array samples the uv plane, like AIPS UVPLT (`BPARM 6, 7`),
 plotms with `uwave` / `vwave`, and difmap `uvplot`.
 
 * The scatter panel shows V against U in wavelengths (axis labels in kλ
-  or Mλ), colored by baseline.
+  or Mλ), colored by baseline, on equal scales centred on (0, 0): one
+  kλ is as long across as up. Plot (and the Reset tool) set the scales;
+  a zoom changes them freely, and a resized window keeps them until the
+  next Plot.
 * Each spectral window's channels are averaged ({ref}`vp-s-avg`: Average
   over channels is set to *All*): one point per baseline, integration
-  and window, at the window's mean frequency. Windows at different
-  frequencies lie at different radii. Set Average over channels to *Off*
-  to see every channel's position (many more points).
+  and window, at the mean frequency of the window's selected channels.
+  Windows at different frequencies lie at different radii. Drawn this
+  way, only the uv positions and the flags are read, so a whole
+  observation fits. Set Average over channels to *Off* to see every
+  channel's position (many more points, and a large selection may be
+  refused as too large).
+* **Mirror points** (on by default): every point is drawn again at
+  (−u, −v). A visibility measured at (u, v) also gives the one at
+  (−u, −v), and imaging uses both, so this is the coverage the beam is
+  made from. The mirror point is the same visibility: a flag box drawn on
+  it flags the visibility it mirrors. Untick **Mirror points** in the
+  scatter's gear tab (shown with U and V on the axes) to see only the
+  measured points, as plotms and difmap show them.
 * Flagged samples are not drawn, as in every other view; a point is drawn
   while any of its channels is unflagged. **Show flagged data** in the
   Flagging panel draws the flagged ones, to see what flagging has taken
@@ -441,10 +454,9 @@ plotms with `uwave` / `vwave`, and difmap `uvplot`.
 * The raster panel is Baseline × Time: which baselines have data when.
 * Each source has its own coverage: tick one field, or step with
   Field ◀ ▶.
-* Only the measured points are drawn, not their mirror images at
-  (−u, −v).
-* A flag box on the coverage flags every sample behind the points it
-  encloses; that is rarely what is wanted, so flag on Baseline × Time.
+* A flag box on the coverage flags every channel behind the points it
+  encloses (Flag: the unflagged ones; Unflag: the flagged ones); that is
+  rarely what is wanted, so flag on Baseline × Time.
 
 ## Flagging
 

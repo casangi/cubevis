@@ -67,6 +67,7 @@ def _validate_params(
         stat_chan_window,
         scatter_avg_time,
         scatter_avg_chan,
+        scatter_uv_mirror,
         time_gaps,
         freq_gaps,
         layout,
@@ -133,6 +134,7 @@ def _validate_params(
         'stat_chan_window': '',
         'scatter_avg_time': '',
         'scatter_avg_chan': '',
+        'scatter_uv_mirror': 'bool',
         'time_gaps': 'Optional[str]',
         'freq_gaps': 'Optional[str]',
         'layout': 'Optional[str]',
@@ -257,6 +259,7 @@ def _validate_params(
     _check('stat_chan_window', stat_chan_window, _type_map['stat_chan_window'])
     _check('scatter_avg_time', scatter_avg_time, _type_map['scatter_avg_time'])
     _check('scatter_avg_chan', scatter_avg_chan, _type_map['scatter_avg_chan'])
+    _check('scatter_uv_mirror', scatter_uv_mirror, _type_map['scatter_uv_mirror'])
     _check('time_gaps', time_gaps, _type_map['time_gaps'])
     _check('freq_gaps', freq_gaps, _type_map['freq_gaps'])
     _check('layout', layout, _type_map['layout'])
@@ -323,6 +326,7 @@ def _visplot_notebook_t(
         stat_chan_window = 'off',
         scatter_avg_time = 'off',
         scatter_avg_chan = 'off',
+        scatter_uv_mirror: bool = True,
         time_gaps: Optional[str] = None,
         freq_gaps: Optional[str] = None,
         layout: Optional[str] = None,
@@ -388,6 +392,7 @@ def _visplot_notebook_t(
         stat_chan_window = stat_chan_window,
         scatter_avg_time = scatter_avg_time,
         scatter_avg_chan = scatter_avg_chan,
+        scatter_uv_mirror = scatter_uv_mirror,
         time_gaps = time_gaps,
         freq_gaps = freq_gaps,
         layout = layout,
@@ -583,6 +588,13 @@ class _visplot_notebook:
         number of channels, or ``"all"`` (one point per spectral window).
         For a time series (with X Time).  Same rules as
         ``scatter_avg_time``.
+    scatter_uv_mirror : bool
+        With U and V on a scatter's axes (uv coverage), also draw each
+        point's mirror at (-u, -v): the same visibility, as imaging uses
+        it.  ``True`` (default) or ``False`` (only the measured points, as
+        plotms and difmap draw them).  A flag box on a mirror point flags
+        the visibility it mirrors.  Initial value for every scatter panel;
+        each panel's "Mirror points" control changes it afterwards.
     time_gaps : str | None
         How a Time axis treats the gaps between scans and other breaks in
         the data: ``"shown"`` (default; time to scale) or ``"closed"``
@@ -922,6 +934,7 @@ class _visplot_notebook:
             stat_chan_window = 'off',
             scatter_avg_time = 'off',
             scatter_avg_chan = 'off',
+            scatter_uv_mirror: bool = True,
             time_gaps: Optional[str] = None,
             freq_gaps: Optional[str] = None,
             layout: Optional[str] = None,
@@ -1001,6 +1014,7 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
             stat_chan_window = stat_chan_window,
             scatter_avg_time = scatter_avg_time,
             scatter_avg_chan = scatter_avg_chan,
+            scatter_uv_mirror = scatter_uv_mirror,
             time_gaps = time_gaps,
             freq_gaps = freq_gaps,
             layout = layout,
@@ -1067,6 +1081,7 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
                 'stat_chan_window=' + repr(stat_chan_window),
                 'scatter_avg_time=' + repr(scatter_avg_time),
                 'scatter_avg_chan=' + repr(scatter_avg_chan),
+                'scatter_uv_mirror=' + repr(scatter_uv_mirror),
                 'time_gaps=' + repr(time_gaps),
                 'freq_gaps=' + repr(freq_gaps),
                 'layout=' + repr(layout),
@@ -1134,6 +1149,7 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
                 stat_chan_window = stat_chan_window,
                 scatter_avg_time = scatter_avg_time,
                 scatter_avg_chan = scatter_avg_chan,
+                scatter_uv_mirror = scatter_uv_mirror,
                 time_gaps = time_gaps,
                 freq_gaps = freq_gaps,
                 layout = layout,

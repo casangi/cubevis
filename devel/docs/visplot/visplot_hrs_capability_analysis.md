@@ -150,7 +150,12 @@ choice: see §3.3.
 > Two statements below were wrong when written: flagged U / V were already
 > hidden on the cached-frame path that serves nearly every scatter (only
 > the uncached path left them unmasked), and U / V as Y did not work on
-> MSv4 at all.  Conjugate points and equal scales are slice 2.
+> MSv4 at all.
+>
+> **Update (slice 2, `uvcoverage_slice2.md`):** mirror points on by default
+> (AstroVIPER's gridder uses both cells; a switch hides them), equal scales
+> on Plot, and a window-level read so a whole session fits.  The §3.3 table
+> below is the proposal as written; where they differ, the notes win.
 
 * `_SCATTER_X_OPTIONS` and `_SCATTER_Y_OPTIONS` both include `U` and `V`,
   so a V-vs-U scatter can be built by hand in the GUI. [code]

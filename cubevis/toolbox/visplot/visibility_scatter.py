@@ -471,6 +471,7 @@ class VisibilityScatter(VisibilityPlot):
         averaging=None,
         time_gaps: str = "shown",
         freq_gaps: str = "shown",
+        uv_mirror=None,
         **kwargs,
     ) -> None:
         # Time gaps (#36): with X = Time, "closed" lays the selection's
@@ -497,6 +498,9 @@ class VisibilityScatter(VisibilityPlot):
         self._avg_time = None if avg_time is None else normalize_avg_time(avg_time)
         self._avg_chan = None if avg_chan is None else normalize_avg_chan(avg_chan)
         self._averaging = None if averaging is None else normalize_averaging(averaging)
+        # uv coverage (uvcoverage slice 2): draw the mirror points (-u, -v)
+        # when U and V are on the axes.  None: the selection's (on).
+        self._uv_mirror = None if uv_mirror is None else bool(uv_mirror)
         if not layers:
             raise ValueError("VisibilityScatter: layers must be non-empty")
 
@@ -1470,6 +1474,8 @@ window.__cvSetBusy(false);
             over["avg_chan"] = self._avg_chan
         if self._averaging is not None:
             over["averaging"] = self._averaging
+        if self._uv_mirror is not None:
+            over["uv_mirror"] = self._uv_mirror
         return dataclasses.replace(selection, **over) if over else selection
 
     def scatter_average(self):
@@ -1497,6 +1503,7 @@ window.__cvSetBusy(false);
         averaging=None,
         time_gaps=None,
         freq_gaps=None,
+        uv_mirror=None,
     ) -> None:
         """Change the x-axis or layer list and re-render.
 
@@ -1571,6 +1578,9 @@ window.__cvSetBusy(false);
             am = normalize_averaging(averaging)
             if am != self._averaging:
                 self._averaging = am;  changed = True
+        # Mirror points (uvcoverage slice 2): None leaves it as it is.
+        if uv_mirror is not None and bool(uv_mirror) != self._uv_mirror:
+            self._uv_mirror = bool(uv_mirror);  changed = True
         # Time gaps (#36): None leaves it as it is.
         if time_gaps is not None:
             tg = normalize_time_gaps(time_gaps)
@@ -1644,6 +1654,20 @@ window.__cvSetBusy(false);
     # ------------------------------------------------------------------
     # Time gaps (#36)
     # ------------------------------------------------------------------
+
+    @property
+    def uv_mirror(self) -> bool:
+        """Draw the mirror points (-u, -v) with U and V on the axes
+        (uvcoverage slice 2); on unless set off."""
+        return True if self._uv_mirror is None else bool(self._uv_mirror)
+
+    @property
+    def uv_plot(self) -> bool:
+        """U / V on both axes (every layer): a uv-coverage plot, drawn on
+        equal scales (uvcoverage slice 2)."""
+        from .axes import UV_PLANE_AXES
+        return (self._x_dim in UV_PLANE_AXES and bool(self._layers)
+                and all(l.y_axis in UV_PLANE_AXES for l in self._layers))
 
     @property
     def time_gaps(self) -> str:
@@ -2729,7 +2753,12 @@ window.__cvSetBusy(false);
                     # what a Flag box with the same extent would flag.
                     from .axes import Axis
                     from .flag_controls import scatter_layer_entries, _plotted_axis
-                    req = {"selection": self._selection,
+                    # The panel's own settings, as the FlagTool sends them
+                    # (flag_controls.build_request): averaging, and for a
+                    # uv plot the window level and the mirror points
+                    # (uvcoverage slice 2) -- else the InfoTool resolved
+                    # an averaged plot's box against the samples.
+                    req = {"selection": self._with_stat_settings(self._selection),
                            "x_axis": _plotted_axis(self, "x").name,
                            "x0": x_range[0], "x1": x_range[1],
                            "y0": y_range[0], "y1": y_range[1],

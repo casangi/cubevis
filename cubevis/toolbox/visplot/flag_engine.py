@@ -71,6 +71,7 @@ import numpy as np
 import xarray as xr
 
 from .axes import Axis, UV_PLANE_AXES
+from .data import _uv_coverage as _uvc
 from .flag_filters import BUILTIN_FILTERS, ALL, FlagFilter, zscore_values
 from ..gridplot.raster_grid import overlapping, positions_of
 from .data.reader import expand_polarization, partition_cell_width
@@ -462,10 +463,16 @@ def evaluate_request(backend, req: dict) -> dict:
     # those are, so the filters that read the data themselves are refused
     # rather than applied to samples the user does not see.
     averaged = (kind == "scatter" and _scatter_averaged(sel, req.get("layers") or ()))
+    # A uv plot drawn at window level (uvcoverage slice 2) has no sample
+    # frames: its box takes the general path, which knows the windows.
+    uv_window, uv_mirror = ((False, False) if kind != "scatter"
+                            else _uv_flags(x_axis, sel, req.get("layers") or ()))
+    if uv_window:
+        averaged = False
     if averaged and (not fobj.is_identity or req.get("force_ms")):
         raise ValueError("on an averaged scatter only the All selected filter can be "
                          "used: switch averaging off to flag with another filter")
-    if (kind == "scatter" and fobj.is_identity and not req.get("force_ms")
+    if (kind == "scatter" and fobj.is_identity and not req.get("force_ms") and not uv_window
             and not any(_axis(l["y_axis"]) == Axis.Z_SCORE for l in (req.get("layers") or ()))):
         import time as _t
         _t0 = _t.perf_counter()
@@ -631,6 +638,8 @@ def evaluate_request(backend, req: dict) -> dict:
             value_ranges.append(ValueRange(_axis(lyr["y_axis"]).name, y0, y1,
                                            lyr.get("polarization")))
     prov = list(req.get("provenance") or [])
+    if kind == "scatter" and uv_mirror:
+        prov.append(_MIRROR_NOTE)
     if not fobj.is_identity:
         prov.append(fobj.record(params).describe())
     delta = FlagDelta(
@@ -657,6 +666,9 @@ def _probe_from_frames(backend, sel, x_axis, xr_, yr_, layers, max_samples):
     if not layers or not hasattr(backend, "_raw_frames"):
         return None
     keys = [(_axis(l["y_axis"]), str(l["polarization"])) for l in layers]
+    uv_window, mirror = _uv_flags(x_axis, sel, layers)
+    if uv_window:
+        return None              # no sample frames: the general path knows the windows
     try:
         frames = backend._raw_frames(x_axis, keys, sel)
     except Exception:
@@ -675,11 +687,8 @@ def _probe_from_frames(backend, sel, x_axis, xr_, yr_, layers, max_samples):
             out[name] = empty
             continue
         shown = frame_keep_mask(backend, df, key[1], "effective")
-        x = df["x"].to_numpy(dtype=np.float64)
-        y = df["y"].to_numpy(dtype=np.float64)
-        with np.errstate(invalid="ignore"):
-            m = (np.isfinite(x) & np.isfinite(y) & (x >= xr_[0]) & (x <= xr_[1])
-                 & (y >= yr_[0]) & (y <= yr_[1]))
+        # A sample is in the box when it, or its mirror point, is.
+        m = _uvc.box_hit(df["x"], df["y"], xr_, yr_, mirror)
         hide_axis, hide_vals = lyr.get("hide_axis"), lyr.get("hide_values")
         if hide_axis and hide_vals:
             col = COLORIZE_AXIS_COLUMNS.get(_axis(hide_axis))
@@ -732,6 +741,9 @@ def _scatter_box_from_frames(backend, req, flag, sel, x_axis, xr_, yr_, extend, 
     if not layers or not hasattr(backend, "_raw_frames"):
         return None
     keys = [(_axis(l["y_axis"]), str(l["polarization"])) for l in layers]
+    uv_window, mirror = _uv_flags(x_axis, sel, layers)
+    if uv_window:
+        return None
     import time as _t
     _t0 = _t.perf_counter()
     try:
@@ -756,11 +768,7 @@ def _scatter_box_from_frames(backend, req, flag, sel, x_axis, xr_, yr_, extend, 
             # Averaged points (HRS H6): the box picks points; the samples
             # behind them -- those of this flag view -- are taken.
             avg, rows, codes = got
-            x = avg["x"].to_numpy(dtype=np.float64)
-            y = avg["y"].to_numpy(dtype=np.float64)
-            with np.errstate(invalid="ignore"):
-                pm = (np.isfinite(x) & np.isfinite(y) & (x >= xr_[0]) & (x <= xr_[1])
-                      & (y >= yr_[0]) & (y <= yr_[1]))
+            pm = _uvc.box_hit(avg["x"], avg["y"], xr_, yr_, mirror)
             hide_axis, hide_vals = lyr.get("hide_axis"), lyr.get("hide_values")
             if hide_axis and hide_vals:
                 col = COLORIZE_AXIS_COLUMNS.get(_axis(hide_axis))
@@ -776,11 +784,7 @@ def _scatter_box_from_frames(backend, req, flag, sel, x_axis, xr_, yr_, extend, 
         _tk0 = _t.perf_counter()
         shown = frame_keep_mask(backend, df, key[1], "effective")     # True = unflagged
         _tk += _t.perf_counter() - _tk0
-        x = df["x"].to_numpy(dtype=np.float64)
-        y = df["y"].to_numpy(dtype=np.float64)
-        with np.errstate(invalid="ignore"):
-            m = (np.isfinite(x) & np.isfinite(y) & (x >= xr_[0]) & (x <= xr_[1])
-                 & (y >= yr_[0]) & (y <= yr_[1]))
+        m = _uvc.box_hit(df["x"], df["y"], xr_, yr_, mirror)
         hide_axis, hide_vals = lyr.get("hide_axis"), lyr.get("hide_values")
         if hide_axis and hide_vals:
             col = COLORIZE_AXIS_COLUMNS.get(_axis(hide_axis))
@@ -843,13 +847,24 @@ def _scatter_box_from_frames(backend, req, flag, sel, x_axis, xr_, yr_, extend, 
         flag=flag, time_format=tfmt, samples=tuple(blocks), value_ranges=tuple(value_ranges),
         filter=None, correlation=None, source=req.get("source", ""),
         comment=req.get("comment", ""), reason=req.get("reason", "") or "",
-        provenance=tuple(req.get("provenance") or ()),
+        provenance=tuple(req.get("provenance") or ()) + ((_MIRROR_NOTE,) if mirror else ()),
         data_column=data_column, n_samples=counts.n_matched,
         **{k: v for k, v in extend.items() if k in ("extend_corr", "extend_chan")},
     )
     delta, counts = _recount_if_extended(backend, delta, counts, flag)
     return {"delta": delta.to_dict(json_safe=False), "counts": counts.to_dict(),
             "warnings": [NOT_WIDENED] if scope_is_wide(req.get("scope")) else []}
+
+
+def _uv_flags(x_axis, sel, layers) -> tuple:
+    """``(window, mirror)`` for a scatter box (uvcoverage slice 2): is the
+    panel a uv plot drawn at window level, and does it draw the mirror
+    points?  See ``data._uv_coverage``."""
+    ys = [_axis(l["y_axis"]) for l in layers]
+    return _uvc.window_mode(x_axis, ys, sel), _uvc.mirror_on(x_axis, ys, sel)
+
+
+_MIRROR_NOTE = "box also matched at (-u, -v): the mirror points"
 
 
 def _scatter_averaged(sel, layers) -> bool:
@@ -1244,11 +1259,29 @@ def _scatter_layer_masks(backend, ds, bc, req, x_axis, xr_, yr_):
     Flag state is NOT applied here (see ``_scatter_box`` / ``probe_region``).
     """
     canon = _canon(backend)
-    vis = backend._resolve_vis(ds)
-    no_flag = xr.zeros_like(backend._disk_flag_mask(ds))
     shape3 = bc.shape[:3]
     out = []
-    for li, lyr in enumerate(req.get("layers") or ()):
+    layers = req.get("layers") or ()
+    uv_window, mirror = _uv_flags(x_axis, req["selection"], layers)
+    if uv_window:
+        # uv coverage at window level (uvcoverage slice 2): one point per
+        # integration and baseline at the window's mean frequency; a hit
+        # takes every channel of the window (data._uv_coverage).
+        bdim = _bdim(backend)
+        xw = _uvc.window_values(backend, ds, x_axis, bdim)
+        for li, lyr in enumerate(layers):
+            pol = str(lyr["polarization"])
+            if pol not in list(bc.pols):
+                continue
+            yw = _uvc.window_values(backend, ds, _axis(lyr["y_axis"]), bdim)
+            m = np.broadcast_to(_uvc.box_hit(xw, yw, xr_, yr_, mirror)[:, :, None],
+                                shape3).copy()
+            _hide_layer(m, lyr, bc, shape3, pol)
+            out.append((li, list(bc.pols).index(pol), m))
+        return out
+    vis = backend._resolve_vis(ds)
+    no_flag = xr.zeros_like(backend._disk_flag_mask(ds))
+    for li, lyr in enumerate(layers):
         pol = str(lyr["polarization"])
         if pol not in list(bc.pols):
             continue
@@ -1270,19 +1303,22 @@ def _scatter_layer_masks(backend, ds, bc, req, x_axis, xr_, yr_):
         x = backend._lazy_x_axis(ds, x_axis, template)
         x = np.asarray(x.transpose(*canon[:3]).values, dtype=np.float64)
         x = np.broadcast_to(x, shape3)
-        with np.errstate(invalid="ignore"):
-            m = (np.isfinite(x) & np.isfinite(y) & (x >= xr_[0]) & (x <= xr_[1])
-                 & (y >= yr_[0]) & (y <= yr_[1]))
-        hide_axis = lyr.get("hide_axis")
-        hide_vals = lyr.get("hide_values")
-        if hide_axis and hide_vals:
-            cats = _category_values(_axis(hide_axis), bc, shape3)
-            if cats is not None:
-                m &= ~np.isin(cats, [str(v) for v in hide_vals])
-            elif _axis(hide_axis) == Axis.CORRELATION and pol in [str(v) for v in hide_vals]:
-                m[:] = False
+        m = _uvc.box_hit(x, np.broadcast_to(y, shape3), xr_, yr_, mirror)
+        _hide_layer(m, lyr, bc, shape3, pol)
         out.append((li, ip, m))
     return out
+
+
+def _hide_layer(m, lyr, bc, shape3, pol) -> None:
+    """Clear from *m* the samples a categorical coloring hides."""
+    hide_axis = lyr.get("hide_axis")
+    hide_vals = lyr.get("hide_values")
+    if hide_axis and hide_vals:
+        cats = _category_values(_axis(hide_axis), bc, shape3)
+        if cats is not None:
+            m &= ~np.isin(cats, [str(v) for v in hide_vals])
+        elif _axis(hide_axis) == Axis.CORRELATION and pol in [str(v) for v in hide_vals]:
+            m[:] = False
 
 
 def _scatter_box(backend, ds, bc, req, x_axis, xr_, yr_, flag, parts_all=None):

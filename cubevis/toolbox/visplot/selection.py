@@ -349,6 +349,14 @@ class SelectionSpec:
     channels (>= 2), or ``"all"`` (each spectral window to one point).
     See ``avg_time``."""
 
+    uv_mirror: bool = True
+    """uv coverage (uvcoverage slice 2, 2026-12): with U and V on a
+    scatter's axes, also draw each point's mirror at (-u, -v) -- the same
+    visibility, as imaging uses it (see ``data._uv_coverage``).  Stamped
+    on by the scatter panel like ``avg_chan``; it decides only what is
+    drawn, never which rows are read, so it is in no cache key (see
+    ``data.reader._selection_fingerprint``)."""
+
     cache_generation: int = 0
     """Data-freshness token -- NOT a constraint on which rows are selected.
 
@@ -444,6 +452,7 @@ class SelectionSpec:
             stat_chan_window=self.stat_chan_window,
             avg_time=self.avg_time,
             avg_chan=self.avg_chan,
+            uv_mirror=self.uv_mirror,
             cache_generation=self.cache_generation,
             pending_version=self.pending_version,
             flag_view=self.flag_view,

@@ -418,7 +418,9 @@ class TestDisplay:
             assert "change:height" in fig.js_property_callbacks
             code = fig.js_property_callbacks["change:width"][0].code
             assert "size_only: sizeOnly" in code and "fig.inner_width" in code
-            assert "e[0].w = f.inner_width" in vp._do_plot_js
+            # Each Plot sends the frame size; since uvcoverage slice 2 read
+            # safely, falling back to the slot's other figure (kind switch).
+            assert "e[0].w = wh[0]" in vp._do_plot_js and "g.inner_width" in vp._do_plot_js
         finally:
             vp.close()
 

@@ -181,11 +181,13 @@ def _expected(truth, lam=True, view="effective"):
     return out
 
 
-def _tidx(df):
-    """Integration index of each row (times in the order they occur)."""
-    t = df["time"].to_numpy(np.float64)
-    ut = np.unique(np.round(t, 3))
-    return np.searchsorted(ut, np.round(t, 3))
+def _tidx(df, ref=None):
+    """Integration index of each row: the rank of its time among *ref*'s
+    times (default: the frame's own -- only right when every integration
+    has a row)."""
+    t = np.round(df["time"].to_numpy(np.float64), 3)
+    ut = np.unique(t if ref is None else np.round(np.asarray(ref, np.float64), 3))
+    return np.searchsorted(ut, t)
 
 
 def _got(df):
@@ -439,3 +441,294 @@ class TestLabels:
         avg = ScatterAverage("off", "all", "vector")
         assert avg.describe() == "vector avg: all channels"
         assert avg.describe(plain=True) == "mean: all channels"
+
+
+# ===========================================================================
+# Slice 2 (2026-12-12): the window-level read, mirror points, equal scales
+# ===========================================================================
+
+def _win(b, x, key, sel, view="effective"):
+    """The frame a uv plot draws, through the panel's own cached path (the
+    view both in the selection and as the context, as LocalVisibilityReader
+    sets it)."""
+    import dataclasses
+    from cubevis.toolbox.visplot.data.reader import _FlagViewContext
+    sel = dataclasses.replace(sel, flag_view=view)
+    with _FlagViewContext(view):
+        return b._query_columns_cached(x, [key], sel)[key]
+
+
+def _win_got(df, ref=None):
+    return {(int(k), _ant(n1), _ant(n2), int(f > 5e9)): (float(x), float(y), int(n))
+            for k, n1, n2, f, x, y, n in zip(_tidx(df, ref), df["baseline_antenna1_name"],
+                                             df["baseline_antenna2_name"], df["frequency"],
+                                             df["x"], df["y"], df["avg_n"])}
+
+
+def _win_want(truth, view="effective", lam=True):
+    """{(k, a1, a2, spw): (x, y, channels drawn)} at the windows' mean
+    frequency (of the selected channels, flagged or not)."""
+    out = {}
+    for t, a1, a2, spw, u, v, fl in truth:
+        n = len(fl) if view == "flagged" else NCHAN - len(fl)
+        if n == 0:
+            continue
+        s = float(np.mean(FREQS[spw])) / C if lam else 1.0
+        out[(t, a1, a2, spw)] = (u * s, v * s, n)
+    return out
+
+
+def _same_win(got, want):
+    assert set(got) == set(want)
+    for k, (x, y, n) in want.items():
+        assert got[k][0] == pytest.approx(x, rel=1e-9), k
+        assert got[k][1] == pytest.approx(y, rel=1e-9), k
+        assert got[k][2] == n, k
+
+
+def _uvsel(**kw):
+    return SelectionSpec(correlation=["XX"], avg_chan="all", **kw)
+
+
+class TestWindowMode:
+
+    def test_mode_rule(self):
+        from cubevis.toolbox.visplot.data import _uv_coverage as uvc
+        on = _uvsel()
+        assert uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA], on)
+        assert uvc.window_mode(Axis.U, [Axis.V, Axis.V], on)
+        assert not uvc.window_mode(Axis.U_LAMBDA, [Axis.AMPLITUDE], on)
+        assert not uvc.window_mode(Axis.TIME, [Axis.V_LAMBDA], on)
+        assert not uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA],
+                                   SelectionSpec(avg_chan=2))
+        assert not uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA],
+                                   SelectionSpec(avg_chan="all", avg_time="scan"))
+
+    @pytest.mark.parametrize("lam", [True, False])
+    def test_one_point_per_window(self, backend, truth, lam):
+        x, y = (Axis.U_LAMBDA, Axis.V_LAMBDA) if lam else (Axis.U, Axis.V)
+        df = _win(backend, x, (y, "XX"), _uvsel())
+        want = _win_want(truth, lam=lam)
+        assert len(want) == NTIME * 6 * 2 - 1      # window 0 of one row fully flagged
+        _same_win(_win_got(df), want)
+
+    def test_flagged_view(self, backend, truth):
+        ref = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel())["time"]
+        df = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel(), view="flagged")
+        want = _win_want(truth, view="flagged")
+        assert len(want) == 2                       # one row, both windows
+        _same_win(_win_got(df, ref), want)
+
+    def test_reads_no_sample_frames(self, backend, monkeypatch):
+        called = []
+        cls = type(backend)
+        for name in ("_query_columns_raw", "_raw_frames"):
+            orig = getattr(cls, name)
+            monkeypatch.setattr(cls, name, (lambda n, o: lambda self, *a, **k:
+                                            (called.append(n), o(self, *a, **k))[1])(name, orig))
+        _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"),
+             _uvsel(cache_generation=101))
+        assert called == []
+
+    def test_pending_flag_takes_the_point(self, backend, truth):
+        """A Flag box on a window point, installed as pending: the point
+        goes in the effective view and shows in the flagged view."""
+        from cubevis.toolbox.visplot import flag_engine as fe
+        t, a1, a2, spw, u, v, fl = [r for r in truth if r[1:4] == (1, 2, 1)][4]
+        s = float(np.mean(FREQS[1])) / C
+        sel = _uvsel(uv_mirror=False)
+        out = fe.evaluate_request(backend, _box_request(sel, Axis.U_LAMBDA, Axis.V_LAMBDA,
+                                                        u * s, v * s, 1e-3))
+        assert out["counts"]["n_matched"] == NCHAN
+        ref = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel())["time"]
+        try:
+            backend.set_pending_flags([out["delta"]], version=7)
+            sel7 = _uvsel(pending_version=7)
+            eff = _win_got(_win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), sel7))
+            fla = _win_got(_win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), sel7,
+                                view="flagged"), ref)
+            assert (t, a1, a2, spw) not in eff
+            assert fla[(t, a1, a2, spw)][2] == NCHAN
+            assert len(eff) == NTIME * 6 * 2 - 2
+        finally:
+            backend.set_pending_flags([], version=0)
+
+    def test_unflag_box_takes_the_flagged_channels(self, backend, truth):
+        from cubevis.toolbox.visplot import flag_engine as fe
+        t, a1, a2, spw, u, v, fl = [r for r in truth if r[1:4] == (0, 1, 1)][0]
+        s = float(np.mean(FREQS[1])) / C
+        req = _box_request(_uvsel(), Axis.U_LAMBDA, Axis.V_LAMBDA, u * s, v * s, 1e-3)
+        req["flag"] = False
+        out = fe.evaluate_request(backend, req)
+        assert out["counts"]["n_matched"] == len(fl) == 2
+
+    def test_infotool_agrees_with_the_flag_box(self, backend, truth):
+        from cubevis.toolbox.visplot import flag_engine as fe
+        t, a1, a2, spw, u, v, fl = [r for r in truth if r[1:4] == (0, 1, 1)][0]
+        s = float(np.mean(FREQS[1])) / C
+        req = _box_request(_uvsel(), Axis.U_LAMBDA, Axis.V_LAMBDA, u * s, v * s, 1e-3)
+        got = fe.probe_region(backend, req)
+        assert got["flag_n"] == NCHAN - len(fl) and got["unflag_n"] == len(fl)
+
+
+class TestMirror:
+
+    def test_default_on_and_not_in_any_cache_key(self):
+        from cubevis.toolbox.visplot.data.reader import _selection_fingerprint
+        assert SelectionSpec().uv_mirror is True
+        assert SelectionSpec(uv_mirror=False).copy().uv_mirror is False
+        assert (_selection_fingerprint(SelectionSpec(uv_mirror=False))
+                == _selection_fingerprint(SelectionSpec()))
+
+    def test_mirror_frame(self):
+        import pandas as pd
+        from cubevis.toolbox.visplot.data._uv_coverage import mirror_frame
+        df = pd.DataFrame({"x": [1.0, 2.0], "y": [3.0, -4.0], "baseline_id": [5, 6]})
+        df.attrs["extent"] = (1.0, 2.0, -4.0, 3.0)
+        out = mirror_frame(df)
+        assert out["x"].tolist() == [1.0, 2.0, -1.0, -2.0]
+        assert out["y"].tolist() == [3.0, -4.0, -3.0, 4.0]
+        assert out["baseline_id"].tolist() == [5, 6, 5, 6]
+        assert "extent" not in out.attrs and df["x"].tolist() == [1.0, 2.0]
+
+    @pytest.mark.parametrize("window", [True, False])
+    def test_box_on_a_mirror_point(self, backend, truth, window):
+        from cubevis.toolbox.visplot import flag_engine as fe
+        t, a1, a2, spw, u, v, fl = [r for r in truth if r[1:4] == (2, 3, 1)][3]
+        f = float(np.mean(FREQS[1])) if window else FREQS[1][2]
+        mk = (lambda **kw: _uvsel(**kw)) if window else \
+             (lambda **kw: SelectionSpec(correlation=["XX"], **kw))
+        x, y = -u * f / C, -v * f / C
+        for force_ms in ((False,) if window else (False, True)):
+            on = fe.evaluate_request(backend, _box_request(
+                mk(), Axis.U_LAMBDA, Axis.V_LAMBDA, x, y, 1e-3, force_ms=force_ms))
+            assert on["counts"]["n_matched"] == (NCHAN if window else 1)
+            assert fe._MIRROR_NOTE in on["delta"]["provenance"]
+            off = fe.evaluate_request(backend, _box_request(
+                mk(uv_mirror=False), Axis.U_LAMBDA, Axis.V_LAMBDA, x, y, 1e-3,
+                force_ms=force_ms))
+            assert off["delta"] is None
+
+    def test_query_columns_draws_both_halves(self, backend):
+        from cubevis.toolbox.visplot.data.reader import ScatterLayerSpec
+        lyr = [ScatterLayerSpec(y_axis=Axis.V_LAMBDA, polarization="XX", cmap=("#000000", "#ffffff"))]
+        on = backend.query_columns(Axis.U_LAMBDA, lyr, _uvsel(), width=300, height=300)
+        off = backend.query_columns(Axis.U_LAMBDA, lyr, _uvsel(uv_mirror=False),
+                                    width=300, height=300)
+        assert on.layers[0].n_in_view == 2 * off.layers[0].n_in_view > 0
+
+    def test_toggling_reads_nothing(self, backend, monkeypatch):
+        from cubevis.toolbox.visplot.data.reader import ScatterLayerSpec
+        lyr = [ScatterLayerSpec(y_axis=Axis.V_LAMBDA, polarization="XX", cmap=("#000000", "#ffffff"))]
+        n = []
+        orig = type(backend)._uv_window_frames
+        monkeypatch.setattr(type(backend), "_uv_window_frames",
+                            lambda self, *a, **k: (n.append(1), orig(self, *a, **k))[1])
+        backend.query_columns(Axis.U_LAMBDA, lyr, _uvsel(cache_generation=55))
+        backend.query_columns(Axis.U_LAMBDA, lyr, _uvsel(cache_generation=55,
+                                                         uv_mirror=False))
+        assert len(n) == 1
+
+
+class TestEqualScales:
+
+    def test_ranges(self):
+        from cubevis.toolbox.visplot.data._uv_coverage import equal_scale_ranges
+        xr_, yr_ = equal_scale_ranges((-50.0, 100.0), (-10.0, 30.0), 400, 200)
+        assert xr_[0] == -xr_[1] and yr_[0] == -yr_[1]
+        assert (xr_[1] - xr_[0]) / 400 == pytest.approx((yr_[1] - yr_[0]) / 200)
+        assert yr_[1] == pytest.approx(102.0)           # covers 100 and its mirror
+
+    def test_query_columns_full_extent(self, backend):
+        from cubevis.toolbox.visplot.data.reader import ScatterLayerSpec
+        lyr = [ScatterLayerSpec(y_axis=Axis.V_LAMBDA, polarization="XX", cmap=("#000000", "#ffffff"))]
+        res = backend.query_columns(Axis.U_LAMBDA, lyr, _uvsel(uv_mirror=False),
+                                    width=500, height=250)
+        (x0, x1), (y0, y1) = res.x_range, res.y_range
+        assert x0 == pytest.approx(-x1) and y0 == pytest.approx(-y1)
+        assert (x1 - x0) / 500 == pytest.approx((y1 - y0) / 250)
+
+    def test_other_axes_unchanged(self, backend):
+        from cubevis.toolbox.visplot.data.reader import ScatterLayerSpec
+        lyr = [ScatterLayerSpec(y_axis=Axis.AMPLITUDE, polarization="XX", cmap=("#000000", "#ffffff"))]
+        res = backend.query_columns(Axis.U_LAMBDA, lyr, SelectionSpec(correlation=["XX"]),
+                                    width=500, height=250)
+        assert res.x_range[0] != pytest.approx(-res.x_range[1])
+
+
+class TestPlotterWiring:
+    """The mirror switch from the constructor, panels=[...], the gear
+    control, a Plot message and the summary (uvcoverage slice 2)."""
+
+    def test_constructor_and_panels(self, uv_ms):
+        from cubevis.toolbox.visplot import VisibilityPlotter
+        p = VisibilityPlotter(ms=uv_ms, preset="uvcoverage", correlation="XX",
+                              scatter_uv_mirror=False)
+        try:
+            assert p._slots[1].scatter.uv_mirror is False
+            sw = p._panel_axis_widgets[p._slots[1].id]["scatter"]
+            assert sw["mirror_cb"].active is False
+        finally:
+            p.close()
+        p = VisibilityPlotter(ms=uv_ms, preset="uvcoverage", correlation="XX",
+                              panels=[{}, {"scatter_uv_mirror": False}])
+        try:
+            assert p._slots[1].scatter.uv_mirror is False
+        finally:
+            p.close()
+        with pytest.raises(ValueError):
+            VisibilityPlotter(ms=uv_ms, correlation="XX", scatter_uv_mirror="yes")
+
+    def test_default_on_and_control_shown_only_for_uv(self, uv_ms):
+        from cubevis.toolbox.visplot import VisibilityPlotter
+        p = VisibilityPlotter(ms=uv_ms, preset="uvcoverage", correlation="XX")
+        q = VisibilityPlotter(ms=uv_ms, preset="radplot", correlation="XX")
+        try:
+            assert p._slots[1].scatter.uv_mirror is True
+            sw = p._panel_axis_widgets[p._slots[1].id]["scatter"]
+            assert sw["mirror_cb"].active is True
+            assert sw["mirror_box"].visible
+            qw = q._panel_axis_widgets[q._slots[1].id]["scatter"]
+            assert not qw["mirror_box"].visible
+        finally:
+            p.close(); q.close()
+
+    def test_plot_message_switches_it(self, uv_ms):
+        import asyncio
+        from cubevis.toolbox.visplot import VisibilityPlotter
+        p = VisibilityPlotter(ms=uv_ms, preset="uvcoverage", correlation="XX")
+        try:
+            b = p._slots[1]
+            msg = {"panels": {b.id: {"kind": "scatter", "x": "U_LAMBDA", "y": "V_LAMBDA",
+                                     "avg_time": "off", "avg_chan": "all",
+                                     "averaging": "vector", "uv_mirror": False,
+                                     "w": 400, "h": 400}}}
+            resp = asyncio.run(p._handle_plot(msg))
+            assert resp["panels"][b.id]["equal_scale"] is True
+            assert b.scatter.uv_mirror is False
+            assert b.scatter._with_stat_settings(p._selection).uv_mirror is False
+            from cubevis.toolbox.visplot.plot_summary import _slot_settings
+            assert _slot_settings(p, b).get("scatter_uv_mirror") is False
+        finally:
+            p.close()
+
+    def test_payload_js(self, uv_ms):
+        from cubevis.toolbox.visplot import visibility_plotter as vp
+        assert "uv_mirror: smir_cb ? !!smir_cb.active : null" in vp._PANEL_PAYLOAD_JS
+        assert "sw.mirror_cb" in vp._PANEL_APPLY_JS
+        assert "function cvEqualScale(" in vp._APPLY_PANEL_JS
+        assert "p.equal_scale ? cvEqualScale(" in vp._APPLY_PANEL_JS
+
+    def test_equal_scale_only_for_uv(self, uv_ms):
+        import asyncio
+        from cubevis.toolbox.visplot import VisibilityPlotter
+        p = VisibilityPlotter(ms=uv_ms, preset="radplot", correlation="XX")
+        try:
+            b = p._slots[1]
+            msg = {"panels": {b.id: {"kind": "scatter", "x": "UVDIST", "y": "AMPLITUDE",
+                                     "w": 400, "h": 400}}}
+            resp = asyncio.run(p._handle_plot(msg))
+            assert resp["panels"][b.id]["equal_scale"] is False
+        finally:
+            p.close()
+

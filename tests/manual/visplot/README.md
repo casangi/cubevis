@@ -43,3 +43,18 @@ Run as one pytest process, the suite with the TW Hya data grows past what a lapt
 - gives `_backend_matrix` files one process per backend.
 
 Each run's logs, `summary.txt` and `results.json` go in a directory of their own under `outdir`. The summary ends with what changed since the previous run.
+
+# Benchmarks: `run_bench.py`
+
+`run_bench.py` times visplot the way a user waits for it: the GUI with a live kernel (as `devel/tools/visplot_headless/serve.py` runs it), opened in headless Chromium, with a list of actions per case (Plot, a preset button, a step, a zoom). An action is timed from the click or key until the page is quiet: the busy indicator off and no image updated for a while. Set up the same way as the tests:
+
+```bash
+cd tests/manual/visplot
+python run_bench.py --init           # writes visplot-bench.toml here (git ignores it); edit the data and cases
+python run_bench.py                  # every case, `repeat` times (each a fresh server and browser)
+python run_bench.py -k vlba          # only cases whose names contain "vlba" (repeatable)
+python run_bench.py --repeat 1       # a quick pass
+python run_bench.py --list           # what would run, with what
+```
+
+It needs Playwright with Chromium (or `chrome = ...` in the setup for an installed browser). Each repeat is a cold start; list an action twice to time it warm too. Besides the actions it records the server's start-up and the page's first load, the `visplot timing:` lines, the longest "event loop blocked" time (issue #45) and a screenshot after each action, to check that the view timed is the one meant. `summary.txt` gives medians and compares them with the previous run in the same `outdir`, marking changes over `flag_change` (20 %). Run it on the machine and window size that matter: render size follows the viewport.

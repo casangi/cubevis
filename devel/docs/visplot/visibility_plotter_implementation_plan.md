@@ -73,6 +73,12 @@ single **preview** release specified in `visibility_plotter_preview.md`.
 >   UV coverage) and one flag → commit → verify cycle on a copy of the MS.
 > - [ ] Fallback: headless PNGs of the same views, made beforehand
 >   (`visplot(..., headless=True)`), in case the live session fails.
+> - [ ] Benchmark the demo views on the demo data and machine with
+>   `tests/manual/visplot/run_bench.py` (live GUI in headless Chromium,
+>   time from click to quiet page; also records the #45 event-loop
+>   stalls). Cases matching what will be shown; keep the `summary.txt`
+>   of the run before the demo. A view that takes long enough to stall
+>   the demo is a must-fix or a view to leave out.
 >
 > *Not for the demo* (after the demo, by the sequencing note): #31/#29
 > implementation, the #47 concurrency and speed work,

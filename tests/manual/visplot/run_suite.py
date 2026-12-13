@@ -188,16 +188,36 @@ def run_job(name: str, path: Path, env_over: dict, run: dict, outdir: Path) -> d
     with open(log, "w") as fh:
         fh.write("$ " + " ".join(cmd) + "\n\n")
         fh.flush()
-        try:
-            rc = subprocess.run(cmd, cwd=HERE, env=env, stdout=fh, stderr=subprocess.STDOUT,
-                                timeout=run["timeout"]).returncode
-        except subprocess.TimeoutExpired:
-            rc = None
+        proc = subprocess.Popen(cmd, cwd=HERE, env=env, stdout=fh, stderr=subprocess.STDOUT)
+        rc, peak = wait_with_peak(proc, run["timeout"])
+        if rc is None:
             fh.write(f"\n\n*** run_suite.py: stopped after {run['timeout']} s ***\n")
     tail = log.read_text(errors="ignore")[-4000:].strip().splitlines()
     last = tail[-1] if tail else ""
     return {"name": name, "file": path.name, "seconds": round(time.monotonic() - t0, 1),
-            "summary": last, **outcome(last, rc)}
+            "peak_mb": peak, "summary": last, **outcome(last, rc)}
+
+
+def wait_with_peak(proc, timeout: float):
+    """Wait for *proc* (killed after *timeout* s).  Returns ``(returncode or
+    None if it was killed, peak resident memory in MiB or None)``: the
+    child's own ``ru_maxrss`` from ``wait4`` (bytes on macOS, KiB on Linux).
+    Processes the child starts itself and does not wait for (a remote
+    kernel) are not counted."""
+    deadline = time.monotonic() + timeout
+    killed = False
+    while True:
+        pid, status, ru = os.wait4(proc.pid, os.WNOHANG)
+        if pid:
+            break
+        if time.monotonic() > deadline and not killed:
+            proc.kill()
+            killed = True
+        time.sleep(0.2)
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    unit = 1 if sys.platform == "darwin" else 1024
+    peak = round(ru.ru_maxrss * unit / 2 ** 20) if ru.ru_maxrss else None
+    return (None if killed else proc.returncode), peak
 
 
 # --------------------------------------------------------------------------- #
@@ -302,7 +322,8 @@ def main(argv=None) -> int:
         print(f"[{i}/{len(jobs)}] {name} ...", end=" ", flush=True)
         r = run_job(name, p, e, run, out)
         results.append(r)
-        print(f"{r['status']}  {r['summary']}  ({r['seconds']:.0f} s)", flush=True)
+        mem = f", peak {r['peak_mb'] / 1024:.1f} GiB" if r.get("peak_mb") else ""
+        print(f"{r['status']}  {r['summary']}  ({r['seconds']:.0f} s{mem})", flush=True)
         # Written as it goes: a run stopped part way still has its results.
         (out / "results.json").write_text(json.dumps(
             {"stamp": stamp, "setup": str(cfg_path), "results": results}, indent=1))
@@ -310,6 +331,10 @@ def main(argv=None) -> int:
     bad = [r for r in results if r["status"] in ("FAIL", "TIMEOUT")]
     lines = [f"{r['name']}: {r['status']}  {r['summary']}" for r in results]
     lines += ["", f"{len(results)} runs, {len(bad)} with failures or timeouts"]
+    peaks = sorted((r for r in results if r.get("peak_mb")), key=lambda r: -r["peak_mb"])
+    if peaks:
+        lines += ["Largest peak memory (one process per file):"]
+        lines += [f"  {r['peak_mb'] / 1024:6.1f} GiB  {r['name']}" for r in peaks[:5]]
     lines += [f"  {r['name']}  ({out / (r['name'] + '.log')})" for r in bad]
     lines += [""] + compare(previous_results(base, out), results) + ["DONE"]
     (out / "summary.txt").write_text("\n".join(lines) + "\n")

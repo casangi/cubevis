@@ -833,17 +833,26 @@ class _visplot:
         not fit, every redraw and flag operation re-reads them from the data
         (an INFO/WARNING line says so).  ``None`` (default): the
         ``CUBEVIS_VISPLOT_FRAME_CACHE_MB`` environment variable if set, else
-        by the host: a tenth of memory below 12 GiB; a quarter, at most
-        half of what is free and 16 GiB, above; on a host with 48 GiB or
-        more free (a compute node) 40 % of what is free, up to 64 GiB.  The
-        budget chosen is logged (INFO).  Remote sessions apply it in the
-        worker, where the frames live.  The Grid layout's rows held in
-        memory count in it: while they are held, frames and rows may take
-        it past the budget by ``CUBEVIS_VISPLOT_GRID_OVERFLOW`` percent
-        (default 25), no more.  Example: TW Hya with all fields
-        (2 x 31 M samples, ~1.5 GiB per frame) needs about 3-4 GiB; on a 24
-        GB Mac the old 2.4 GiB default evicted frames and a flag box took
-        3.6 s instead of 0.5 s.
+        by the host: a tenth of memory below 12 GiB; 40 %, at most half of
+        what is free and 32 GiB, above; on a host with 48 GiB or more free
+        (a compute node) 40 % of what is free, up to 64 GiB.  A budget set
+        here or in the environment is held to 85 % of memory, with a
+        warning (past memory a cache can only live in swap, and a system
+        whose swap fills stops); the environment variable with a value
+        ending in ``!`` (``40000!``) is used as given.  The budget chosen
+        is logged (INFO).  Whatever the
+        budget, the cache leaves free memory alone: below
+        ``CUBEVIS_VISPLOT_MEMORY_FLOOR_MB`` free (default 15 % of memory,
+        at least 2 GiB, at most a quarter; ``0``: off) it gives back
+        frames, least recently used first, and keeps no new ones until
+        memory is free again (a WARNING line says so).  Remote sessions
+        apply all this in the worker, where the frames live.  The Grid
+        layout's rows held in memory count in the budget: while they are
+        held, frames and rows may take it past the budget by
+        ``CUBEVIS_VISPLOT_GRID_OVERFLOW`` percent (default 25), no more.
+        Example: TW Hya with all fields (2 x 31 M samples, ~1.5 GiB per
+        frame) needs about 3-4 GiB; on a 24 GB Mac the old 2.4 GiB default
+        evicted frames and a flag box took 3.6 s instead of 0.5 s.
     prefs : str | dict | bool | None
         Where the arguments marked "Preference" take their values when
         left at ``None``, and where "Save my defaults…" saves (its *Save

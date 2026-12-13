@@ -40,7 +40,9 @@ from dataclasses import dataclass
 import collections
 import dataclasses
 import os
+import sys
 import threading
+import time
 import uuid
 import weakref
 from typing import Optional, Union
@@ -1513,21 +1515,51 @@ cache entirely (every call re-reads, exactly as before this feature)."""
 #   0.44 GB frame) and the cache keeps OTHER frames alive during it; a quarter
 #   of RAM on a 4 GB machine made a combined test run swap and fail a timing
 #   test that passes alone.
-# * otherwise: a quarter of memory, but no more than half of what is free
-#   when the cache is made (what else the machine is doing), up to 16 GiB.
+# * otherwise: 40 % of memory (a quarter until 2026-12-13), but no more than
+#   half of what is free when the cache is made (what else the machine is
+#   doing), up to 32 GiB (16 until 2026-12-13).
 # * a large host with much free -- a compute node, the usual remote kernel's
 #   host, not a shared interactive one: 40 % of what is free, up to 64 GiB.
 #   What is free tells the two apart better than any setting would.
+#
+# The larger default is safe because of the floor below (2026-12-13): the
+# budget is the most the cache may hold, not what it holds whatever happens.
 _FRAME_CACHE_FRACTION = 0.10           # small machines
 _FRAME_CACHE_SMALL_HOST = 12 << 30
-_FRAME_CACHE_FRACTION_LARGE = 0.25     # of physical memory
+_FRAME_CACHE_FRACTION_LARGE = 0.40     # of physical memory
 _FRAME_CACHE_FREE_SHARE = 0.5          # at most this share of what is free
-_FRAME_CACHE_MAX_DEFAULT = 16 << 30
+_FRAME_CACHE_MAX_DEFAULT = 32 << 30
 _FRAME_CACHE_NODE_FREE = 48 << 30      # this much free: a compute node
 _FRAME_CACHE_NODE_SHARE = 0.4
 _FRAME_CACHE_NODE_MAX = 64 << 30
 _FRAME_CACHE_MIN_BYTES = 256 << 20
 _FRAME_CACHE_FALLBACK = 512 << 20
+
+# A budget set with $CUBEVIS_VISPLOT_FRAME_CACHE_MB (or frame_cache_mb=) is
+# held to this share of physical memory, with a warning (2026-12-13).  A
+# cache past physical memory can only live in swap or compressed memory:
+# on macOS, once both are full, the whole system stops (all but Finder,
+# Darrell's run of the suite in one process); on Linux without swap the
+# kernel kills the process.  A value ending in "!" is taken as given.
+_FRAME_CACHE_SET_MAX_FRACTION = 0.85
+
+MEMORY_FLOOR_ENV = "CUBEVIS_VISPLOT_MEMORY_FLOOR_MB"
+"""Free memory (MiB) the frame cache leaves to everything else.  Below it
+the cache gives back frames, least recently used first, and caches no new
+ones until memory is free again.  ``0`` turns this off.  Default: 15 % of
+physical memory, at least 2 GiB, at most a quarter of memory."""
+
+# The floor (2026-12-13).  The budget alone does not protect the machine:
+# a read peaks at ~4x its frame, a grid may take the cache 25 % past its
+# size, and in a local session the browser, Jupyter and CASA share the
+# memory.  So the cache yields: whenever a frame is about to be read or
+# cached it looks at what is free now and, below the floor, gives back
+# frames (which frees memory only for frames no panel still holds) and
+# stores no new one.
+_MEMORY_FLOOR_FRACTION = 0.15
+_MEMORY_FLOOR_MIN = 2 << 30
+_MEMORY_FLOOR_MAX_FRACTION = 0.25
+_FREE_MEMORY_TTL = 1.0                 # seconds a reading of free memory is reused
 
 GRID_OVERFLOW_ENV = "CUBEVIS_VISPLOT_GRID_OVERFLOW"
 """How far, in percent of the frame cache's size, the rows a grid holds in
@@ -1575,22 +1607,97 @@ def _physical_memory_bytes() -> Optional[int]:
 
 
 def _default_frame_cache_bytes() -> int:
-    """The cache budget: ``$CUBEVIS_VISPLOT_FRAME_CACHE_MB`` if set, else by
-    the host (see the constants above): a tenth of memory under 12 GiB; a
-    quarter, at most half of what is free and 16 GiB, above; 40 % of what is
-    free, up to 64 GiB, on a host with 48 GiB or more free.  Never under
-    256 MiB; 512 MiB when the memory size is unknown."""
+    """The cache budget: ``$CUBEVIS_VISPLOT_FRAME_CACHE_MB`` if set (held to
+    85 % of physical memory unless it ends in ``!``), else by the host (see
+    the constants above): a tenth of memory under 12 GiB; 40 %, at most
+    half of what is free and 32 GiB, above; 40 % of what is free, up to
+    64 GiB, on a host with 48 GiB or more free.  Never under 256 MiB;
+    512 MiB when the memory size is unknown."""
     env = os.environ.get(FRAME_CACHE_ENV)
     if env is not None and env.strip():
-        try:
-            return max(0, int(float(env) * (1 << 20)))
-        except ValueError:
-            log.warning("%s=%r is not a number; using the default budget",
-                        FRAME_CACHE_ENV, env)
+        b = _set_frame_cache_bytes(env, FRAME_CACHE_ENV)
+        if b is not None:
+            return b
     b, why = _frame_cache_budget(_physical_memory_bytes(), _available_memory_bytes())
     log.info("visplot frame cache: %.1f GiB (%s; %s=<MiB> to set it)",
              b / 2 ** 30, why, FRAME_CACHE_ENV)
     return b
+
+
+def _set_frame_cache_bytes(value, source: str, phys: Optional[int] = None) -> Optional[int]:
+    """A budget the user set (MiB, a number or a string; ``"N!"`` is taken
+    as given), in bytes and held to ``_FRAME_CACHE_SET_MAX_FRACTION`` of
+    physical memory; ``None`` if it is not a number.  *source* names where
+    it came from, for the messages."""
+    text = str(value).strip()
+    forced = text.endswith("!")
+    if forced:
+        text = text[:-1].strip()
+    try:
+        b = max(0, int(float(text) * (1 << 20)))
+    except ValueError:
+        log.warning("%s=%r is not a number; using the default budget", source, value)
+        return None
+    if forced or b == 0:
+        return b
+    phys = _physical_memory_bytes() if phys is None else phys
+    if phys:
+        cap = int(_FRAME_CACHE_SET_MAX_FRACTION * phys)
+        if b > cap:
+            log.warning("visplot frame cache: %s=%s MiB is more than %.0f %% of the %.0f GiB "
+                        "of memory; using %.0f MiB (a cache past memory lives in swap: the "
+                        "system may stop).  End the value with '!' to use it anyway.",
+                        source, text, 100 * _FRAME_CACHE_SET_MAX_FRACTION, phys / 2 ** 30,
+                        cap / 2 ** 20)
+            return cap
+    return b
+
+
+def _memory_floor_bytes(phys: Optional[int] = None) -> int:
+    """Free memory the cache leaves alone (``MEMORY_FLOOR_ENV`` if set; 0
+    turns the floor off), in bytes; 0 when the memory size is unknown."""
+    env = (os.environ.get(MEMORY_FLOOR_ENV) or "").strip()
+    if env:
+        try:
+            return max(0, int(float(env) * (1 << 20)))
+        except ValueError:
+            log.warning("%s=%r is not a number of MiB; using the default", MEMORY_FLOOR_ENV, env)
+    phys = _physical_memory_bytes() if phys is None else phys
+    if not phys:
+        return 0
+    return int(min(max(_MEMORY_FLOOR_FRACTION * phys, _MEMORY_FLOOR_MIN),
+                   _MEMORY_FLOOR_MAX_FRACTION * phys))
+
+
+def _free_memory_now() -> Optional[int]:
+    """What the system could give a process now, or ``None`` if it cannot
+    be told (unlike ``_available_memory_bytes``, no guess from the memory
+    size: the floor needs a measurement or nothing).  Linux
+    ``MemAvailable``; else psutil; else, on macOS, ``kern.memorystatus_level``
+    (the percentage of memory available, as ``memory_pressure`` reports it)."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+            pct = int(subprocess.check_output(["sysctl", "-n", "kern.memorystatus_level"],
+                                              timeout=2))
+            phys = _physical_memory_bytes()
+            if phys and 0 <= pct <= 100:
+                return phys * pct // 100
+        except Exception:
+            pass
+    return None
 
 
 def _frame_cache_budget(phys: Optional[int], avail: Optional[int]) -> tuple:
@@ -1607,7 +1714,7 @@ def _frame_cache_budget(phys: Optional[int], avail: Optional[int]) -> tuple:
         why = f"40 % of the {avail / g:.0f} GiB free on a large host"
     else:
         b = min(_FRAME_CACHE_MAX_DEFAULT, _FRAME_CACHE_FRACTION_LARGE * phys)
-        why = f"a quarter of {phys / g:.0f} GiB"
+        why = f"40 % of {phys / g:.0f} GiB"
         if avail is not None and _FRAME_CACHE_FREE_SHARE * avail < b:
             b = _FRAME_CACHE_FREE_SHARE * avail
             why = f"half of the {avail / g:.1f} GiB free"
@@ -1902,8 +2009,15 @@ class _FrameCache:
     across a get-or-build.
     """
 
-    def __init__(self, max_bytes: int, overflow: Optional[float] = None) -> None:
+    def __init__(self, max_bytes: int, overflow: Optional[float] = None,
+                 floor: Optional[int] = None, free_memory=None) -> None:
         self.max_bytes = int(max_bytes)
+        #: free memory the cache leaves to everything else (``MEMORY_FLOOR_ENV``;
+        #: 0: no floor) and how free memory is measured (tests pass their own)
+        self.floor = _memory_floor_bytes() if floor is None else max(0, int(floor))
+        self._free_memory = _free_memory_now if free_memory is None else free_memory
+        self._free_seen = (None, -1e9)          # (bytes, monotonic time) of the last reading
+        self._under_floor = False               # logged once per episode
         #: how far past ``max_bytes`` reserved memory may take the cache
         #: (a share of ``max_bytes``; ``GRID_OVERFLOW_ENV``)
         self.overflow = _grid_overflow_share() if overflow is None else max(0.0, float(overflow))
@@ -1919,6 +2033,9 @@ class _FrameCache:
         self.hits = 0
         self.misses = 0
         self.evictions = 0
+        #: frames given back, and frames not cached, because memory was low
+        self.floor_evictions = 0
+        self.floor_skips = 0
 
     def get(self, key, generation: int) -> Optional[pd.DataFrame]:
         with self.lock:
@@ -2001,10 +2118,66 @@ class _FrameCache:
                      "%.0f MiB (%s)", old_bytes / 2**20, budget / 2**20, why)
             self.evictions += 1
 
+    # -- the floor: free memory the cache leaves alone (2026-12-13) ---------
+    def _free_now(self, fresh: bool = False) -> Optional[int]:
+        """Free memory, re-measured at most every ``_FREE_MEMORY_TTL``
+        seconds unless *fresh*."""
+        b, t = self._free_seen
+        now = time.monotonic()
+        if fresh or b is None or now - t > _FREE_MEMORY_TTL:
+            try:
+                b = self._free_memory()
+            except Exception:
+                b = None
+            self._free_seen = (b, now)
+        return b
+
+    def relieve(self) -> int:
+        """If free memory is under the floor, give back frames, least
+        recently used first, until what they held covers the shortfall (or
+        none is left).  Returns the shortfall in bytes (0: memory is fine,
+        or cannot be measured, or there is no floor).  Called before a
+        frame is read and before one is cached."""
+        if self.floor <= 0:
+            return 0
+        with self.lock:
+            free = self._free_now(fresh=True)
+            if free is None or free >= self.floor:
+                if self._under_floor and free is not None:
+                    log.info("visplot frame cache: %.1f GiB free again; caching resumes",
+                             free / 2 ** 30)
+                self._under_floor = False
+                return 0
+            short = self.floor - free
+            given = 0
+            while given < short and self._d:
+                _k, (_g, nb, _f) = self._d.popitem(last=False)
+                self.bytes -= nb
+                given += nb
+                self.evictions += 1
+                self.floor_evictions += 1
+            if not self._under_floor:
+                log.warning("visplot frame cache: memory is low (%.1f GiB free, %.1f GiB kept "
+                            "free); gave back %.0f MiB of frames and caches no more until "
+                            "memory is free again (%s=<MiB> sets what is kept free; 0: off)",
+                            free / 2 ** 30, self.floor / 2 ** 30, given / 2 ** 20,
+                            MEMORY_FLOOR_ENV)
+                self._under_floor = True
+            # Frames given back free memory when garbage collected, if no
+            # panel still holds them: take the estimate, not a new reading
+            # that has not caught up yet.
+            self._free_seen = (free + given, time.monotonic())
+            return short
+
     def put(self, key, generation: int, frame: pd.DataFrame) -> bool:
         with self.lock:
             self._drop(key)
             nbytes = _frame_nbytes(frame)
+            if self.max_bytes > 0 and nbytes <= self.max_bytes and self.relieve() > 0:
+                # Memory is low: this frame is not kept (it is freed once
+                # its panel lets it go) -- the next redraw re-reads it.
+                self.floor_skips += 1
+                return False
             if self.max_bytes > 0 and self.max_bytes >= nbytes > self.frame_budget():
                 log.info("visplot frame cache: a %.0f MiB frame is not cached while a "
                          "grid holds %.0f MiB of rows in the cache", nbytes / 2**20,
@@ -2083,7 +2256,9 @@ class _FrameCache:
                     "max_bytes": self.max_bytes, "reserved_bytes": sum(self._reserved.values()),
                     "frame_budget": self.frame_budget(), "overflow": self.overflow,
                     "hits": self.hits,
-                    "misses": self.misses, "evictions": self.evictions}
+                    "misses": self.misses, "evictions": self.evictions,
+                    "floor": self.floor, "floor_evictions": self.floor_evictions,
+                    "floor_skips": self.floor_skips}
 
 
 _GLOBAL_FRAME_CACHE: Optional[_FrameCache] = None
@@ -3512,13 +3687,18 @@ class XArrayReader(abc.ABC):
             weakref.finalize(self, _drop_backend_frames, token)
         return token
 
-    def set_frame_cache_limit_mb(self, mb: float) -> None:
+    def set_frame_cache_limit_mb(self, mb) -> None:
         """Set the (process-wide) frame cache budget in MiB.  ``0`` disables
         it (and frees what it holds); lowering it evicts down to the new
-        limit.  Applies to every backend in this process."""
+        limit.  Applies to every backend in this process.  Held to 85 % of
+        this host's memory unless given as a string ending in ``!``
+        (``"40000!"``); a value that is not a number changes nothing."""
+        b = _set_frame_cache_bytes(mb, "frame_cache_mb")
+        if b is None:
+            return
         cache = self._frame_cache_obj()
         with cache.lock:
-            cache.max_bytes = max(0, int(float(mb) * (1 << 20)))
+            cache.max_bytes = b
             if cache.max_bytes == 0:
                 cache.clear()
             while cache.bytes > cache.max_bytes and cache._d:
@@ -3620,6 +3800,7 @@ class XArrayReader(abc.ABC):
                 else:
                     out[k] = frame
             if missing:
+                cache.relieve()                 # room for the read's peak, if memory is low
                 built = build(xaxis, missing, selection)
                 for k, df in built.items():
                     ext = _frame_extent(df)
@@ -3760,6 +3941,7 @@ class XArrayReader(abc.ABC):
                     raw[k] = df
                 missing = [k for k in missing if k not in raw]
             if missing:
+                cache.relieve()                 # room for the read's peak, if memory is low
                 with _FlagViewContext("none"):
                     built = self._query_columns_raw(xaxis, missing, selection)
                 if getattr(self, "_cv_raw_unsupported", False):

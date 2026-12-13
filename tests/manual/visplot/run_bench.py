@@ -30,6 +30,8 @@ Also recorded for each case:
 * from the server log: the ``visplot timing:`` lines, the longest "event
   loop blocked" time with what was running (issue #45; logged from 1 s),
   and any traceback;
+* the server's peak resident memory, and its memory after each action
+  (its own; not a remote kernel's), to see what a session keeps;
 * a screenshot after every action (``screenshots = true``), to check
   that the view timed is the view meant.
 
@@ -76,6 +78,7 @@ TEMPLATE = '''\
 # skipped (and says so).
 vlba  = "TL016B_subset.ms"                        # HRS-like: few antennas, long baselines
 twhya = "sis14_twhya_calibrated_flagged.ms"       # ALMA; use one field (8 GB is not enough for all)
+ngvla = "ngvla_small.ms"                          # python make_ngvla_ms.py --size small ngvla_small.ms
 
 [env]
 # Passed to the visplot server as is.
@@ -121,6 +124,22 @@ args = { field = "4C39.25" }
 actions = ["preset:waterfall-all", "preset:phaserms-time", "preset:phaserms-freq",
            "preset:antmatrix", "preset:uvcoverage", "preset:spectrum",
            "next:baseline", "preset:timeseries", "next:baseline"]
+
+# ngVLA-shaped (make_ngvla_ms.py): 22 791 baselines.  "small" is ~3x TW
+# Hya's samples; "medium" (875 M samples) does not fit a scatter of
+# everything in a laptop's memory -- worth timing, to see what a user meets.
+[[case]]
+name = "ngvla-default"
+data = "ngvla"
+args = {}
+actions = ["plot", "plot", "zoom:0.25", "next:baseline", "next:baseline"]
+
+[[case]]
+name = "ngvla-presets"
+data = "ngvla"
+args = { field = "NGVLA_TARGET" }
+actions = ["preset:waterfall-all", "preset:uvcoverage", "preset:antmatrix",
+           "preset:phaserms-time", "preset:radplot", "next:field"]
 
 [[case]]
 name = "twhya-presets"
@@ -433,28 +452,54 @@ def start_server(case_dir: Path, args: list[str], env_over: dict, run: dict):
     while time.monotonic() < deadline:
         if url_file.exists() and url_file.read_text().strip():
             return proc, log, url_file.read_text().strip(), round(time.monotonic() - t0, 2)
-        if proc.poll() is not None:
+        if server_exited(proc):
             break
         time.sleep(0.2)
     stop_server(proc, log)
     return None, None, None, round(time.monotonic() - t0, 2)
 
 
-def stop_server(proc, log):
-    if proc is None:
-        return
+def server_exited(proc) -> bool:
+    """Reap *proc* if it has ended, keeping its peak resident memory (MiB)
+    in ``proc.peak_mb``: ``wait4``'s ``ru_maxrss`` (bytes on macOS, KiB
+    on Linux).  Used instead of ``Popen.poll``, which would reap it
+    without the usage."""
+    if proc.returncode is not None:
+        return True
     try:
-        if proc.poll() is None:
-            os.killpg(proc.pid, signal.SIGINT)
+        pid, status, ru = os.wait4(proc.pid, os.WNOHANG)
+    except ChildProcessError:
+        return True
+    if not pid:
+        return False
+    proc.returncode = os.waitstatus_to_exitcode(status)
+    unit = 1 if sys.platform == "darwin" else 1024
+    proc.peak_mb = round(ru.ru_maxrss * unit / 2 ** 20) if ru.ru_maxrss else None
+    return True
+
+
+def stop_server(proc, log):
+    """Stop the server (SIGINT, then SIGKILL after 10 s) and reap it.
+    Returns its peak resident memory in MiB, or None.  A remote kernel's
+    memory is not the server's and is not counted."""
+    if proc is not None:
+        if proc.returncode is None:
             try:
-                proc.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                os.killpg(proc.pid, signal.SIGKILL)
-                proc.wait(timeout=5)
-    except (ProcessLookupError, PermissionError):
-        pass
+                os.killpg(proc.pid, signal.SIGINT)
+            except (ProcessLookupError, PermissionError):
+                pass
+        deadline = time.monotonic() + 10
+        while not server_exited(proc):
+            if time.monotonic() > deadline:
+                try:
+                    os.killpg(proc.pid, signal.SIGKILL)
+                except (ProcessLookupError, PermissionError):
+                    pass
+                deadline = time.monotonic() + 3600
+            time.sleep(0.1)
     if log:
         log.close()
+    return getattr(proc, "peak_mb", None)
 
 
 _TIMING = re.compile(r"visplot timing: (.*)")
@@ -474,6 +519,17 @@ def read_server_log(path: Path, upto: int | None = None) -> dict:
             "loop_blocked_max": blocked[0][0] if blocked else 0.0,
             "loop_blocked": [f"{s:.1f} s {w}".strip() for s, w in blocked[:5]],
             "tracebacks": text.count("Traceback (most recent call last)")}
+
+
+def rss_gib(pid: int):
+    """The server's resident memory now (GiB), from ``ps`` (KiB on Linux
+    and macOS), or None."""
+    try:
+        out = subprocess.run(["ps", "-o", "rss=", "-p", str(pid)], capture_output=True,
+                             text=True, timeout=5).stdout.strip()
+        return round(int(out) / 2 ** 20, 2) if out and int(out) > 0 else None   # 0: a zombie
+    except (OSError, ValueError, subprocess.SubprocessError):
+        return None
 
 
 def run_case_once(case: dict, args: list[str], env_over: dict, run: dict, case_dir: Path,
@@ -507,6 +563,7 @@ def run_case_once(case: dict, args: list[str], env_over: dict, run: dict, case_d
         q = wait_quiet(pg, 0.0, run)
         rec["load"] = round(max(ready, q["seconds"]), 3)
         rec["load_status"] = "ok" if q["status"] == "no activity" else q["status"]
+        rec["load_rss_gib"] = rss_gib(proc.pid)
         if run["screenshots"]:
             pg.screenshot(path=str(case_dir / "00_load.png"))
         for i, action in enumerate(case["actions"], 1):
@@ -523,12 +580,15 @@ def run_case_once(case: dict, args: list[str], env_over: dict, run: dict, case_d
                 sample.update(wait_quiet(pg, since, run))
             except ActionError as exc:
                 sample.update({"seconds": None, "status": f"ERROR: {exc}"})
+            sample["rss_gib"] = rss_gib(proc.pid)        # after the action: memory kept
+            if server_exited(proc):
+                sample["status"] = f"SERVER EXITED ({proc.returncode})"
             rec["samples"].append(sample)
             if run["screenshots"]:
                 safe = re.sub(r"[^A-Za-z0-9_.-]+", "_", action)
                 pg.screenshot(path=str(case_dir / f"{i:02d}_{safe}.png"))
-            if sample["status"] == "TIMEOUT":
-                break                     # the page is still busy: later times would mislead
+            if sample["status"] == "TIMEOUT" or sample["status"].startswith("SERVER EXITED"):
+                break                     # later times would mislead
         bad = [c for c in console if "PAGEERROR" in c or c.lower().startswith("error")]
         rec["page_errors"] = bad[:20]
     except Exception as exc:              # the browser side failed: keep what was measured
@@ -543,7 +603,7 @@ def run_case_once(case: dict, args: list[str], env_over: dict, run: dict, case_d
         # (SIGINT) adds the KeyboardInterrupt tracebacks of a normal end.
         log.flush()
         measured = (case_dir / "serve.log").stat().st_size
-        stop_server(proc, log)
+        rec["peak_mb"] = stop_server(proc, log)
     rec.update(read_server_log(case_dir / "serve.log", measured))
     return rec
 
@@ -560,20 +620,27 @@ def medians(records: list[dict]) -> dict:
     for r in records:
         per = out.setdefault(r["case"], {})
         vals = [("startup", r.get("startup") if not r.get("error") else None, "ok"),
-                ("load", r.get("load"), r.get("load_status", "ok"))]
+                ("load", r.get("load"), r.get("load_status", "ok")),
+                ("peak_gib", round(r["peak_mb"] / 1024, 2) if r.get("peak_mb") else None, "ok")]
         vals += [(f"{s['i']}:{s['action']}", s.get("seconds"), s["status"])
                  for s in r["samples"]]
+        mem = {"load": r.get("load_rss_gib")}
+        mem.update({f"{s['i']}:{s['action']}": s.get("rss_gib") for s in r["samples"]})
         for key, v, status in vals:
-            e = per.setdefault(key, {"values": [], "bad": []})
+            e = per.setdefault(key, {"values": [], "bad": [], "rss": []})
             if v is not None and status == "ok":
                 e["values"].append(v)
             elif status != "ok":
                 e["bad"].append(status)
+            if mem.get(key) is not None:
+                e["rss"].append(mem[key])
     for per in out.values():
         for e in per.values():
             v = e.pop("values")
+            rss = e.pop("rss")
             e.update({"n": len(v), "median": round(statistics.median(v), 3) if v else None,
-                      "min": min(v) if v else None, "max": max(v) if v else None})
+                      "min": min(v) if v else None, "max": max(v) if v else None,
+                      "rss_gib": round(statistics.median(rss), 2) if rss else None})
     return out
 
 
@@ -595,6 +662,9 @@ def summary_lines(meds: dict, records: list[dict], prev: dict | None, flag: floa
         lines.append(f"{case}")
         for key, e in per.items():
             m = e["median"]
+            if key == "peak_gib" and m is None:
+                continue                           # not measured (e.g. a remote kernel)
+            unit = "GiB" if key == "peak_gib" else "s  "
             txt = "      -" if m is None else f"{m:7.2f}"
             rng = "" if m is None or e["n"] < 2 else f"  [{e['min']:.2f} .. {e['max']:.2f}]"
             was = before.get(case, {}).get(key, {}).get("median")
@@ -603,7 +673,8 @@ def summary_lines(meds: dict, records: list[dict], prev: dict | None, flag: floa
                 ch = (m - was) / was
                 cmp = f"  was {was:.2f} ({ch:+.0%})" + ("  <<" if abs(ch) > flag else "")
             bad = f"  {', '.join(sorted(set(e['bad'])))}" if e["bad"] else ""
-            lines.append(f"  {txt} s  {key}{rng}{cmp}{bad}")
+            held = f"  ({e['rss_gib']:.1f} GiB after)" if e.get("rss_gib") is not None else ""
+            lines.append(f"  {txt} {unit} {key}{held}{rng}{cmp}{bad}")
         worst = max((r.get("loop_blocked_max", 0.0) for r in recs), default=0.0)
         if worst:
             what = next((r["loop_blocked"][0] for r in recs
@@ -716,9 +787,10 @@ def main(argv=None) -> int:
                 records.append(r)
                 acts = [s.get("seconds") for s in r["samples"]]
                 acts_txt = " ".join("-" if s is None else f"{s:.1f}" for s in acts)
+                mem = f", peak {r['peak_mb'] / 1024:.1f} GiB" if r.get("peak_mb") else ""
                 print(f"{'ERROR' if r.get('error') else 'ok'}  startup {r.get('startup', 0):.1f}"
                       f"  load {r.get('load') or 0:.1f}  actions {acts_txt}"
-                      f"  ({time.monotonic() - t0:.0f} s)", flush=True)
+                      f"  ({time.monotonic() - t0:.0f} s{mem})", flush=True)
                 # Written as it goes: a run stopped part way still has its results.
                 (out / "results.json").write_text(json.dumps(
                     {"stamp": stamp, "setup": str(cfg_path), "commit": commit, "run": run,

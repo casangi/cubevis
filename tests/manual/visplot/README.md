@@ -57,4 +57,17 @@ python run_bench.py --repeat 1       # a quick pass
 python run_bench.py --list           # what would run, with what
 ```
 
-It needs Playwright with Chromium (or `chrome = ...` in the setup for an installed browser). Each repeat is a cold start; list an action twice to time it warm too. Besides the actions it records the server's start-up and the page's first load, the `visplot timing:` lines, the longest "event loop blocked" time (issue #45) and a screenshot after each action, to check that the view timed is the one meant. `summary.txt` gives medians and compares them with the previous run in the same `outdir`, marking changes over `flag_change` (20 %). Run it on the machine and window size that matter: render size follows the viewport.
+It needs Playwright with Chromium (or `chrome = ...` in the setup for an installed browser). Each repeat is a cold start; list an action twice to time it warm too. Besides the actions it records the server's start-up and the page's first load, the server's peak memory and its memory after each action (what a session keeps), the `visplot timing:` lines, the longest "event loop blocked" time (issue #45) and a screenshot after each action, to check that the view timed is the one meant. A server that dies during a case (out of memory, say) is reported as `SERVER EXITED`. `summary.txt` gives medians and compares them with the previous run in the same `outdir`, marking changes over `flag_change` (20 %). Run it on the machine and window size that matter: render size follows the viewport.
+
+## ngVLA-shaped data: `make_ngvla_ms.py`
+
+No ngVLA data exist yet.  `make_ngvla_ms.py` writes a synthetic MSv2 with the main array's 214 antennas (22 791 baselines; a core, spiral arms and mid baselines out to ~1000 km, in outline), calibrator and target scans with Earth-rotation uv tracks, a resolved source, drifting antenna phases, a bandpass, noise, and a few things to find (flagged edge channels, an antenna flagged in one scan, unflagged RFI, a phase jump).  The baseline count is fixed; windows, channels, correlations and integrations scale with `--size` (or set them one by one):
+
+```bash
+python make_ngvla_ms.py --list                          # sizes: rows, samples, disk
+python make_ngvla_ms.py --size small ngvla_small.ms     # ~1 GB, ~3x TW Hya's samples
+```
+
+It writes in pieces, so memory stays small whatever the size, and stops early if the disk is short.  `run_bench.py --init` has `ngvla` cases that use it.
+
+`run_suite.py` also records each file's peak memory (its own process, from `wait4`) and lists the largest in `summary.txt`.

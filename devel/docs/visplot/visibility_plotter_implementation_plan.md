@@ -5,7 +5,7 @@
 **Status:** Phase 0 (architecture foundations) complete; **pre-preview** stage in progress
 with internal team members (since August 2026), exercising the current build toward the
 single **preview** release specified in `visibility_plotter_preview.md`.  
-**Last updated:** 2026-08-31
+**Last updated:** 2026-12-12 (HRS demo readiness block added; the rest of this document was last revised 2026-08-31)
 
 > **Release staging.** There is one external release, **preview**, specified by
 > `visibility_plotter_preview.md`. **Pre-preview** is not a separate release with its
@@ -17,6 +17,67 @@ single **preview** release specified in `visibility_plotter_preview.md`.
 > requirements for `preview` (e.g. Duo-mode iteration, Phase 2.5 below) are folded into
 > `visibility_plotter_preview.md`'s scope as they're identified, same as any other item
 > in that document.
+
+> **HRS demo readiness (end of January / early February 2027).** What must be
+> true before visplot is shown to its first user, the ngVLA HRS. The UI
+> freezes after the demo, and later changes come from HRS feedback. This
+> block is a checklist, not the plan: the order, sizes and reasons are in
+> `devel/notes/drs/review/open_issue_sequencing_2026-12-07.md` (written
+> before #50 was refocused and #55 opened), and the
+> details live in the GitHub issues. Each session that closes an item
+> ticks it here.
+>
+> *To decide:*
+>
+> - [ ] Demo date, and who attends.
+> - [ ] Local or remote kernel. If any part runs remotely, the #47 items
+>   below are required; if not, they are still worth doing but no longer
+>   block the demo.
+> - [ ] Demo data: the VLBA TL016B subset (4C39.25), TW Hya, or both. Real
+>   HRS data if any is available by then.
+>
+> *Must be done:*
+>
+> - [x] **#50 plot panel refactor** (refocused from the first UI refactor
+>   onto the plot panels). Done.
+> - [x] **#48** (Plot button loses raster zoom; could cause wrong flags).
+>   Fixed.
+> - [x] **#49 open another MS** ("Open MS…"). Done, before #55 started.
+> - [ ] **#55 second UI layout refactor** merged. Implemented on
+>   `55-second-ui-refactor`; review pending. Check in the review that the
+>   layout leaves a visible place for controls built later: more step axes
+>   (#28, #30) and channel and scan-intent selection (#31, #29). A
+>   disabled or hidden placeholder is enough.
+> - [ ] **#47 remote kernel, "never die silently"**: RK-3 and RK-4
+>   together, then RK-6, then RK-5.
+> - [ ] **#45, measure step only**: run iclean and visplot on TW Hya with
+>   `CUBEVIS_DEBUG=1` (and through a remote kernel, if the demo uses
+>   one) and record the "event loop blocked" times. Any handler that
+>   blocks for seconds on the demo data is a demo risk.
+> - [ ] **#19** closed (already on `main` as `0611d912`).
+>
+> *Status to confirm (follow-ups from `debug-0003`, not on the sequencing
+> list):*
+>
+> - [ ] Raster cell widths: a lone channel or integration is drawn as wide
+>   as the gap to its neighbour. Wrong pixels, not just inconvenient.
+> - [ ] Scan stepping skips empty scans.
+>
+> *Demo build and rehearsal:*
+>
+> - [ ] Build pinned to a tag or commit, with the cubevisjs bundles rebuilt
+>   for Bokeh 3.6 .. 3.10. A cubevis release on the kernel side if the
+>   kernel fingerprint changed.
+> - [ ] Dry run end to end on the demo machine, with the demo data, using
+>   the presets that will be shown (waterfall, All-BL, phase RMS, Ant×Ant,
+>   UV coverage) and one flag → commit → verify cycle on a copy of the MS.
+> - [ ] Fallback: headless PNGs of the same views, made beforehand
+>   (`visplot(..., headless=True)`), in case the live session fails.
+>
+> *Not for the demo* (after the demo, by the sequencing note): #31/#29
+> implementation, the #47 concurrency and speed work,
+> #28/#30/#32 (until HRS asks), #46 Colab, #23 calplot, and `config=`
+> save/load (P-12, a preview-release item).
 
 ---
 

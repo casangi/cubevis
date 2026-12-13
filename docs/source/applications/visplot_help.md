@@ -14,11 +14,6 @@ what each feature is for; this page describes each control.
 
 *Updated 2026-11-19 (ⓘ and ?).*
 
-```{contents}
-:local:
-:depth: 2
-```
-
 ## Selection
 
 (vp-antenna)=

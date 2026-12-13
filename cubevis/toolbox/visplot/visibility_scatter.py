@@ -2635,6 +2635,14 @@ window.__cvSetBusy(false);
         readings = [
             self._layer_reading_html(e) for e in layer_results if e["visible"]
         ]
+        if self.uv_plot:
+            # uvcoverage slice 3: one U, V pair in the axis unit, not
+            # "V <corr>" per layer in bare wavelengths -- a uv position
+            # is the same for every correlation.
+            readings = [self._uv_reading_html(
+                x_centre, y_centre, cell_w, cell_h,
+                [(self._layers[e["index"]].polarization, e["value"])
+                 for e in layer_results if e["visible"]])]
 
         _, _, remainder = self._format_probe(
             info, lyr.label
@@ -3009,6 +3017,35 @@ window.__cvSetBusy(false);
         if entry["value"] is None:
             return f"<b>{entry['label']}:</b> <i>&mdash;</i>"
         return f"<b>{entry['label']}:</b> {entry['value']:.6g}"
+
+    def _uv_reading_html(self, u: float, v: float, cell_w: float,
+                         cell_h: float, corrs: list) -> str:
+        """The uv readout (uvcoverage slice 3): ``U, V: 12.3, -45.6 Mλ``
+        plus which correlations have data in the hovered cell.
+
+        *u*, *v* are the coarse cell's centre, so the digits shown stop
+        at the cell size.  The prefix is chosen from the full extent of
+        both axes, as the axis labels are, so U and V read in one unit.
+        """
+        from ..gridplot.tick_format import si_prefix
+        unit = self._x_dim.unit
+        lo = min(self._x_range[0], self._y_range[0])
+        hi = max(self._x_range[1], self._y_range[1])
+        div, punit = si_prefix(lo, hi, unit)
+        cell = min(abs(cell_w), abs(cell_h)) / div
+        dec = 0
+        if np.isfinite(cell) and cell > 0:
+            dec = int(min(6, max(0, -np.floor(np.log10(cell)))))
+        # + 0.0 turns a rounded -0 into 0.
+        uu, vv = round(u / div, dec) + 0.0, round(v / div, dec) + 0.0
+        txt = (f"<b>U, V:</b> \u2248{uu:.{dec}f}, {vv:.{dec}f} {punit}"
+               .replace("-", "\u2212"))
+        have = [str(p) for p, val in corrs if val is not None]
+        miss = [str(p) for p, val in corrs if val is None]
+        if have or miss:
+            c = ", ".join(have + [f"{m} <i>&mdash;</i>" for m in miss])
+            txt += f"{self._PROBE_SEP}<b>Corr:</b> {c}"
+        return txt
 
     def _register_extra_comm_handlers(self) -> None:
         self._comm.register(self._msg_set_alpha,   self._handle_set_alpha)

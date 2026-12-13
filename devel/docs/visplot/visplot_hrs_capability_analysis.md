@@ -154,7 +154,14 @@ choice: see §3.3.
 >
 > **Update (slice 2, `uvcoverage_slice2.md`):** mirror points on by default
 > (AstroVIPER's gridder uses both cells; a switch hides them), equal scales
-> on Plot, and a window-level read so a whole session fits.  The §3.3 table
+> on Plot, and a window-level read so a whole session fits.
+>
+> **Update (slice 3, `uvcoverage_slice3.md`):** the window-level read also
+> covers time averaging (by interval or scan), and hovering reads U, V in
+> the axis unit.  Checked on `tl016b_sub.ms` and `tl018b.ms`: the uv plot
+> redraws in about 1 s; the slow part on `tl018b.ms` is the default view's
+> amplitude vs uv distance scatter (423 M samples), so the default view is
+> an open question for the team.  The §3.3 table
 > below is the proposal as written; where they differ, the notes win.
 
 * `_SCATTER_X_OPTIONS` and `_SCATTER_Y_OPTIONS` both include `U` and `V`,

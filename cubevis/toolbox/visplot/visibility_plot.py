@@ -2098,7 +2098,18 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
                     # narrower than one channel) would otherwise report
                     # this SPW as untouched even though the nearest
                     # channel is plainly the one under the cursor.
+                    #
+                    # Only for the SPW whose band holds the cell (2026-12-12,
+                    # uvcoverage slice 3): applied to every SPW, it added
+                    # the nearest channel of each OTHER window too -- a uv
+                    # point at a window's mean frequency (between two
+                    # channels) read as a range across all windows.
                     f_centre = (f_lo + f_hi) / 2.0
+                    w = abs(float(spw.channel_width_hz or 0.0))
+                    if freqs.size > 1 and not w:
+                        w = float(np.median(np.abs(np.diff(np.sort(freqs)))))
+                    if not (freqs.min() - w / 2 <= f_centre <= freqs.max() + w / 2):
+                        continue
                     nearest  = freqs[np.argmin(np.abs(freqs - f_centre))]
                     mask = freqs == nearest
                 if not mask.any():

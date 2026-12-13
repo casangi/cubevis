@@ -1267,15 +1267,29 @@ def _scatter_layer_masks(backend, ds, bc, req, x_axis, xr_, yr_):
         # uv coverage at window level (uvcoverage slice 2): one point per
         # integration and baseline at the window's mean frequency; a hit
         # takes every channel of the window (data._uv_coverage).
+        # With time averaging (slice 3) a point is a time window: its
+        # position is the windows' mean, and a hit takes every
+        # integration of the time window.
         bdim = _bdim(backend)
-        xw = _uvc.window_values(backend, ds, x_axis, bdim)
+        avg_t = _uvc.window_time(req["selection"])
+        bins = nb = None
+        if avg_t != "off":
+            bins = _uvc.time_bins(ds, avg_t)
+            nb = int(bins.max()) + 1 if bins.size else 0
+
+        def _win(ax):
+            w = _uvc.window_values(backend, ds, ax, bdim)
+            return w if bins is None else _uvc.bin_mean(w, bins, nb)
+        xw = _win(x_axis)
         for li, lyr in enumerate(layers):
             pol = str(lyr["polarization"])
             if pol not in list(bc.pols):
                 continue
-            yw = _uvc.window_values(backend, ds, _axis(lyr["y_axis"]), bdim)
-            m = np.broadcast_to(_uvc.box_hit(xw, yw, xr_, yr_, mirror)[:, :, None],
-                                shape3).copy()
+            yw = _win(_axis(lyr["y_axis"]))
+            hit = _uvc.box_hit(xw, yw, xr_, yr_, mirror)
+            if bins is not None:
+                hit = hit[bins]
+            m = np.broadcast_to(hit[:, :, None], shape3).copy()
             _hide_layer(m, lyr, bc, shape3, pol)
             out.append((li, list(bc.pols).index(pol), m))
         return out

@@ -97,6 +97,8 @@ def uv_ms(tmp_path_factory):
                 flag[i, c, :] = True
         tab.putcol("FLAG", flag)
         tab.putcol("FLAG_ROW", np.zeros(len(t), bool))
+        # Two scans (slice 3, time windows): integrations 0-3 and 4-5.
+        tab.putcol("SCAN_NUMBER", np.where(k < 4, 1, 2).astype(np.int32))
     finally:
         tab.close()
     return path
@@ -501,8 +503,13 @@ class TestWindowMode:
         assert not uvc.window_mode(Axis.TIME, [Axis.V_LAMBDA], on)
         assert not uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA],
                                    SelectionSpec(avg_chan=2))
+        # Slice 3: time averaging stays at window level.
+        assert uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA],
+                               SelectionSpec(avg_chan="all", avg_time="scan"))
+        assert uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA],
+                               SelectionSpec(avg_chan="all", avg_time=60))
         assert not uvc.window_mode(Axis.U_LAMBDA, [Axis.V_LAMBDA],
-                                   SelectionSpec(avg_chan="all", avg_time="scan"))
+                                   SelectionSpec(avg_chan=4, avg_time=60))
 
     @pytest.mark.parametrize("lam", [True, False])
     def test_one_point_per_window(self, backend, truth, lam):
@@ -732,3 +739,203 @@ class TestPlotterWiring:
         finally:
             p.close()
 
+
+
+# ===========================================================================
+# Slice 3 (2026-12-12): time averaging at window level, the uv readout
+# ===========================================================================
+
+#: Integrations of each time window: 8 s integrations, scans 0-3 and 4-5.
+_TWINS = {"scan": [(0, 1, 2, 3), (4, 5)], 24: [(0, 1, 2), (3,), (4, 5)],
+          16: [(0, 1), (2, 3), (4, 5)]}
+
+
+def _twin_want(truth, avg, view="effective"):
+    """{(window, a1, a2, spw): (x, y, channels drawn)}: the plain mean of
+    the window positions over ALL integrations of the time window, drawn
+    when any of their channels is drawn."""
+    of = {k: w for w, ks in enumerate(_TWINS[avg]) for k in ks}
+    acc = {}
+    for t, a1, a2, spw, u, v, fl in truth:
+        n = len(fl) if view == "flagged" else NCHAN - len(fl)
+        s = float(np.mean(FREQS[spw])) / C
+        e = acc.setdefault((of[t], a1, a2, spw), [[], [], 0])
+        e[0].append(u * s)
+        e[1].append(v * s)
+        e[2] += n
+    return {k: (float(np.mean(xs)), float(np.mean(ys)), n)
+            for k, (xs, ys, n) in acc.items() if n > 0}
+
+
+def _twin_got(df, avg, ref):
+    """Rows keyed by time window: the window holding the row's mean time
+    (*ref*: every integration's time, in the frame's time base)."""
+    ut = np.unique(np.round(np.asarray(ref, np.float64), 3))
+    mids = [float(np.mean(ut[list(ks)])) for ks in _TWINS[avg]]
+    w = [int(np.argmin(np.abs(np.asarray(mids) - t)))
+         for t in df["time"].to_numpy(np.float64)]
+    for wi, t in zip(w, df["time"].to_numpy(np.float64)):
+        assert t == pytest.approx(mids[wi], abs=1e-3)
+    return {(wi, _ant(n1), _ant(n2), int(f > 5e9)): (float(x), float(y), int(n))
+            for wi, n1, n2, f, x, y, n in zip(w, df["baseline_antenna1_name"],
+                                             df["baseline_antenna2_name"], df["frequency"],
+                                             df["x"], df["y"], df["avg_n"])}
+
+
+class TestTimeWindows:
+
+    @pytest.mark.parametrize("avg", ["scan", 24, 16])
+    def test_points(self, backend, truth, avg):
+        ref = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel())["time"]
+        df = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel(avg_time=avg))
+        want = _twin_want(truth, avg)
+        assert len(df) == len(want) == len(_TWINS[avg]) * 6 * 2
+        _same_win(_twin_got(df, avg, ref), want)
+
+    def test_flagged_view(self, backend, truth):
+        ref = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel())["time"]
+        df = _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"), _uvsel(avg_time=24),
+                  view="flagged")
+        want = _twin_want(truth, 24, view="flagged")
+        assert len(want) == 2                       # the first window, both spws
+        _same_win(_twin_got(df, 24, ref), want)
+
+    def test_reads_no_sample_frames(self, backend, monkeypatch):
+        called = []
+        cls = type(backend)
+        for name in ("_query_columns_raw", "_raw_frames", "averaged_view"):
+            orig = getattr(cls, name)
+            monkeypatch.setattr(cls, name, (lambda n, o: lambda self, *a, **k:
+                                            (called.append(n), o(self, *a, **k))[1])(name, orig))
+        _win(backend, Axis.U_LAMBDA, (Axis.V_LAMBDA, "XX"),
+             _uvsel(avg_time="scan", cache_generation=102))
+        assert called == []
+
+    @pytest.mark.parametrize("mirror", [False, True])
+    def test_box_takes_the_time_window(self, backend, truth, mirror):
+        """A box round an averaged point flags every channel of every
+        integration behind it (the unflagged ones: Flag); on the mirror
+        point too."""
+        from cubevis.toolbox.visplot import flag_engine as fe
+        x, y, n = _twin_want(truth, 24)[(0, 1, 2, 1)]
+        sgn = -1.0 if mirror else 1.0
+        req = _box_request(_uvsel(avg_time=24, uv_mirror=mirror), Axis.U_LAMBDA,
+                           Axis.V_LAMBDA, sgn * x, sgn * y, 1e-3)
+        out = fe.evaluate_request(backend, req)
+        assert out["counts"]["n_matched"] == n == 3 * NCHAN
+        got = fe.probe_region(backend, req)
+        assert got["flag_n"] == 3 * NCHAN and got["unflag_n"] == 0
+
+    def test_box_on_partly_flagged_window(self, backend, truth):
+        from cubevis.toolbox.visplot import flag_engine as fe
+        x, y, n = _twin_want(truth, 24)[(0, 0, 1, 1)]
+        req = _box_request(_uvsel(avg_time=24), Axis.U_LAMBDA, Axis.V_LAMBDA, x, y, 1e-3)
+        assert fe.evaluate_request(backend, req)["counts"]["n_matched"] == 3 * NCHAN - 2
+        req["flag"] = False
+        assert fe.evaluate_request(backend, req)["counts"]["n_matched"] == 2
+
+    def test_bins_follow_group_rows(self):
+        """time_bins makes the windows _scatter_average.group_rows makes."""
+        from cubevis.toolbox.visplot.data import _uv_coverage as uvc
+        t = np.array([0.0, 8, 16, 24, 32, 40, 100, 108, 116])
+        scan = np.array(["1"] * 6 + ["2"] * 3)
+        ds = xr.Dataset(coords={"time": t, "scan_name": ("time", scan)})
+        assert uvc.time_bins(ds, "scan").tolist() == [0] * 6 + [1] * 3
+        assert uvc.time_bins(ds, 24).tolist() == [0, 0, 0, 1, 1, 1, 2, 2, 2]
+        # Without scans: gap-free runs.
+        ds2 = xr.Dataset(coords={"time": t})
+        assert uvc.time_bins(ds2, "scan").tolist() == [0] * 6 + [1] * 3
+
+
+class TestUvReadout:
+
+    def _scatter(self, x_range=(-200e6, 200e6), y_range=(-150e6, 150e6)):
+        from cubevis.toolbox.visplot.visibility_scatter import VisibilityScatter, ScatterLayer
+        sc = VisibilityScatter.__new__(VisibilityScatter)
+        sc._x_dim = Axis.U_LAMBDA
+        sc._layers = [ScatterLayer(Axis.V_LAMBDA, "LL"), ScatterLayer(Axis.V_LAMBDA, "RR")]
+        sc._x_range, sc._y_range = x_range, y_range
+        return sc
+
+    def test_one_pair_in_axis_units(self):
+        sc = self._scatter()
+        txt = sc._uv_reading_html(12.34e6, -45.67e6, 6e6, 6e6,
+                                  [("LL", 1.0), ("RR", None)])
+        assert txt.startswith("<b>U, V:</b> \u224812, \u221246 M\u03bb")
+        assert "<b>Corr:</b> LL, RR <i>&mdash;</i>" in txt
+        assert "V LL" not in txt
+
+    def test_digits_follow_the_cell(self):
+        sc = self._scatter()
+        txt = sc._uv_reading_html(12.34e6, -0.01e6, 0.05e6, 0.05e6, [("LL", 1.0)])
+        assert "\u224812.34, 0.00 M\u03bb" in txt or "\u224812.34, \u22120.01 M\u03bb" in txt
+
+    def test_metres(self):
+        sc = self._scatter((-8e6, 8e6), (-8e6, 8e6))
+        sc._x_dim = Axis.U
+        txt = sc._uv_reading_html(1.5e6, 2.5e6, 2e5, 2e5, [("LL", 1.0)])
+        # The axis prefix for the extent (8000 km -> Mm), as the axes.
+        assert "\u22481.5, 2.5 Mm" in txt
+
+    def test_live_probe(self, uv_ms):
+        """Hovering a point of a real uv panel: one U, V pair, both
+        correlations listed, no per-layer V reading."""
+        from cubevis.toolbox.visplot.data.msv2_backend import MSv2Backend
+        from cubevis.toolbox.visplot.visibility_scatter import VisibilityScatter, ScatterLayer
+        b = MSv2Backend(uv_ms)
+        b.open()
+        try:
+            vs = VisibilityScatter(
+                backend=b, selection=SelectionSpec(avg_chan="all"), x_axis=Axis.U_LAMBDA,
+                layers=[ScatterLayer(y_axis=Axis.V_LAMBDA, polarization="XX"),
+                        ScatterLayer(y_axis=Axis.V_LAMBDA, polarization="YY")],
+                width=400, height=400)
+            # Centres of the coarse hover cells that hold data (lit image
+            # pixels of a sparse plot are spread round the points).
+            g = vs._layer_id_grid[0]
+            H, W = g["value"].shape
+            fy, fx = np.nonzero(np.isfinite(g["value"]))
+            hits = 0
+            for py, px in zip(fy, fx):
+                x = g["x_range"][0] + (px + 0.5) * (g["x_range"][1] - g["x_range"][0]) / W
+                y = g["y_range"][0] + (py + 0.5) * (g["y_range"][1] - g["y_range"][0]) / H
+                r = vs._handle_probe({"x": x, "y": y})
+                if r["probe"].get("status") != "ok":
+                    continue
+                hits += 1
+                lab = r["label"]
+                assert lab.startswith("<b>U, V:</b> \u2248")
+                assert "<b>Corr:</b> XX" in lab and "YY" in lab
+                assert "V_LAMBDA" not in lab and "<b>V XX" not in lab
+            assert hits
+        finally:
+            b.close()
+
+
+class TestFreqMatch:
+    """The hover's nearest-channel fallback stays in the window whose band
+    holds the cell (slice 3: it took the nearest channel of EVERY window,
+    so a uv point at one window's mean frequency read as a range across
+    all of them)."""
+
+    def _plot(self):
+        from cubevis.toolbox.visplot.visibility_plot import VisibilityPlot
+        from cubevis.toolbox.visplot.data.reader import IdentityTables, SpwInfo
+        tables = IdentityTables(scans=(), baseline_antennas={}, spws=(
+            SpwInfo(0, FREQS[0], 1e8), SpwInfo(1, FREQS[1], 1e8)))
+        p = VisibilityPlot.__new__(VisibilityPlot)
+        p._ensure_identity_tables = lambda polarization=None: tables
+        return p
+
+    def test_mean_of_one_window(self):
+        got = self._plot()._match_identity(freq_range=(8.15e9, 8.15e9))
+        assert got["spw_channels"] in ({1: [1, 1]}, {1: [2, 2]})
+        assert 8.0 < got["freq_range_ghz"][0] <= got["freq_range_ghz"][1] < 8.4
+
+    def test_between_windows_matches_none(self):
+        got = self._plot()._match_identity(freq_range=(4e9, 4e9))
+        assert got["spw_channels"] == {} and got["freq_range_ghz"] is None
+
+    def test_range_unchanged(self):
+        got = self._plot()._match_identity(freq_range=(1.05e9, 8.05e9))
+        assert got["spw_channels"] == {0: [1, 3], 1: [0, 0]}

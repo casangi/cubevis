@@ -440,6 +440,11 @@ plotms with `uwave` / `vwave`, and difmap `uvplot`.
   observation fits. Set Average over channels to *Off* to see every
   channel's position (many more points, and a large selection may be
   refused as too large).
+* Average over time works with it too: one point per baseline, window and
+  time interval (or scan), at the mean of its integrations' positions.
+  Still only the uv positions and the flags are read.
+* Hovering shows the position as **U, V** in the axis unit, and which
+  correlations have data there.
 * **Mirror points** (on by default): every point is drawn again at
   (−u, −v). A visibility measured at (u, v) also gives the one at
   (−u, −v), and imaging uses both, so this is the coverage the beam is

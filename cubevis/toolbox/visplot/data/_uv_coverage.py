@@ -21,11 +21,19 @@ time x baseline x channel x correlation: for a whole VLBA session (10
 stations, ~2,700 integrations, 4 x 128 channels) ~62 M rows per
 correlation, which the scatter memory guard refuses, although a uv plot
 with each window's channels averaged draws ~0.5 M points.  When every
-axis of the panel is a uv-plane axis, channels are averaged over each
-whole window and time is not averaged (``window_mode``), the frames are
-built at window level instead (``XArrayReader._uv_window_frames``): one
-row per integration, baseline and window, from UVW and the flags only (no
-visibility read).
+axis of the panel is a uv-plane axis and channels are averaged over each
+whole window (``window_mode``), the frames are built at window level
+instead (``XArrayReader._uv_window_frames``): one row per integration,
+baseline and window, from UVW and the flags only (no visibility read).
+
+* Time averaging (slice 3): with ``avg_time`` set, one row per time
+  window (``time_bins``: as ``_scatter_average.group_rows`` makes them,
+  never spanning two scans), baseline and spectral window, at the plain
+  mean of the window's per-integration positions over ALL its
+  integrations -- flagged ones included, so again flagging moves no
+  point.  Drawn when any channel of any of its integrations is drawn;
+  ``avg_n`` counts those channel samples.  Before slice 3 a time-averaged
+  uv plot fell back to the per-sample read (43 GB on a VLBA session).
 
 * Position: at the mean frequency of the window's *selected* channels, so
   flagging moves no point (difmap draws one point per IF at the mean of
@@ -44,10 +52,78 @@ from __future__ import annotations
 from typing import Iterable
 
 import numpy as np
+import pandas as pd
 
 from ..axes import Axis, UV_PLANE_AXES
 
 _C = 299_792_458.0
+
+
+def window_time(selection):
+    """``"off"``, ``"scan"`` or seconds: the time averaging of *selection*
+    (``"off"`` when it cannot be read)."""
+    from ._scatter_average import normalize_avg_time
+    try:
+        return normalize_avg_time(getattr(selection, "avg_time", "off"))
+    except (TypeError, ValueError):
+        return "off"
+
+
+def time_segments(ds) -> np.ndarray:
+    """A scan id per integration of *ds* (scan and field), or without
+    scan information a gap-free run id -- ``_scatter_average._time_segments``
+    at integration level."""
+    from ._scatter_average import _codes, _pair
+    t = np.asarray(ds.coords["time"].values, dtype=np.float64)
+    if "scan_name" in ds.coords and ds.coords["scan_name"].dims == ("time",):
+        seg = _codes(np.asarray(ds.coords["scan_name"].values).astype(str))
+        if "field_name" in ds.coords and ds.coords["field_name"].dims == ("time",):
+            seg = _pair(seg, _codes(np.asarray(ds.coords["field_name"].values).astype(str)))
+        return seg
+    if t.size < 2:
+        return np.zeros(t.size, np.int64)
+    order = np.argsort(t, kind="stable")
+    d = np.diff(t[order])
+    step = np.median(d[d > 0]) if (d > 0).any() else 0.0
+    seg_sorted = np.concatenate([[0], np.cumsum(d > 1.5 * step)]) if step > 0 \
+        else np.zeros(t.size, np.int64)
+    seg = np.empty(t.size, np.int64)
+    seg[order] = seg_sorted
+    return seg
+
+
+def time_bins(ds, avg_time) -> np.ndarray:
+    """The time window (0..n-1) of each integration of *ds* for
+    *avg_time* (``"scan"`` or seconds): windows of that length from the
+    start of each scan, never spanning two (as ``group_rows``)."""
+    t = np.asarray(ds.coords["time"].values, dtype=np.float64)
+    seg = time_segments(ds)
+    keys = [seg]
+    if avg_time != "scan":
+        t0 = pd.Series(t).groupby(seg).transform("min").to_numpy()
+        keys.append(np.floor((t - t0) / float(avg_time) + 1e-9).astype(np.int64))
+    frame = pd.DataFrame({f"k{i}": k for i, k in enumerate(keys)})
+    return frame.groupby(list(frame.columns), sort=True).ngroup().to_numpy(np.int64)
+
+
+def bin_mean(values: np.ndarray, bins: np.ndarray, n_bins: int) -> np.ndarray:
+    """Mean over each time window of a ``(time, baseline)`` array, over
+    its finite entries (NaN where a window has none)."""
+    v = np.asarray(values, dtype=np.float64)
+    ok = np.isfinite(v)
+    tot = np.zeros((n_bins,) + v.shape[1:])
+    cnt = np.zeros((n_bins,) + v.shape[1:])
+    np.add.at(tot, bins, np.where(ok, v, 0.0))
+    np.add.at(cnt, bins, ok.astype(np.float64))
+    with np.errstate(invalid="ignore", divide="ignore"):
+        return tot / cnt
+
+
+def bin_sum(values: np.ndarray, bins: np.ndarray, n_bins: int) -> np.ndarray:
+    v = np.asarray(values)
+    out = np.zeros((n_bins,) + v.shape[1:], dtype=v.dtype)
+    np.add.at(out, bins, v)
+    return out
 
 
 def uv_pair(xaxis, y_axes: Iterable) -> bool:
@@ -71,7 +147,9 @@ def window_mode(xaxis, y_axes: Iterable, selection) -> bool:
         at = normalize_avg_time(getattr(selection, "avg_time", "off"))
     except (TypeError, ValueError):
         return False
-    return ac == "all" and at == "off"
+    # Any time averaging (slice 3): the windows are averaged over time
+    # at window level too (time_bins / bin_mean).
+    return ac == "all" and at is not None
 
 
 def box_hit(x, y, xr_, yr_, mirror: bool) -> np.ndarray:

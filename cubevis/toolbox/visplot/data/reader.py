@@ -3637,11 +3637,15 @@ class XArrayReader(abc.ABC):
         the flags only.  Same return contract as ``_query_columns_raw``
         (plus ``avg_n``, the channels drawn behind each point).  See
         ``data._uv_coverage``."""
-        from ._uv_coverage import window_values, window_frequency
+        from ._uv_coverage import (window_values, window_frequency, window_time,
+                                   time_bins, bin_mean, bin_sum)
         from ..flag_engine import _bdim, _canon
         self._require_open()
         bdim = _bdim(self)
         canon = _canon(self)
+        # Time averaging (slice 3): each partition's integrations go into
+        # time windows; a row is then one window x baseline.
+        avg_t = window_time(selection)
         parts: dict = {k: [] for k in yaxes}
         for raw_ds in self._iter_visibility_partitions(selection):
             ds = self._apply_selection(raw_ds, selection)
@@ -3661,12 +3665,27 @@ class XArrayReader(abc.ABC):
             spw_ident, _kind = self._partition_spw_ident(ds)
             tidx = self._scan_time_index(scan_lookup, ds)
             tidx = None if tidx is None else np.asarray(tidx.values)
+            if avg_t != "off":
+                bins = time_bins(ds, avg_t)
+                nb = int(bins.max()) + 1 if bins.size else 0
+                xv = bin_mean(xv, bins, nb)
+                # The window's first integration carries its scan and
+                # field (a window never spans two scans).
+                first = np.full(nb, len(times), np.int64)
+                np.minimum.at(first, bins, np.arange(len(times)))
+                times = bin_mean(times.astype(np.float64)[:, None], bins, nb)[:, 0]
+                if tidx is not None:
+                    tidx = tidx[first]
             yv_of = {}
             for axis, pol in keys:
                 if axis not in yv_of:
                     yv_of[axis] = window_values(self, ds, axis, bdim)
+                    if avg_t != "off":
+                        yv_of[axis] = bin_mean(yv_of[axis], bins, nb)
                 yv = yv_of[axis]
                 n_drawn = (~hidden[..., pols.index(pol)]).sum(axis=2)
+                if avg_t != "off":
+                    n_drawn = bin_sum(n_drawn, bins, nb)
                 with np.errstate(invalid="ignore"):
                     ok = (n_drawn > 0) & np.isfinite(xv) & np.isfinite(yv)
                 ti, bi = np.nonzero(ok)

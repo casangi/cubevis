@@ -616,7 +616,8 @@ class VisibilityPlot(Model):
 
     # How a time axis is labelled: "utc" (time of day; the axis label
     # carries the date) or "elapsed" (from the first sample).  HRS A0,
-    # 2026-10-11.  Set per instance by the plotter (``time_labels=``).
+    # 2026-10-11.  Set per instance by the constructor's ``time_labels=``
+    # (the plotter passes its own); ``set_time_labels`` changes it later.
     _time_labels: str = "utc"
 
     def set_time_labels(self, mode: str) -> None:
@@ -641,6 +642,8 @@ class VisibilityPlot(Model):
         enable_flagging: bool = True,
         compact_toolbar: bool = True,
         defer_initial_render: bool = False,
+        time_labels: str = "utc",
+        title_context_fn=None,
         **kwargs,
     ) -> None:
         kwargs.setdefault("vr_id",         str(uuid4())[:8])
@@ -675,7 +678,17 @@ class VisibilityPlot(Model):
         # What the selection has narrowed to one of (field, SPW, antenna or
         # baseline), appended to a default title by _titled(): set by the
         # plotter (VisibilityPlotter._title_context), None elsewhere.
-        self._title_context_fn = None
+        #
+        # Both are constructor arguments (2026-12-14) because the panel
+        # renders and builds its figure inside this constructor: set as
+        # attributes afterwards (as the plotter used to), the first state
+        # push, tick spacing, axis labels and title were made without
+        # them -- a saved time_labels="elapsed" default came up with the
+        # switch on Elapsed but the plots in UTC.
+        self._title_context_fn = title_context_fn
+        if time_labels not in ("utc", "elapsed"):
+            raise ValueError(f"time_labels must be 'utc' or 'elapsed', not {time_labels!r}")
+        self._time_labels = time_labels
         self._enable_flagging = enable_flagging
         self._compact_toolbar = compact_toolbar
         self._defer_initial_render = defer_initial_render

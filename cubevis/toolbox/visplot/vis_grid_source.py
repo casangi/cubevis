@@ -833,9 +833,9 @@ class VisGridSource:
             averaging=t._averaging, detrend=t._detrend,
             stat_time_window=t._stat_time_window, stat_chan_window=t._stat_chan_window,
             baseline_order=t._baseline_order, baseline_combine=t._baseline_combine,
+            time_labels=getattr(t, "_time_labels", "utc"),
             headless=True, defer_initial_render=True)
         r._theme = getattr(t, "_theme", "dark")
-        r._time_labels = getattr(t, "_time_labels", "utc")
         r._corr_choice = getattr(t, "_corr_choice", "auto")
         if t._scaling_vmin is not None or t._scaling_vmax is not None:
             try:
@@ -871,9 +871,9 @@ class VisGridSource:
             color_mode=t._color_mode, avg_time=t._avg_time, avg_chan=t._avg_chan,
             averaging=t._averaging, detrend=t._detrend,
             stat_time_window=t._stat_time_window, stat_chan_window=t._stat_chan_window,
+            time_labels=getattr(t, "_time_labels", "utc"),
             enable_info_tool=False, headless=True, defer_initial_render=True)
         sc._theme = getattr(t, "_theme", "dark")
-        sc._time_labels = getattr(t, "_time_labels", "utc")
         if getattr(t, "_statistical_cmap", None):
             sc._statistical_cmap = t._statistical_cmap
         return sc

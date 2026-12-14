@@ -6438,6 +6438,11 @@ class VisibilityPlotter:
                 headless             = self._headless or grid,
                 cmap                 = raster_ramp,
                 max_cells            = _raster_max_cells,
+                # Given to the constructor, which draws the panel: set
+                # afterwards they missed the first draw (2026-12-14).
+                time_labels          = self._time_labels,
+                # A grid cell is labelled by its own value.
+                title_context_fn     = None if grid else self._title_context,
                 **({"scaling": c["scaling"]} if c["scaling"] else {}),
             )
             if c["vmin"] is not None or c["vmax"] is not None:
@@ -6445,8 +6450,6 @@ class VisibilityPlotter:
             # The panel's correlation choice ("auto", "parallel" or a
             # product), kept with it for the gear tab and Plot.
             r._corr_choice = c.get("raster_corr", "auto")
-            if not grid:                 # a grid cell is labelled by its own value
-                r._title_context_fn = self._title_context
             return r
 
         # One scatter layer per polarisation -- multi-layer compositing
@@ -6470,6 +6473,9 @@ class VisibilityPlotter:
                 avg_time             = c["scatter_avg_time"],
                 avg_chan             = c["scatter_avg_chan"],
                 uv_mirror            = c.get("scatter_uv_mirror", True),
+                # As for the raster: before the first draw (2026-12-14).
+                time_labels          = self._time_labels,
+                title_context_fn     = None if grid else self._title_context,
                 time_gaps            = c.get("time_gaps", "shown"),
                 freq_gaps            = c.get("freq_gaps", "shown"),
                 averaging            = c["averaging"],
@@ -6480,8 +6486,6 @@ class VisibilityPlotter:
                     "stat_chan_window": c["stat_chan_window"]}
                    if c.get("scatter_stat_own") else {}),
             )
-            if not grid:
-                sc._title_context_fn = self._title_context
             return sc
 
         # Construction order as before: A raster, A scatter, B scatter,
@@ -6591,13 +6595,14 @@ class VisibilityPlotter:
 
         self._all_panels = [obj for slot in self._slots
                             for obj in (slot.raster, slot.scatter)]
-        for _p in self._all_panels:
-            _p._time_labels = self._time_labels
-        # The grid's panel follows the theme and time labels too (its
-        # clones copy both), but is not one of the four.
+        # Time labels are not stamped here: the constructors take them
+        # (time_labels=, above), because a panel of the kind on screen is
+        # drawn inside its constructor -- stamped here, the attribute was
+        # right but the first draw was in UTC (2026-12-14).
+        # The grid's panel follows the theme too (its clones copy it, and
+        # the time labels), but is not one of the four.
         for _p in (self._grid_slot.raster, self._grid_slot.scatter):
             _p._theme = self._theme
-            _p._time_labels = self._time_labels
         self._flags.init_panels()
 
         # Part 6 (2026-09): scatter layers in "statistical" coloring use

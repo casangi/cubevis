@@ -176,13 +176,24 @@ Raster: `_flag_mask(ds)` computes the view lazily with dask
   identical reads) has a budget: `frame_cache_mb` /
   `CUBEVIS_VISPLOT_FRAME_CACHE_MB` (held to 85 % of RAM unless the value
   ends in `!`), else by host (`_frame_cache_budget`: 1/10 of RAM under
-  12 GiB, 40 % above, at most half of what is free and 32 GiB; compute
-  nodes 40 % of free up to 64 GiB).  **If frames do not fit, every flag /
+  12 GiB; above, with the floor on (`_floor_active`: a floor and a way to
+  measure free memory) half of RAM up to 48 GiB, without it 40 %, at most
+  half of what is free at start-up and 32 GiB; compute nodes at least 40 %
+  of free up to 64 GiB).  **If frames do not fit, every flag /
   redraw re-reads them** (logged, §5).  Independently, `_FrameCache.relieve`
   keeps `CUBEVIS_VISPLOT_MEMORY_FLOOR_MB` free (default 15 % of RAM, ≥ 2 GiB,
   ≤ 25 %): below it, before a read and before a put, it gives back LRU
   frames and caches nothing new (stats `floor_evictions`, `floor_skips`;
   one WARNING per episode).
+* Raster results are kept per backend (`XArrayReader.query_raster_cached`,
+  via `LocalVisibilityReader.query_raster`; `CUBEVIS_VISPLOT_RASTER_CACHE_MB`,
+  default 256).  Key: axes, quantity, correlation, `max_cells`, the
+  selection fingerprint (`baseline_combine` ignored when each cell is one
+  baseline), `cache_generation`, `pending_version` (must equal the
+  backend's installed version, else not kept) and `_cv_disk_epoch` (bumped,
+  and the cache cleared, by `commit_pending_flags` / `restore_flag_backup`).
+  **Anything new that changes a raster without changing one of these must
+  bump one of them.**
 * Single-dish stores (no `baseline_id`) cannot carry identity: detected
   before reading (`_cv_raw_unsupported`) and served by the legacy per-state
   cache.

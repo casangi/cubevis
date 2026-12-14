@@ -284,6 +284,7 @@ class TestBudgetDefaults:
 
     def test_a_garbage_environment_value_falls_back_to_the_default(self, monkeypatch):
         monkeypatch.setenv(rd.FRAME_CACHE_ENV, "lots")
+        monkeypatch.setattr(rd, "_floor_active", lambda: False)
         monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: 16 * 2 ** 30)
         monkeypatch.setattr(rd, "_available_memory_bytes", lambda: 14 * 2 ** 30)
         assert rd._default_frame_cache_bytes() == pytest.approx(6.4 * 2 ** 30, rel=1e-6)
@@ -321,10 +322,34 @@ class TestBudgetDefaults:
         (96, 80, 32),                   # ... 40 % of the 80 GiB free
     ])
     def test_default_follows_the_host(self, monkeypatch, phys_gib, free_gib, expected_gib):
+        """Without the memory floor (it is off, or free memory cannot be
+        measured): the conservative rules, capped by what is free."""
         monkeypatch.delenv(rd.FRAME_CACHE_ENV, raising=False)
         monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: int(phys_gib * 2 ** 30))
         monkeypatch.setattr(rd, "_available_memory_bytes", lambda: int(free_gib * 2 ** 30))
+        monkeypatch.setattr(rd, "_floor_active", lambda: False)
         assert rd._default_frame_cache_bytes() == pytest.approx(expected_gib * 2 ** 30, rel=1e-6)
+
+    @pytest.mark.parametrize("phys_gib,free_gib,expected_gib", [
+        (8, 4, 0.8),                    # small machine: still a tenth
+        (24, 7.9, 12),                  # Darrell's Mac: half, whatever is free at start-up
+        (24, 20, 12),
+        (128, 40, 48),                  # up to 48 GiB
+        (256, 200, 64),                 # a compute node: 40 % of free when that is more
+        (96, 50, 48),
+    ])
+    def test_default_with_the_memory_floor(self, monkeypatch, phys_gib, free_gib, expected_gib):
+        """2026-12-13: with the floor watching free memory all session, the
+        start-up cap from what is free goes, and the share rises to half."""
+        monkeypatch.delenv(rd.FRAME_CACHE_ENV, raising=False)
+        monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: int(phys_gib * 2 ** 30))
+        monkeypatch.setattr(rd, "_available_memory_bytes", lambda: int(free_gib * 2 ** 30))
+        monkeypatch.setattr(rd, "_floor_active", lambda: True)
+        assert rd._default_frame_cache_bytes() == pytest.approx(expected_gib * 2 ** 30, rel=1e-6)
+
+    def test_floor_off_means_the_conservative_default(self, monkeypatch):
+        monkeypatch.setenv(rd.MEMORY_FLOOR_ENV, "0")
+        assert rd._floor_active() is False
 
     def test_the_default_leaves_room_for_a_reads_transient_peak(self, monkeypatch):
         """A read peaks at ~4x its final frame; on a small machine the cache

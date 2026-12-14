@@ -76,7 +76,7 @@ TEMPLATE = '''\
 [data]
 # Named data sets the cases refer to.  A case whose data does not exist is
 # skipped (and says so).
-vlba  = "TL016B_subset.ms"                        # HRS-like: few antennas, long baselines
+vlba  = "tl016b_sub.ms"                           # HRS-like: few antennas, long baselines
 twhya = "sis14_twhya_calibrated_flagged.ms"       # ALMA; use one field (8 GB is not enough for all)
 ngvla = "ngvla_small.ms"                          # python make_ngvla_ms.py --size small ngvla_small.ms
 
@@ -441,9 +441,23 @@ def start_server(case_dir: Path, args: list[str], env_over: dict, run: dict):
     env["PYTHONPATH"] = os.pathsep.join(filter(None, [str(ROOT), env.get("PYTHONPATH")]))
     env.update(env_over)
     serve = Path(os.path.expanduser(run["serve"])) if run["serve"] else SERVE
-    cmd = [run["python"] or sys.executable, "-u", str(serve), *args]
+    # The page must open in the benchmark's browser, never the user's.
+    # BROWSER alone is not enough: on macOS a real tab opened (2026-12-13),
+    # and closing it ended the session.  So webbrowser.open itself is
+    # replaced, in the server, by writing the URL down; BROWSER stays set
+    # for the "no display" check on Linux.
+    launcher = (
+        "import runpy, sys, webbrowser\n"
+        "def _record(url, *a, **k):\n"
+        f"    open({str(url_file)!r}, 'w').write(url)\n"
+        "    return True\n"
+        "webbrowser.open = webbrowser.open_new = webbrowser.open_new_tab = _record\n"
+        "sys.argv = sys.argv[1:]\n"
+        "runpy.run_path(sys.argv[0], run_name='__main__')\n")
+    cmd = [run["python"] or sys.executable, "-u", "-c", launcher, str(serve), *args]
     log = open(case_dir / "serve.log", "w")
-    log.write("$ " + " ".join(shlex.quote(c) for c in cmd) + "\n\n")
+    shown = [c if c != launcher else "<launcher: webbrowser.open writes url.txt>" for c in cmd]
+    log.write("$ " + " ".join(shlex.quote(c) for c in shown) + "\n\n")
     log.flush()
     t0 = time.monotonic()
     proc = subprocess.Popen(cmd, cwd=case_dir, env=env, stdout=log, stderr=subprocess.STDOUT,
@@ -539,7 +553,9 @@ def run_case_once(case: dict, args: list[str], env_over: dict, run: dict, case_d
     proc, log, url, startup = start_server(case_dir, args, env_over, run)
     rec["startup"] = startup
     if proc is None:
-        rec["error"] = f"server did not serve its page in {startup:.0f} s (see serve.log)"
+        rec["error"] = (f"the server ended after {startup:.0f} s without serving its page "
+                        f"(see serve.log)" if startup < run["startup_timeout"] else
+                        f"the server did not serve its page in {startup:.0f} s (see serve.log)")
         rec.update(read_server_log(case_dir / "serve.log"))
         return rec
     browser = None
@@ -766,7 +782,13 @@ def main(argv=None) -> int:
         return 2
 
     stamp = datetime.now().strftime("%Y%m%d-%H%M%S")
+    # Absolute: the server runs in its case directory, and paths given to it
+    # (where to write the page's URL) must not depend on its cwd.  A
+    # relative outdir is relative to the setup file, like the data paths.
     base = Path(os.path.expanduser(run["outdir"]))
+    if not base.is_absolute():
+        base = cfg_path.parent / base
+    base = base.resolve()
     out = base / stamp
     out.mkdir(parents=True, exist_ok=True)
     (out / "setup.toml").write_text(cfg_path.read_text())
@@ -791,6 +813,8 @@ def main(argv=None) -> int:
                 print(f"{'ERROR' if r.get('error') else 'ok'}  startup {r.get('startup', 0):.1f}"
                       f"  load {r.get('load') or 0:.1f}  actions {acts_txt}"
                       f"  ({time.monotonic() - t0:.0f} s{mem})", flush=True)
+                if r.get("error"):                   # say why now, not only in the summary
+                    print("    " + str(r["error"]).strip().splitlines()[0][:300], flush=True)
                 # Written as it goes: a run stopped part way still has its results.
                 (out / "results.json").write_text(json.dumps(
                     {"stamp": stamp, "setup": str(cfg_path), "commit": commit, "run": run,

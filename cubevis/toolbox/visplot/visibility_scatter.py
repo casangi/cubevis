@@ -140,7 +140,16 @@ _DEFAULT_SCALING = "eq_hist"
 # redraw after every flag / undo), while the Level-2 round trip it was meant
 # to avoid costs ~0.3 s.  Remote now uses 1.0: panning and zooming out stay
 # local, zooming in re-queries.
-_REF_SCALE_LOCAL_DEFAULT  = 2.0
+#
+# 2026-12-13: local 2.0 -> 3.0.  A preset that changes the layout (stacked to
+# side by side) draws at the figure's old size and the browser then asks for
+# the new one; on the ngVLA-shaped benchmark MS the side-by-side scatter
+# needed 1.31x the detail a 2x reference holds, so that redraw re-binned
+# 88 M samples (3.4 s on a 24 GB Mac).  Locally the reference never leaves
+# the process: 3x costs 2.25x the cells (MB, not the GiB of the frames) and
+# a little binning time, and also keeps zooms up to 3x local.  Remote
+# stays at 1.0 for the transport cost measured above.
+_REF_SCALE_LOCAL_DEFAULT  = 3.0
 _REF_SCALE_REMOTE_DEFAULT = 1.0
 
 # Default color maps for successive layers
@@ -379,6 +388,18 @@ class ScatterLayer:
 # ---------------------------------------------------------------------------
 # VisibilityScatter
 # ---------------------------------------------------------------------------
+
+
+def _close(a, b) -> bool:
+    """Equal coordinates, allowing for a round trip through the browser."""
+    a, b = float(a), float(b)
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+
+
+def _same_view(last, now) -> bool:
+    """*last* (x0, x1, y0, y1, width, height, ...) shows *now*'s view."""
+    return all(_close(a, b) for a, b in zip(last[:4], now[:4])) and \
+        tuple(last[4:6]) == tuple(now[4:6])
 
 class VisibilityScatter(VisibilityPlot):
     """Multi-layer Datashader scatter plot for visibility data.
@@ -2111,7 +2132,20 @@ window.__cvSetBusy(false);
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
 
+        # The view just drawn, asked for again (2026-12-13): after a Plot
+        # the browser asks for one or two redraws of the view the Plot has
+        # just drawn, and on the ngVLA-shaped benchmark MS each re-binned
+        # 88 M samples (~3 s).  Any change that alters the image pushes a
+        # new one, so the last push is current when its view and size match.
+        last = getattr(self, "_last_push", None)
+        if last is not None and _same_view(last, (x0, x1, y0, y1, self._width, self._height)):
+            self._redraw_note = "same view as drawn, not redrawn"
+            self._current_viewport = (x0, x1, y0, y1)
+            return {"image": last[6], "x0": last[0], "x1": last[1],
+                    "y0": last[2], "y1": last[3]}
+
         if self._can_resample_locally(x0, x1, y0, y1):
+            self._redraw_note = "resampled locally"
             log.debug("_do_viewport_rerender: Level-1 local resample")
             self._current_viewport = (x0, x1, y0, y1)
             img32 = self._resample_and_composite(x0, x1, y0, y1)
@@ -2123,6 +2157,25 @@ window.__cvSetBusy(false);
             }
 
         log.debug("_do_viewport_rerender: Level-2 backend re-query")
+        if last is None:
+            self._redraw_note = "re-binned (nothing drawn yet)"
+        else:
+            diff = [n for n, a, b in zip(("x0", "x1", "y0", "y1", "width", "height"), last[:6],
+                                         (x0, x1, y0, y1, self._width, self._height))
+                    if not _close(a, b)]
+            why = ""
+            if self._color_mode == "local":
+                why = "local color mode"
+            else:
+                ref = next((r for r in self._layer_reference if r is not None), None)
+                try:
+                    why = _sr.level2_reason(
+                        ref, x0, x1, y0, y1, self._canvas_width, self._canvas_height,
+                        ref_covers_all_data=getattr(self, "_ref_full_extent", False))
+                except Exception:
+                    why = ""
+            self._redraw_note = ("re-binned (" + ", ".join(diff) + " changed"
+                                 + (f"; {why}" if why else "") + ")")
         self._current_viewport = (x0, x1, y0, y1)
         img32 = self._rerender(x_range=(x0, x1), y_range=(y0, y1))
         return {
@@ -3463,6 +3516,9 @@ window.__cvSetBusy(false);
                 spread_sparse(img32, float(self._width) / img32.shape[1])
         except Exception:                                   # display only
             log.debug("spread_sparse failed", exc_info=True)
+        # What the browser now shows, for _do_viewport_rerender to answer
+        # a request for exactly this view without drawing it again.
+        self._last_push = (x0, x1, y0, y1, self._width, self._height, img32)
         new_data = {
             "image": [img32],
             "x":     [x0],
@@ -3476,6 +3532,7 @@ window.__cvSetBusy(false);
             self._image_source.data = new_data
 
     _skip_ref_once = False
+    _redraw_current_view_on_resize = True
 
     def _prepare_stale_render(self, x0, x1, y0, y1) -> bool:
         """Zoomed in after a flag change: skip the full-extent re-read.

@@ -1522,8 +1522,18 @@ cache entirely (every call re-reads, exactly as before this feature)."""
 #   host, not a shared interactive one: 40 % of what is free, up to 64 GiB.
 #   What is free tells the two apart better than any setting would.
 #
-# The larger default is safe because of the floor below (2026-12-13): the
-# budget is the most the cache may hold, not what it holds whatever happens.
+# With the floor below (2026-12-13) -- free memory can be measured and the
+# floor is not turned off -- the default is half of memory, up to 48 GiB,
+# with no cap from what is free at start-up.  That cap read macOS badly:
+# on Darrell's 24 GB Mac it saw 7.9 GiB "free", gave the cache 4.0 GiB, and
+# the two 2.2 GiB frames of the ngVLA-shaped benchmark MS evicted each
+# other (a 25 % zoom took 8.8 s instead of 3.2 s), while the server then
+# grew to 9 GiB without free memory ever reaching the floor.  The floor
+# watches the whole session, not one moment at start-up; the budget is
+# the most the cache may hold, not what it holds whatever happens.  Without
+# the floor the rules above stand.
+_FRAME_CACHE_FRACTION_FLOOR = 0.50     # of physical memory, with the floor on
+_FRAME_CACHE_MAX_FLOOR = 48 << 30
 _FRAME_CACHE_FRACTION = 0.10           # small machines
 _FRAME_CACHE_SMALL_HOST = 12 << 30
 _FRAME_CACHE_FRACTION_LARGE = 0.40     # of physical memory
@@ -1609,19 +1619,27 @@ def _physical_memory_bytes() -> Optional[int]:
 def _default_frame_cache_bytes() -> int:
     """The cache budget: ``$CUBEVIS_VISPLOT_FRAME_CACHE_MB`` if set (held to
     85 % of physical memory unless it ends in ``!``), else by the host (see
-    the constants above): a tenth of memory under 12 GiB; 40 %, at most
-    half of what is free and 32 GiB, above; 40 % of what is free, up to
-    64 GiB, on a host with 48 GiB or more free.  Never under 256 MiB;
+    the constants above): a tenth of memory under 12 GiB; above, half of
+    memory up to 48 GiB when the memory floor is on, else 40 %, at most
+    half of what is free and 32 GiB; on a host with 48 GiB or more free,
+    at least 40 % of what is free, up to 64 GiB.  Never under 256 MiB;
     512 MiB when the memory size is unknown."""
     env = os.environ.get(FRAME_CACHE_ENV)
     if env is not None and env.strip():
         b = _set_frame_cache_bytes(env, FRAME_CACHE_ENV)
         if b is not None:
             return b
-    b, why = _frame_cache_budget(_physical_memory_bytes(), _available_memory_bytes())
+    b, why = _frame_cache_budget(_physical_memory_bytes(), _available_memory_bytes(),
+                                 floor_on=_floor_active())
     log.info("visplot frame cache: %.1f GiB (%s; %s=<MiB> to set it)",
              b / 2 ** 30, why, FRAME_CACHE_ENV)
     return b
+
+
+def _floor_active() -> bool:
+    """Whether the memory floor will protect this process: a floor is set
+    (not 0) and free memory can be measured here."""
+    return _memory_floor_bytes() > 0 and _free_memory_now() is not None
 
 
 def _set_frame_cache_bytes(value, source: str, phys: Optional[int] = None) -> Optional[int]:
@@ -1700,17 +1718,26 @@ def _free_memory_now() -> Optional[int]:
     return None
 
 
-def _frame_cache_budget(phys: Optional[int], avail: Optional[int]) -> tuple:
+def _frame_cache_budget(phys: Optional[int], avail: Optional[int],
+                        floor_on: bool = False) -> tuple:
     """``(bytes, reason)`` for a host with *phys* bytes of memory, *avail*
-    of them free now (either may be ``None``: unknown)."""
+    of them free now (either may be ``None``: unknown); *floor_on*: the
+    memory floor will protect the process (``_floor_active``)."""
     g = 2 ** 30
     if not phys:
         return _FRAME_CACHE_FALLBACK, "memory size unknown"
+    node = avail is not None and avail >= _FRAME_CACHE_NODE_FREE
+    node_b = min(_FRAME_CACHE_NODE_MAX, _FRAME_CACHE_NODE_SHARE * avail) if node else 0
     if phys < _FRAME_CACHE_SMALL_HOST:
         b = _FRAME_CACHE_FRACTION * phys
         why = f"a tenth of {phys / g:.0f} GiB"
-    elif avail is not None and avail >= _FRAME_CACHE_NODE_FREE:
-        b = min(_FRAME_CACHE_NODE_MAX, _FRAME_CACHE_NODE_SHARE * avail)
+    elif floor_on:
+        b = min(_FRAME_CACHE_MAX_FLOOR, _FRAME_CACHE_FRACTION_FLOOR * phys)
+        why = f"half of {phys / g:.0f} GiB; frames are given back if free memory runs low"
+        if node_b > b:
+            b, why = node_b, f"40 % of the {avail / g:.0f} GiB free on a large host"
+    elif node:
+        b = node_b
         why = f"40 % of the {avail / g:.0f} GiB free on a large host"
     else:
         b = min(_FRAME_CACHE_MAX_DEFAULT, _FRAME_CACHE_FRACTION_LARGE * phys)
@@ -1928,6 +1955,86 @@ _NOT_IN_RAW_KEY = ("flag_view", "avg_time", "avg_chan", "averaging")
 #: separately (``_FrameCache.get``), and ``uv_mirror``, applied to the
 #: frames at render time (uvcoverage slice 2).
 _NOT_IN_FINGERPRINT = ("cache_generation", "pending_version", "uv_mirror")
+
+
+# Phase timing for the "visplot timing: Plot handled" line (2026-12-13):
+# the backends add how long the parts of a scatter render took, in the
+# thread doing the render; the plotter collects them around each panel's
+# update.  Off (no list) unless a collector started it in this thread.
+_PHASES = threading.local()
+
+
+def phases_start() -> None:
+    _PHASES.items = []
+
+
+def phases_add(name: str, seconds: float) -> None:
+    items = getattr(_PHASES, "items", None)
+    if items is not None:
+        items.append((name, seconds))
+
+
+def phases_take() -> list:
+    items = getattr(_PHASES, "items", None)
+    _PHASES.items = None
+    return items or []
+
+
+RASTER_CACHE_ENV = "CUBEVIS_VISPLOT_RASTER_CACHE_MB"
+"""MiB of raster results kept per data set (default 256; 0: none)."""
+_RASTER_CACHE_DEFAULT_MB = 256
+
+
+def _raster_cache_limit() -> int:
+    env = (os.environ.get(RASTER_CACHE_ENV) or "").strip()
+    try:
+        mb = float(env) if env else _RASTER_CACHE_DEFAULT_MB
+    except ValueError:
+        mb = _RASTER_CACHE_DEFAULT_MB
+    return max(0, int(mb * (1 << 20)))
+
+
+def _columns_without(df: "pd.DataFrame", drop) -> "pd.DataFrame":
+    """*df* without the columns in *drop*, sharing the other columns'
+    data (``DataFrame.drop`` may copy them); a fresh 0..n-1 index."""
+    cols = [c for c in df.columns if c not in drop]
+    out = pd.DataFrame({c: df[c] for c in cols}, copy=False)   # keeps each column's dtype
+    if not isinstance(out.index, pd.RangeIndex) or out.index.start != 0 or out.index.step != 1:
+        out.reset_index(drop=True, inplace=True)
+    out.attrs.update(df.attrs)
+    return out
+
+
+def _rows_without(df: "pd.DataFrame", rows: np.ndarray, drop) -> "pd.DataFrame":
+    """Rows *rows* (positions) of *df*, without the columns in *drop*; a
+    fresh 0..n-1 index; each column's dtype kept."""
+    out = {}
+    for c in df.columns:
+        if c in drop:
+            continue
+        col = df[c]
+        if isinstance(col.dtype, np.dtype):
+            out[c] = np.take(col.to_numpy(copy=False), rows)
+        else:                                   # categorical, string, ...
+            out[c] = col.array.take(rows)
+    res = pd.DataFrame(out, copy=False)
+    res.attrs.update(df.attrs)
+    return res
+
+
+def _log_frame_read(xaxis, built: dict, seconds: float, hits: int) -> None:
+    """One INFO line per read of scatter frames (2026-12-13): with the
+    redraw lines it tells a re-read from a slow redraw.  *hits*: frames of
+    the same request found in the cache."""
+    try:
+        nbytes = sum(_frame_nbytes(df) for df in built.values())
+        rows = sum(len(df) for df in built.values())
+        ys = ", ".join(f"{getattr(a, 'name', a)} {p}" for a, p in built)
+    except Exception:
+        return
+    log.info("visplot timing: read %d scatter frame(s) vs %s (%s; %.0f MiB, %d rows) in %.2f s%s",
+             len(built), getattr(xaxis, "name", xaxis), ys, nbytes / 2 ** 20, rows, seconds,
+             f"; {hits} from the cache" if hits else "")
 
 
 def _selection_fingerprint(selection) -> Optional[tuple]:
@@ -3397,7 +3504,10 @@ class XArrayReader(abc.ABC):
         from ..flag_commit import commit
         from ..flag_model import FlagDelta
         objs = [d if isinstance(d, FlagDelta) else FlagDelta.from_dict(d) for d in deltas]
-        report = commit(self, objs, **options)
+        try:
+            report = commit(self, objs, **options)
+        finally:
+            self._forget_rasters()          # disk flags may have changed, even on failure
         self.set_pending_flags([], int(options.get("version", 0) or 0))
         return report
 
@@ -3409,7 +3519,10 @@ class XArrayReader(abc.ABC):
     def restore_flag_backup(self, backup_path: str) -> dict:
         """MSv4: undo a commit from its side-file backup."""
         from ..flag_commit import restore_backup
-        return restore_backup(self, backup_path)
+        try:
+            return restore_backup(self, backup_path)
+        finally:
+            self._forget_rasters()
 
     def evaluate_flag_request(self, request: dict) -> dict:
         """Resolve a box/filter flag request; see ``flag_engine.evaluate_request``."""
@@ -3672,6 +3785,85 @@ class XArrayReader(abc.ABC):
             return set(all_pairs)
         return (pairs(sel) & all_pairs) <= pairs(base)
 
+    # -- raster results (2026-12-13) ----------------------------------------
+    # A raster's result is a small grid (at most ``max_cells`` float64
+    # cells), but computing it reads the selection from the data.  Without
+    # this every view change re-read it: returning to radplot on the
+    # ngVLA-shaped benchmark MS (22 791 baselines) took 11 s of Python,
+    # ~8 s of it the Baseline x Time raster, though its scatter frames were
+    # cached.  Kept per backend, least recently used first, within
+    # ``RASTER_CACHE_ENV`` MiB.  Valid for one data generation (Reload), one
+    # pending-flag state (``SelectionSpec.pending_version``, which the flag
+    # controls bump with every change of the pending flags or the proposal)
+    # and one on-disk flag state (``_cv_disk_epoch``, bumped by a commit or
+    # a restore here).
+    def query_raster_cached(self, y_dim, x_dim, quantity, selection,
+                            polarization=None, max_cells: int = 2_000_000):
+        """``query_raster``, keeping results; same arguments and result.
+        The flag view must already be set (``flag_view``), as for
+        ``query_raster``; it is part of the selection and so of the key."""
+        limit = _raster_cache_limit()
+        keysel = selection
+        if (dataclasses.is_dataclass(selection) and hasattr(selection, "baseline_combine")
+                and (Axis.BASELINE in (y_dim, x_dim)
+                     or {y_dim, x_dim} == {Axis.ANTENNA1, Axis.ANTENNA2})):
+            # How a cell combines several baselines cannot matter when each
+            # cell is one baseline, and a preset that sets it ("max" for the
+            # all-baseline waterfall) leaves it set: without this, returning
+            # from waterfall-all to radplot missed (found on the ngVLA MS).
+            keysel = dataclasses.replace(
+                selection, baseline_combine=type(selection)().baseline_combine)
+        fp = _selection_fingerprint(keysel) if limit > 0 else None
+        sel_ver = int(getattr(selection, "pending_version", 0) or 0)
+        if fp is None or sel_ver != int(getattr(self, "_cv_pending_version", 0) or 0):
+            # not hashable, or the pending state installed here is not the
+            # one this selection was built for: compute, keep nothing
+            return self.query_raster(y_dim=y_dim, x_dim=x_dim, quantity=quantity,
+                                     selection=selection, polarization=polarization,
+                                     max_cells=max_cells)
+        key = (str(y_dim), str(x_dim), str(quantity), polarization, int(max_cells), fp,
+               int(getattr(selection, "cache_generation", 0) or 0), sel_ver,
+               getattr(self, "_cv_disk_epoch", 0))
+        lock = self.__dict__.setdefault("_cv_raster_lock", threading.Lock())
+        with lock:
+            cache = self.__dict__.setdefault("_cv_raster_cache", collections.OrderedDict())
+            hit = cache.get(key)
+            if hit is not None:
+                cache.move_to_end(key)
+        what = f"{getattr(y_dim, 'name', y_dim)} x {getattr(x_dim, 'name', x_dim)}"
+        if hit is not None:
+            agg, xr_, yr_, dec, _nb = hit
+            log.info("visplot timing: raster %s (%s %s) from the cache",
+                     what, getattr(quantity, "name", quantity), polarization or "")
+            return agg.copy(), xr_, yr_, dec
+        t0 = time.perf_counter()
+        agg, xr_, yr_, dec = self.query_raster(y_dim=y_dim, x_dim=x_dim, quantity=quantity,
+                                               selection=selection, polarization=polarization,
+                                               max_cells=max_cells)
+        log.info("visplot timing: read raster %s (%s %s) in %.2f s", what,
+                 getattr(quantity, "name", quantity), polarization or "",
+                 time.perf_counter() - t0)
+        try:
+            nb = int(agg.nbytes) + sum(int(c.nbytes) for c in agg.coords.values())
+        except Exception:
+            return agg, xr_, yr_, dec
+        if nb <= limit:
+            with lock:
+                cache[key] = (agg.copy(), xr_, yr_, dec, nb)
+                total = sum(v[4] for v in cache.values())
+                while total > limit and cache:
+                    _k, v = cache.popitem(last=False)
+                    total -= v[4]
+        return agg, xr_, yr_, dec
+
+    def _forget_rasters(self) -> None:
+        """On-disk flags changed: no kept raster is valid any more."""
+        self._cv_disk_epoch = getattr(self, "_cv_disk_epoch", 0) + 1
+        cache = self.__dict__.get("_cv_raster_cache")
+        if cache is not None:
+            with self.__dict__.setdefault("_cv_raster_lock", threading.Lock()):
+                cache.clear()
+
     def _frame_cache_obj(self) -> "_FrameCache":
         """The process-wide cache (see ``_global_frame_cache``)."""
         return _global_frame_cache()
@@ -3801,7 +3993,9 @@ class XArrayReader(abc.ABC):
                     out[k] = frame
             if missing:
                 cache.relieve()                 # room for the read's peak, if memory is low
+                t_read = time.perf_counter()
                 built = build(xaxis, missing, selection)
+                _log_frame_read(xaxis, built, time.perf_counter() - t_read, len(out))
                 for k, df in built.items():
                     ext = _frame_extent(df)
                     if ext is not None:
@@ -3942,8 +4136,10 @@ class XArrayReader(abc.ABC):
                 missing = [k for k in missing if k not in raw]
             if missing:
                 cache.relieve()                 # room for the read's peak, if memory is low
+                t_read = time.perf_counter()
                 with _FlagViewContext("none"):
                     built = self._query_columns_raw(xaxis, missing, selection)
+                _log_frame_read(xaxis, built, time.perf_counter() - t_read, len(raw))
                 if getattr(self, "_cv_raw_unsupported", False):
                     return None
                 for k, df in built.items():
@@ -4026,9 +4222,26 @@ class XArrayReader(abc.ABC):
                 continue
             df = raw[k]
             if len(df) and "__disk_flag" in df.columns:
-                keep = frame_keep_mask(self, df, k[1], view)
-                df = df.loc[keep].drop(columns=[c for c in RAW_HELPER_COLUMNS if c in df.columns])
-                df.reset_index(drop=True, inplace=True)
+                _t_m = time.perf_counter()
+                keep = np.asarray(frame_keep_mask(self, df, k[1], view), dtype=bool)
+                phases_add("flag mask", time.perf_counter() - _t_m)
+                _t_c = time.perf_counter()
+                if keep.all():
+                    # Nothing hidden in this view -- the usual case before
+                    # any flagging: the cached columns as they are, not a
+                    # copy of every row (2026-12-13; on the ngVLA-shaped
+                    # benchmark MS the copy was 2 x 2.2 GiB and seconds per
+                    # Plot).  Readers of a frame never change it in place
+                    # (cached frames are handed out as shallow copies too).
+                    df = _columns_without(df, RAW_HELPER_COLUMNS)
+                else:
+                    # Only the columns kept, by position (2026-12-13): the
+                    # boolean .loc copied the helper columns too and then
+                    # dropped them.  On 20 M synthetic rows 0.62 -> 0.20 s;
+                    # on the ngVLA-shaped benchmark MS (a 24 GB Mac) the
+                    # Plot's "frames" went 4.27 -> 3.47 s.
+                    df = _rows_without(df, np.flatnonzero(keep), RAW_HELPER_COLUMNS)
+                phases_add("flag copy", time.perf_counter() - _t_c)
             else:
                 df = df.drop(columns=[c for c in RAW_HELPER_COLUMNS if c in df.columns])
             if k[0] == _Axis_Z_SCORE():

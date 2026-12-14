@@ -5080,9 +5080,11 @@ class VisibilityPlotter:
         not fit, every redraw and flag operation re-reads them from the data
         (an INFO/WARNING line says so).  ``None`` (default): the
         ``CUBEVIS_VISPLOT_FRAME_CACHE_MB`` environment variable if set, else
-        by the host: a tenth of memory below 12 GiB; 40 %, at most half of
-        what is free and 32 GiB, above; on a host with 48 GiB or more free
-        (a compute node) 40 % of what is free, up to 64 GiB.  A budget set
+        by the host: a tenth of memory below 12 GiB; above, half of memory,
+        up to 48 GiB, where free memory can be watched (the floor below),
+        else 40 %, at most half of what is free and 32 GiB; on a host with
+        48 GiB or more free (a compute node) at least 40 % of what is free,
+        up to 64 GiB.  A budget set
         here or in the environment is held to 85 % of memory, with a
         warning (past memory a cache can only live in swap, and a system
         whose swap fills stops); the environment variable with a value
@@ -6249,7 +6251,7 @@ class VisibilityPlotter:
         # the plotter is closed (_while_open); Done and the theme do not
         # touch the data and keep working.
         guard = self._while_open
-        self._pipe["control"].register(self._ids["plot"], guard(self._handle_plot))
+        self._pipe["control"].register(self._ids["plot"], guard(self._handle_plot_timed))
         self._pipe["control"].register(self._ids["done"], self._handle_done)
         self._pipe["control"].register(self._ids["theme"], self._handle_theme)
         self._pipe["control"].register(self._ids["export"], guard(self._handle_export))
@@ -8786,6 +8788,50 @@ for (const dt of other.tools) {
             })
         return out
 
+    def _timed_phase(self, name, fn, *args, **kwargs):
+        """Call *fn*, adding its time (and the backend's phases inside it)
+        to the current Plot's breakdown, for the timing line."""
+        import time as _t
+        from .data import reader as _rd
+        _rd.phases_start()
+        t0 = _t.perf_counter()
+        try:
+            return fn(*args, **kwargs)
+        finally:
+            parts = _rd.phases_take()
+            phases = getattr(self, "_plot_phases", None)
+            if phases is not None:
+                phases.append((name, _t.perf_counter() - t0, parts))
+
+    async def _handle_plot_timed(self, msg, context=None):
+        """``_handle_plot`` with one ``visplot timing:`` line (2026-12-13):
+        the whole of a Plot, preset or step in Python, so a benchmark can
+        tell its time apart from the redraws that follow in the browser."""
+        import time as _t
+        t0 = _t.perf_counter()
+        self._plot_phases = []
+        try:
+            return await self._handle_plot(msg, context)
+        finally:
+            m = msg if isinstance(msg, dict) else {}
+            total = _t.perf_counter() - t0
+            parts = []
+            for name, secs, inner in self._plot_phases:
+                if secs < 0.05:
+                    continue
+                sub = {}
+                for n, v in inner:              # several layers: one figure per kind
+                    sub[n] = sub.get(n, 0.0) + v
+                detail = ", ".join(f"{n} {v:.2f}" for n, v in sub.items() if v >= 0.05)
+                parts.append(f"{name} {secs:.2f}" + (f" [{detail}]" if detail else ""))
+            rest = total - sum(secs for _n, secs, _i in self._plot_phases)
+            if parts:
+                parts.append(f"other {rest:.2f}")
+            self._plot_phases = None
+            log.info("visplot timing: %s handled in %.2f s%s",
+                     "Reload" if m.get("reload") else "Plot (or a preset or step)",
+                     total, (": " + "; ".join(parts)) if parts else "")
+
     async def _handle_plot(self, msg, context=None):
         """Plot ▶ (and Reload, presets, steppers).  In the Grid layout
         the grid's own panel (slot G, gridplot G3) takes the request's
@@ -9257,6 +9303,7 @@ for (const dt of other.tools) {
                         # each fully blocking the one shared event loop.
                         async with panel._render_lock:
                             await asyncio.to_thread(
+                                self._timed_phase, f"{slot.id} raster",
                                 panel.update_axes,
                                 y_dim        = y,
                                 x_dim        = x,
@@ -9297,7 +9344,8 @@ for (const dt of other.tools) {
                 # aggregation.  Always sent (like `image`), so the bar
                 # is right even on a press where the axes did not change
                 # but the data column or scaling did.
-                raster_colorbar_html = await asyncio.to_thread(panel._update_colorbar)
+                raster_colorbar_html = await asyncio.to_thread(
+                    self._timed_phase, f"{slot.id} raster colorbar", panel._update_colorbar)
                 panels_response[slot.id] = {
                     "kind":  "raster",
                     "colorbar_html": raster_colorbar_html,
@@ -9504,6 +9552,7 @@ for (const dt of other.tools) {
                         # branch above.
                         async with panel._render_lock:
                             await asyncio.to_thread(
+                                self._timed_phase, f"{slot.id} scatter",
                                 panel.update_axes, x_dim=x, layers=layers,
                                 detrend=s_det, stat_time_window=s_twin,
                                 stat_chan_window=s_cwin, avg_time=s_at,
@@ -9575,7 +9624,8 @@ for (const dt of other.tools) {
                     # client-side from "does the Div have text" plus
                     # the gear tab's selectors (info_panel.py).
                     "legend_html":   panel._legend_content.text,
-                    "colorbar_html": panel._update_colorbar(),
+                    "colorbar_html": self._timed_phase(f"{slot.id} scatter colorbar",
+                                                       panel._update_colorbar),
                     # One entry per layer (colormap_sync): see the raster
                     # branch.
                     "cmap":          self._cmap_states(panel),

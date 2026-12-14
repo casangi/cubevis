@@ -833,9 +833,11 @@ class _visplot:
         not fit, every redraw and flag operation re-reads them from the data
         (an INFO/WARNING line says so).  ``None`` (default): the
         ``CUBEVIS_VISPLOT_FRAME_CACHE_MB`` environment variable if set, else
-        by the host: a tenth of memory below 12 GiB; 40 %, at most half of
-        what is free and 32 GiB, above; on a host with 48 GiB or more free
-        (a compute node) 40 % of what is free, up to 64 GiB.  A budget set
+        by the host: a tenth of memory below 12 GiB; above, half of memory,
+        up to 48 GiB, where free memory can be watched (the floor below),
+        else 40 %, at most half of what is free and 32 GiB; on a host with
+        48 GiB or more free (a compute node) at least 40 % of what is free,
+        up to 64 GiB.  A budget set
         here or in the environment is held to 85 % of memory, with a
         warning (past memory a cache can only live in swap, and a system
         whose swap fills stops); the environment variable with a value

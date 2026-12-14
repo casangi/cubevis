@@ -59,6 +59,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace as _dc_replace
 from typing import Optional
 
+import time
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -70,6 +71,7 @@ try:
 except ImportError:
     HAS_DASK = False
 
+from . import reader as _reader_mod
 from .reader import (
     check_scatter_memory,
     expand_polarization,
@@ -1104,7 +1106,9 @@ class MSv2Backend(XArrayReader):
         all_keys = yaxes + [k for k in color_keys if k not in yaxes]
         # Part 6: frames come from the per-layer cache when this selection
         # was already read (a pan, zoom, recolor or export), else from disk.
+        _t_ph = time.perf_counter()
         dataframes = self._query_columns_cached(xaxis, all_keys, selection)
+        _reader_mod.phases_add("frames", time.perf_counter() - _t_ph)
         # uv coverage (uvcoverage slice 2): the mirror points (-u, -v),
         # appended after every cache -- the same visibilities drawn twice,
         # so extents, the canvas and the hover grid all follow.
@@ -1186,6 +1190,7 @@ class MSv2Backend(XArrayReader):
             dataframes, layers, x0, x1, y0, y1, width, height, x_step=x_step,
         )
 
+        _t_ph = time.perf_counter()
         rendered = tuple(
             _scatter_render.render_layer(
                 render_df, lyr,
@@ -1194,6 +1199,7 @@ class MSv2Backend(XArrayReader):
             )
             for lyr, render_df in zip(layers, render_dataframes)
         )
+        _reader_mod.phases_add("bin", time.perf_counter() - _t_ph)
 
         ref_canvas_width = ref_canvas_height = None
         if ref_scale is not None:
@@ -1215,6 +1221,7 @@ class MSv2Backend(XArrayReader):
             # handling on the client side -- see that side's own
             # needs_level2_requery, which already treats "no reference"
             # as "always re-query" for whichever layer lacks one.
+            _t_ph = time.perf_counter()
             rendered = tuple(
                 render if lyr.coloring == "statistical" else _dc_replace(
                     render,
@@ -1228,6 +1235,7 @@ class MSv2Backend(XArrayReader):
                 )
                 for lyr, render, render_df in zip(layers, rendered, render_dataframes)
             )
+            _reader_mod.phases_add("reference", time.perf_counter() - _t_ph)
 
         # Part 6 Slice 2 (2026-09): the per-antenna quantitative readout
         # (design doc §7.6, §7.10) -- computed once per eligible layer,

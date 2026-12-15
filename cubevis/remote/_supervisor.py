@@ -60,6 +60,7 @@ from cubevis.bokeh.transport import CommMgr
 from ._worker_transport import WorkerProcessTransport
 from ._async_dispatch import JobRegistry
 from ._bridge import request
+from . import _tasks
 
 logger = logging.getLogger(__name__)
 
@@ -90,13 +91,18 @@ class WorkerDelegate:
     execution context's worker subprocess: one pool entry."""
 
     def __init__(self, worker_mgr: CommMgr, comm, transport: WorkerProcessTransport,
-                 registry: JobRegistry, worker_module: str, config: Optional[Dict[str, Any]]):
+                 registry: JobRegistry, worker_module: str, config: Optional[Dict[str, Any]],
+                 run_task: Optional[asyncio.Task] = None, control_comm=None):
         self.worker_mgr = worker_mgr
         self.comm = comm
         self.transport = transport
         self.registry = registry
         self.worker_module = worker_module
         self.config = config
+        # The transport's read loop, kept and watched (RK-4).
+        self.run_task = run_task
+        # This context's own comm toward P_local (RK-2), on the pool's mgr.
+        self.control_comm = control_comm
 
 
 class WorkerDiedError(RuntimeError):
@@ -159,14 +165,36 @@ class ExecutionContextPool:
         self._register_handlers()
 
     def _register_handlers(self) -> None:
+        # "worker" is the control comm.  It keeps the per-context calls
+        # too, for a P_local from before RK-2 (it sends everything here).
         c = self._comm
         c.register("create_context", self._handle_create_context)
-        c.register("dispatch_fast", self._handle_dispatch_fast)
-        c.register("dispatch_async", self._handle_dispatch_async)
-        c.register("job_status", self._handle_job_status)
         c.register("shutdown_context", self._handle_shutdown_context)
         c.register("list_contexts", self._handle_list_contexts)
         c.register("supervisor_info", self._handle_supervisor_info)
+        self._register_context_handlers(c)
+
+    def _register_context_handlers(self, c) -> None:
+        c.register("dispatch_fast", self._handle_dispatch_fast)
+        c.register("dispatch_async", self._handle_dispatch_async)
+        c.register("job_status", self._handle_job_status)
+
+    @staticmethod
+    def context_comm_id(context_id: str) -> str:
+        """The comm a context's calls go on (RK-2, 2026-12).  One comm per
+        context, plus the control comm: the supervisor runs one request per
+        comm at a time (the comm's lock, held through the reply), so with
+        one comm a long call in one context held every other context's
+        calls -- and list_contexts, supervisor_info -- until it ended."""
+        return f"context:{context_id}"
+
+    def _drop_context_comm(self, delegate: "WorkerDelegate") -> None:
+        if delegate.control_comm is not None:
+            try:
+                self._mgr.close(delegate.control_comm)
+            except Exception:                            # noqa: BLE001
+                logger.debug("ExecutionContextPool: closing a context's comm failed",
+                             exc_info=True)
 
     def _get(self, context_id: str) -> WorkerDelegate:
         try:
@@ -204,7 +232,14 @@ class ExecutionContextPool:
         worker_mgr = CommMgr(role=CommMgr.ROLE_MIRROR, transport_type="remote_kernel")
         transport = WorkerProcessTransport(str(uuid4()), worker_module=worker_module)
         await worker_mgr.initialize(transport=transport)
-        asyncio.ensure_future(transport.run())
+        # Kept and watched (RK-4): a read loop that fails is logged with its
+        # exception instead of vanishing.  What waits on the worker is
+        # answered by relay(), which races every request against
+        # wait_exited() -- and run() now sets that however it ends (RK-3)
+        # -- with WorkerDiedError, which P_local recognises (a restart).
+        run_task = _tasks.watch_run(
+            transport.run(), owner=f"supervisor: worker pid={transport.pid}",
+            expected=lambda: transport._closing, quiet_return=True)
 
         comm = worker_mgr.open("worker")
         registry = JobRegistry(is_worker_alive=transport.is_connected)
@@ -216,21 +251,28 @@ class ExecutionContextPool:
         # this and returning immediately) is what guarantees ordering --
         # this is genuinely the *first* message the worker processes,
         # not merely the first one intended to be.
-        probe = WorkerDelegate(worker_mgr, comm, transport, registry, worker_module, config)
+        probe = WorkerDelegate(worker_mgr, comm, transport, registry, worker_module, config,
+                               run_task)
         configure_reply = await asyncio.wait_for(
             relay(probe, "configure", config or {}), timeout=_CONFIGURE_TIMEOUT
         )
 
         context_id = str(uuid4())
+        comm_id = self.context_comm_id(context_id)
+        context_comm = self._mgr.open(comm_id)
+        self._register_context_handlers(context_comm)
         self._contexts[context_id] = WorkerDelegate(
-            worker_mgr, comm, transport, registry, worker_module, config
+            worker_mgr, comm, transport, registry, worker_module, config, run_task,
+            control_comm=context_comm
         )
         logger.debug(
             f"ExecutionContextPool: created context_id={context_id} "
             f"pid={transport.pid} worker_module={worker_module!r} "
             f"register_function={configure_reply.get('register_function')!r}"
         )
-        return {"context_id": context_id, "pid": transport.pid}
+        # comm_id: where P_local sends this context's calls (RK-2); a
+        # P_local from before ignores it and uses the control comm.
+        return {"context_id": context_id, "pid": transport.pid, "comm_id": comm_id}
 
     async def _handle_dispatch_fast(self, msg):
         """Short commands: direct await, result returned inline. Only
@@ -255,6 +297,7 @@ class ExecutionContextPool:
         delegate = self._contexts.pop(context_id, None)
         if delegate is None:
             return {"closed": False, "error": f"unknown execution_context_id: {context_id!r}"}
+        self._drop_context_comm(delegate)
         await delegate.transport.close()
         return {"closed": True, "returncode": delegate.transport.returncode,
                 "context_id": context_id}
@@ -278,6 +321,7 @@ class ExecutionContextPool:
         results: Dict[str, Dict[str, Any]] = {}
         for context_id in list(self._contexts):
             delegate = self._contexts.pop(context_id)
+            self._drop_context_comm(delegate)
             await delegate.transport.close()
             results[context_id] = {
                 "closed": True,

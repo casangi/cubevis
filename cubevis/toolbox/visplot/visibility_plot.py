@@ -186,7 +186,7 @@ window.__cvSetBusy = window.__cvSetBusy || function(on) {
         let where = 'left:0;top:0;width:100vw;height:100vh;';
         try {
             const roots = (window.Bokeh && Bokeh.index)
-                ? Object.values(Bokeh.index).map(function(e) { return e.model_view || e; })
+                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
                 : [];
             let l = Infinity, t = Infinity, r = -Infinity, b = -Infinity;
             for (let i = 0; i < roots.length; i++) {
@@ -372,6 +372,18 @@ def _composite_flag_mask(img32: np.ndarray, mask: np.ndarray, rgba: tuple) -> np
     return img32
 
 
+def _gaps_closed(label: str, closed) -> str:
+    """*label* with "(gaps closed)" after the name and before any unit
+    ("Time (gaps closed) [s]"), when *closed* says the axis has its gaps
+    closed: the axis label keeps the name, drops the unit and adds the
+    date (PanelSpec.axis_label), so the note must sit in the name.
+    (Raster and scatter, #36.)"""
+    if not closed:
+        return label
+    i = label.find(" [")
+    return (label[:i] + " (gaps closed)" + label[i:]) if i >= 0 else label + " (gaps closed)"
+
+
 def _img_to_uint32(img) -> np.ndarray:
     """Convert a Datashader Image or PIL RGBA Image to a Bokeh uint32 array.
 
@@ -494,8 +506,9 @@ def wrap_title(text: str, limit: int = TITLE_WRAP_CHARS) -> str:
             break
         left, right = text[:j].rstrip(), text[j:].lstrip()
         if left and right:
-            # "vs" belongs with what follows it.
-            if left.endswith(" vs") or left == "vs":
+            # "vs" belongs with what follows it, and so does the dash
+            # before what the selection is narrowed to (_titled).
+            if left.endswith((" vs", "\u2014")) or left in ("vs", "\u2014"):
                 pass
             else:
                 score = max(len(left), len(right))
@@ -603,7 +616,8 @@ class VisibilityPlot(Model):
 
     # How a time axis is labelled: "utc" (time of day; the axis label
     # carries the date) or "elapsed" (from the first sample).  HRS A0,
-    # 2026-10-11.  Set per instance by the plotter (``time_labels=``).
+    # 2026-10-11.  Set per instance by the constructor's ``time_labels=``
+    # (the plotter passes its own); ``set_time_labels`` changes it later.
     _time_labels: str = "utc"
 
     def set_time_labels(self, mode: str) -> None:
@@ -628,6 +642,8 @@ class VisibilityPlot(Model):
         enable_flagging: bool = True,
         compact_toolbar: bool = True,
         defer_initial_render: bool = False,
+        time_labels: str = "utc",
+        title_context_fn=None,
         **kwargs,
     ) -> None:
         kwargs.setdefault("vr_id",         str(uuid4())[:8])
@@ -659,6 +675,20 @@ class VisibilityPlot(Model):
         self._width     = width
         self._height    = height
         self._title     = title   # None → subclass auto-generates
+        # What the selection has narrowed to one of (field, SPW, antenna or
+        # baseline), appended to a default title by _titled(): set by the
+        # plotter (VisibilityPlotter._title_context), None elsewhere.
+        #
+        # Both are constructor arguments (2026-12-14) because the panel
+        # renders and builds its figure inside this constructor: set as
+        # attributes afterwards (as the plotter used to), the first state
+        # push, tick spacing, axis labels and title were made without
+        # them -- a saved time_labels="elapsed" default came up with the
+        # switch on Elapsed but the plots in UTC.
+        self._title_context_fn = title_context_fn
+        if time_labels not in ("utc", "elapsed"):
+            raise ValueError(f"time_labels must be 'utc' or 'elapsed', not {time_labels!r}")
+        self._time_labels = time_labels
         self._enable_flagging = enable_flagging
         self._compact_toolbar = compact_toolbar
         self._defer_initial_render = defer_initial_render
@@ -772,6 +802,17 @@ class VisibilityPlot(Model):
         self._info_div: Optional[Div] = None
         self._legend_content: Optional[Div] = None
         self._colorbar_content: Optional[Div] = None
+        # The viewport (x0, x1, y0, y1) of the last pan/zoom re-render the
+        # browser asked for, i.e. what it shows; None at full extent.
+        # vispanel's export() draws this (2026-12-03): with no Bokeh server
+        # the browser's ranges never reach Python otherwise.
+        self._last_viewport: Optional[tuple] = None
+        # Called (no arguments, on the event loop) after each pan/zoom
+        # re-render; and the re-renders running in a worker thread now, so a
+        # caller drawing from the panel's state can wait for none (vispanel's
+        # companion picture, 2026-12-05).
+        self._on_rerendered = None
+        self._rerenders_in_flight = 0
         self._info_column = None
         self._layout   = None
 
@@ -800,6 +841,20 @@ class VisibilityPlot(Model):
     @abc.abstractmethod
     def _effective_title(self) -> str:
         """Return the figure title string (auto-generated or user-set)."""
+
+    def _titled(self, text: str) -> str:
+        """*text* (a default title, before wrap_title) followed by what
+        the selection is narrowed to, e.g. "  \u2014  1642+689, SPW 1,
+        DA41&DV01" (pre-preview feedback #24, debug-0003): PNGs saved
+        while stepping through fields, SPWs, antennas or baselines can
+        then be told apart, since the export has the titles but not the
+        status line.  The double spaces let wrap_title break there."""
+        fn = getattr(self, "_title_context_fn", None)
+        try:
+            ctx = fn() if fn else ""
+        except Exception:                   # a title must never break a render
+            ctx = ""
+        return f"{text}  \u2014  {ctx}" if ctx else text
 
     @abc.abstractmethod
     def _render(self, selection: "SelectionSpec", **kwargs) -> None:
@@ -1052,6 +1107,7 @@ class VisibilityPlot(Model):
         title : str | None
             New figure title.  ``None`` keeps or auto-generates.
         """
+        self._last_viewport = None        # a new render is drawn at full extent
         changed = False
         if y_dim is not None and y_dim != self._y_dim:
             self._y_dim = y_dim;  changed = True
@@ -1094,11 +1150,13 @@ class VisibilityPlot(Model):
         No args
             Full re-render with the existing selection.
         """
+        self._last_viewport = None        # a new render is drawn at full extent
         if new_selection is not None:
             self._render(new_selection)
         elif x_range is not None or y_range is not None:
             xr = x_range or self._x_range
             yr = y_range or self._y_range
+            self._last_viewport = (xr[0], xr[1], yr[0], yr[1])
             resp = self._do_viewport_rerender(xr[0], xr[1], yr[0], yr[1])
             self._image_source.data = {
                 "image": [resp["image"]],
@@ -1342,6 +1400,7 @@ class VisibilityPlot(Model):
         )
         # Client-side only (bokeh.models.Toolbar.autohide) — no server
         # round-trip, no JS beyond what Bokeh already generates for it.
+        self._fig.toolbar.logo = None
         self._fig.toolbar.autohide = self._compact_toolbar
         # A long default title comes back from _effective_title() on two
         # lines (wrap_title); show those a little smaller.
@@ -1362,14 +1421,14 @@ class VisibilityPlot(Model):
             args={"state": self._state_source,
                   "axis_key": "y_is_time", "t0_key": "y_t0",
                   "scale_key": "y_scale", "cat_key": "y_cat",
-                  "day_key": "y_day0"},
+                  "day_key": "y_day0", "runs_key": "y_runs"},
             code=TICK_FORMATTER_JS,
         )
         self._fig.xaxis.formatter = CustomJSTickFormatter(
             args={"state": self._state_source,
                   "axis_key": "x_is_time", "t0_key": "x_t0",
                   "scale_key": "x_scale", "cat_key": "x_cat",
-                  "day_key": "x_day0"},
+                  "day_key": "x_day0", "runs_key": "x_runs"},
             code=TICK_FORMATTER_JS,
         )
         # An axis drawn in whole positions (a raster's Baseline axis) has
@@ -1675,8 +1734,14 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
 }}, 300);
 """,
         )
-        self._fig.x_range.js_on_change("end", rerender_js)
-        self._fig.y_range.js_on_change("end", rerender_js)
+        # Start as well as end (issue #48): a box zoom dragged out to the
+        # right or top edge of the plot moves only the start, and with
+        # "end" alone it was never redrawn -- Python went on holding the
+        # previous view while the browser showed another.  A change of
+        # both arrives as two calls; the debounce above makes them one.
+        for rng in (self._fig.x_range, self._fig.y_range):
+            rng.js_on_change("start", rerender_js)
+            rng.js_on_change("end", rerender_js)
         self._fig.js_on_change("width", rerender_js)
         self._fig.js_on_change("height", rerender_js)
 
@@ -1729,9 +1794,18 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         import time as _t
         t0 = _t.perf_counter()
         stale = bool(getattr(self, "_flag_stale", False))
-        out = await asyncio.to_thread(self._handle_rerender, message)
-        log.info("visplot timing: %s redraw %.2f s%s", type(self).__name__.replace("Visibility", ""),
-                 _t.perf_counter() - t0, " (after a flag change)" if stale else "")
+        self._rerenders_in_flight += 1
+        self._redraw_note = ""
+        self._redraw_prefix = ""
+        try:
+            out = await asyncio.to_thread(self._handle_rerender, message)
+        finally:
+            self._rerenders_in_flight -= 1
+        note = getattr(self, "_redraw_prefix", "") + getattr(self, "_redraw_note", "")
+        log.info("visplot timing: %s redraw %.2f s%s%s", type(self).__name__.replace("Visibility", ""),
+                 _t.perf_counter() - t0, " (after a flag change)" if stale else "",
+                 f": {note}" if note else "")
+        self._notify_rerendered()
         return out
 
     async def _handle_rerender_async_unlogged(self, message: dict, context=None) -> dict:
@@ -1742,7 +1816,25 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         reconnected (2026-09-30).  The comm already serializes this panel's
         requests under its render lock, so there is no concurrent use of the
         panel's state."""
-        return await asyncio.to_thread(self._handle_rerender, message)
+        self._rerenders_in_flight += 1
+        try:
+            out = await asyncio.to_thread(self._handle_rerender, message)
+        finally:
+            self._rerenders_in_flight -= 1
+        self._notify_rerendered()
+        return out
+
+    def _notify_rerendered(self) -> None:
+        """After a pan/zoom re-render, on the event loop: ``_on_rerendered``
+        if one is set (vispanel's companion picture follows the view,
+        2026-12-05).  Its failure is logged, never the re-render's."""
+        cb = self._on_rerendered
+        if cb is None:
+            return
+        try:
+            cb()
+        except Exception:                                   # noqa: BLE001
+            log.warning("_on_rerendered failed", exc_info=True)
 
     def set_pixel_size(self, width, height) -> bool:
         """Render at *width* x *height* screen pixels from now on: the
@@ -1767,6 +1859,11 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
 
     def _handle_rerender(self, message: dict) -> dict:
         """Route pan/zoom rerender to subclass ``_do_viewport_rerender``."""
+        if self._flag_stale or getattr(self, "_overlays_stale", False):
+            # What is drawn must change though the view does not: the image
+            # last pushed for this view is out of date (the scatter answers
+            # a request for the view just drawn with it).
+            self._last_push = None
         resized = self.set_pixel_size(message.get("w"), message.get("h"))
         if message.get("size_only") and not resized:
             return {}          # the figure is the size it was drawn at
@@ -1774,6 +1871,27 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         x1 = float(message["x1"])
         y0 = float(message["y0"])
         y1 = float(message["y1"])
+        if message.get("size_only") and self._redraw_current_view_on_resize:
+            # A size change keeps the browser's view, so a size-only request
+            # names the view this panel drew last -- unless a Plot has drawn
+            # a new one since that the browser has not installed yet: a
+            # preset that changes the layout resizes the figure while its
+            # Plot is still running, and the request carries the previous
+            # view's ranges (on the ngVLA benchmark MS, a vs-CHANNEL range
+            # for a vs-UVDIST plot).  Drawing that range re-binned every
+            # sample for an image about to be replaced, and replaced the
+            # Plot's full-extent reference with one for the wrong range, so
+            # the redraw that follows re-binned again (2026-12-13, two
+            # ~3 s passes per preset change).  Draw the current view at the
+            # new size instead; the Plot's response then moves the browser
+            # to that view, and asks for what has just been drawn.
+            cur = getattr(self, "_current_viewport", None) or (
+                tuple(self._x_range) + tuple(self._y_range))
+            if not all(abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+                       for a, b in zip(cur, (x0, x1, y0, y1))):
+                x0, x1, y0, y1 = (float(v) for v in cur)
+                self._redraw_prefix = "size change during a Plot, drawn for its view: "
+        self._last_viewport = (x0, x1, y0, y1)
         if self._flag_stale and getattr(self, "_selection", None) is not None:
             # Pending flags changed since this panel's data were read: re-read
             # at full extent (rebuilding cached aggregates/references under
@@ -1787,6 +1905,11 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
             self._overlays_stale = False
             self._refresh_flag_overlays()
         return self._do_viewport_rerender(x0, x1, y0, y1)
+
+    #: Size-only redraws whose ranges are not the panel's current view are
+    #: drawn for the current view (see _handle_rerender).  The scatter only:
+    #: its redraws re-bin the samples; a raster's are cheap.
+    _redraw_current_view_on_resize = False
 
     def _refresh_flag_overlays(self) -> None:
         """Recompute whatever this panel caches for its flag overlays
@@ -2022,7 +2145,18 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
                     # narrower than one channel) would otherwise report
                     # this SPW as untouched even though the nearest
                     # channel is plainly the one under the cursor.
+                    #
+                    # Only for the SPW whose band holds the cell (2026-12-12,
+                    # uvcoverage slice 3): applied to every SPW, it added
+                    # the nearest channel of each OTHER window too -- a uv
+                    # point at a window's mean frequency (between two
+                    # channels) read as a range across all windows.
                     f_centre = (f_lo + f_hi) / 2.0
+                    w = abs(float(spw.channel_width_hz or 0.0))
+                    if freqs.size > 1 and not w:
+                        w = float(np.median(np.abs(np.diff(np.sort(freqs)))))
+                    if not (freqs.min() - w / 2 <= f_centre <= freqs.max() + w / 2):
+                        continue
                     nearest  = freqs[np.argmin(np.abs(freqs - f_centre))]
                     mask = freqs == nearest
                 if not mask.any():
@@ -2213,7 +2347,10 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
 
         scans = info.get("scan_names") or []
         if scans:
-            parts.append(f"<b>Scan:</b> {', '.join(scans)}")
+            # Sorted, ranges, at most five pieces (2026-11-18): see
+            # selection_text.format_scan_list.
+            from .selection_text import format_scan_list
+            parts.append(f"<b>Scan:</b> {format_scan_list(scans)}")
 
         pairs = info.get("antenna_pairs") or []
         if pairs:

@@ -49,6 +49,18 @@ CMAP = tuple(palettes.scatter_cmaps(theme="dark")[0])
 CAT = tuple(palettes.categorical_cmap(theme="dark"))
 
 
+@pytest.fixture(autouse=True)
+def _no_memory_floor():
+    """These tests count hits, misses and evictions exactly; the memory
+    floor (2026-12-13) would make them depend on what else the machine is
+    doing.  TestMemoryFloor tests the floor with caches of its own."""
+    cache = rd._global_frame_cache()
+    old = cache.floor
+    cache.floor = 0
+    yield
+    cache.floor = old
+
+
 def _ms_path() -> str:
     path = os.environ.get("MS", "sis14_twhya_calibrated_flagged.ms")
     if not os.path.isdir(path):
@@ -272,24 +284,72 @@ class TestBudgetDefaults:
 
     def test_a_garbage_environment_value_falls_back_to_the_default(self, monkeypatch):
         monkeypatch.setenv(rd.FRAME_CACHE_ENV, "lots")
+        monkeypatch.setattr(rd, "_floor_active", lambda: False)
         monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: 16 * 2 ** 30)
-        monkeypatch.setattr(rd, "_available_memory_bytes", lambda: 12 * 2 ** 30)
-        assert rd._default_frame_cache_bytes() == 4 * 2 ** 30
+        monkeypatch.setattr(rd, "_available_memory_bytes", lambda: 14 * 2 ** 30)
+        assert rd._default_frame_cache_bytes() == pytest.approx(6.4 * 2 ** 30, rel=1e-6)
+
+    def test_an_environment_value_past_85_percent_of_memory_is_lowered(self, monkeypatch, caplog):
+        """2026-12-13: a cache past physical memory lives in swap; on macOS a
+        full swap stops the whole system."""
+        monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: 24 * 2 ** 30)
+        monkeypatch.setenv(rd.FRAME_CACHE_ENV, str(36 * 1024))           # 150 % of 24 GiB
+        with caplog.at_level("WARNING", logger=rd.log.name):
+            b = rd._default_frame_cache_bytes()
+        assert b == int(0.85 * 24 * 2 ** 30)
+        assert "'!'" in caplog.text
+
+    def test_an_environment_value_ending_in_a_bang_is_taken_as_given(self, monkeypatch):
+        monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: 24 * 2 ** 30)
+        monkeypatch.setenv(rd.FRAME_CACHE_ENV, f"{36 * 1024}!")
+        assert rd._default_frame_cache_bytes() == 36 * 2 ** 30
+
+    def test_a_value_within_85_percent_is_kept(self, monkeypatch):
+        monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: 24 * 2 ** 30)
+        monkeypatch.setenv(rd.FRAME_CACHE_ENV, str(20 * 1024))
+        assert rd._default_frame_cache_bytes() == 20 * 2 ** 30
 
     @pytest.mark.parametrize("phys_gib,free_gib,expected_gib", [
         (1, 0.5, 0.25),                 # clamped up to the floor (256 MiB)
         (8, 4, 0.8),                    # small machine: a tenth of memory
-        (24, 16, 6),                    # a quarter of memory (Darrell's Mac)
-        (24, 8, 4),                     # ... at most half of what is free
-        (512, 40, 16),                  # a busy large host: up to 16 GiB
+        (24, 20, 9.6),                  # 40 % of memory (Darrell's Mac)
+        (24, 16, 8),                    # ... at most half of what is free
+        (24, 8, 4),
+        (128, 40, 20),                  # a busy large host: half of the 40 GiB free
+        (512, 47, 23.5),                # ... (under 48 GiB free: not a node)
+        (128, 47.9, 23.95),
         (256, 200, 64),                 # a compute node: 40 % of free, <= 64
         (96, 80, 32),                   # ... 40 % of the 80 GiB free
     ])
     def test_default_follows_the_host(self, monkeypatch, phys_gib, free_gib, expected_gib):
+        """Without the memory floor (it is off, or free memory cannot be
+        measured): the conservative rules, capped by what is free."""
         monkeypatch.delenv(rd.FRAME_CACHE_ENV, raising=False)
         monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: int(phys_gib * 2 ** 30))
         monkeypatch.setattr(rd, "_available_memory_bytes", lambda: int(free_gib * 2 ** 30))
+        monkeypatch.setattr(rd, "_floor_active", lambda: False)
         assert rd._default_frame_cache_bytes() == pytest.approx(expected_gib * 2 ** 30, rel=1e-6)
+
+    @pytest.mark.parametrize("phys_gib,free_gib,expected_gib", [
+        (8, 4, 0.8),                    # small machine: still a tenth
+        (24, 7.9, 12),                  # Darrell's Mac: half, whatever is free at start-up
+        (24, 20, 12),
+        (128, 40, 48),                  # up to 48 GiB
+        (256, 200, 64),                 # a compute node: 40 % of free when that is more
+        (96, 50, 48),
+    ])
+    def test_default_with_the_memory_floor(self, monkeypatch, phys_gib, free_gib, expected_gib):
+        """2026-12-13: with the floor watching free memory all session, the
+        start-up cap from what is free goes, and the share rises to half."""
+        monkeypatch.delenv(rd.FRAME_CACHE_ENV, raising=False)
+        monkeypatch.setattr(rd, "_physical_memory_bytes", lambda: int(phys_gib * 2 ** 30))
+        monkeypatch.setattr(rd, "_available_memory_bytes", lambda: int(free_gib * 2 ** 30))
+        monkeypatch.setattr(rd, "_floor_active", lambda: True)
+        assert rd._default_frame_cache_bytes() == pytest.approx(expected_gib * 2 ** 30, rel=1e-6)
+
+    def test_floor_off_means_the_conservative_default(self, monkeypatch):
+        monkeypatch.setenv(rd.MEMORY_FLOOR_ENV, "0")
+        assert rd._floor_active() is False
 
     def test_the_default_leaves_room_for_a_reads_transient_peak(self, monkeypatch):
         """A read peaks at ~4x its final frame; on a small machine the cache
@@ -447,6 +507,84 @@ class TestSharedBudget:
         assert len(be2.reads) == 1 and be2.frame_cache_stats()["entries"] == 0
 
 
+class TestMemoryFloor:
+    """2026-12-13: whatever its budget, the cache leaves free memory alone --
+    below the floor it gives back frames and keeps no new ones."""
+
+    def _frame(self, n=1000):
+        return pd.DataFrame({"x": np.zeros(n), "y": np.zeros(n)})
+
+    def _cache(self, frames=10, floor=1000, free=None):
+        one = rd._frame_nbytes(self._frame())
+        box = {"free": 10 ** 9 if free is None else free}
+        c = rd._FrameCache(frames * one, floor=floor, free_memory=lambda: box["free"])
+        return c, one, box
+
+    def test_with_memory_free_nothing_changes(self):
+        c, one, _ = self._cache()
+        for i in range(5):
+            assert c.put(i, 0, self._frame())
+        assert c.stats()["entries"] == 5 and c.floor_evictions == 0 and c.floor_skips == 0
+
+    def test_under_the_floor_frames_are_given_back_oldest_first(self):
+        c, one, box = self._cache(floor=10 * 2 ** 20)
+        for i in range(5):
+            c.put(i, 0, self._frame())
+        box["free"] = 10 * 2 ** 20 - int(2.5 * one)        # short by 2.5 frames
+        assert c.relieve() > 0
+        assert c.floor_evictions == 3                       # enough to cover it
+        assert c.get(0, 0) is None and c.get(2, 0) is None and c.get(3, 0) is not None
+
+    def test_under_the_floor_a_new_frame_is_not_kept(self):
+        c, one, box = self._cache(floor=10 * 2 ** 20, free=0)
+        assert c.put("new", 0, self._frame()) is False
+        assert c.get("new", 0) is None and c.floor_skips == 1
+
+    def test_caching_resumes_when_memory_is_free_again(self, caplog):
+        c, one, box = self._cache(floor=10 * 2 ** 20, free=0)
+        with caplog.at_level("INFO", logger=rd.log.name):
+            c.put("a", 0, self._frame())
+            c.put("b", 0, self._frame())
+            box["free"] = 10 ** 9
+            assert c.put("c", 0, self._frame())
+        assert caplog.text.count("memory is low") == 1      # once per episode
+        assert "caching resumes" in caplog.text
+
+    def test_no_floor_or_no_measurement_means_no_relief(self):
+        c, one, box = self._cache(floor=0, free=0)
+        assert c.put("a", 0, self._frame()) and c.relieve() == 0
+        c2 = rd._FrameCache(10 * one, floor=10 * 2 ** 20, free_memory=lambda: None)
+        assert c2.put("a", 0, self._frame()) and c2.relieve() == 0
+
+    def test_an_oversize_frame_is_refused_for_size_not_counted_as_a_floor_skip(self):
+        c, one, box = self._cache(frames=2, floor=10 * 2 ** 20, free=0)
+        assert c.put("huge", 0, self._frame(100000)) is False
+        assert c.floor_skips == 0
+
+    @pytest.mark.parametrize("phys_gib,floor_gib", [
+        (4, 1),            # at most a quarter of memory
+        (8, 2),            # at least 2 GiB
+        (24, 3.6),         # 15 %
+        (256, 38.4),
+    ])
+    def test_the_default_floor(self, monkeypatch, phys_gib, floor_gib):
+        monkeypatch.delenv(rd.MEMORY_FLOOR_ENV, raising=False)
+        assert rd._memory_floor_bytes(int(phys_gib * 2 ** 30)) == pytest.approx(
+            floor_gib * 2 ** 30, rel=1e-6)
+
+    def test_the_floor_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv(rd.MEMORY_FLOOR_ENV, "512")
+        assert rd._memory_floor_bytes(24 * 2 ** 30) == 512 * 2 ** 20
+        monkeypatch.setenv(rd.MEMORY_FLOOR_ENV, "0")
+        assert rd._memory_floor_bytes(24 * 2 ** 30) == 0
+
+    def test_free_memory_can_be_measured_here(self):
+        """On the machine running the tests: Linux MemAvailable, psutil, or
+        macOS kern.memorystatus_level.  None would silently disable the floor."""
+        free = rd._free_memory_now()
+        assert free is not None and 0 < free <= (rd._physical_memory_bytes() or free)
+
+
 class TestFrameCacheUnit:
     """The LRU on its own, with synthetic frames."""
 
@@ -492,6 +630,45 @@ class TestFrameCacheUnit:
         assert c.stats()["entries"] == 3 and c.bytes == 3 * one
         assert c.count_token("a") == 0 and c.count_token("b") == 3
         assert c.drop_token("nobody") == 0
+
+    # -- a grid's rows held in memory count in the cache (2026-11-17) --------
+
+    def test_a_reservation_evicts_frames_and_may_overflow_by_the_share(self):
+        one = rd._frame_nbytes(self._frame())
+        c = rd._FrameCache(10 * one, overflow=0.25)
+        for i in range(10):
+            c.put(("f", i), 0, self._frame())
+        assert c.frame_budget() == 10 * one and c.reserve_limit("g") == int(12.5 * one)
+        assert not c.reserve("g", 13 * one)                     # over size + 25 %
+        assert c.reserved_bytes == 0 and c.stats()["entries"] == 10
+        assert c.reserve("g", 8 * one)
+        # frames + rows stay within 12.5 frames: 4 frames left
+        assert c.frame_budget() == int(12.5 * one) - 8 * one
+        assert c.bytes + c.reserved_bytes <= int(12.5 * one)
+        assert c.stats()["entries"] == 4
+        c.release("g")
+        assert c.frame_budget() == 10 * one and c.reserved_bytes == 0
+
+    def test_a_small_reservation_leaves_the_frames_their_size(self):
+        one = rd._frame_nbytes(self._frame())
+        c = rd._FrameCache(10 * one, overflow=0.25)
+        assert c.reserve("g", 2 * one)
+        assert c.frame_budget() == 10 * one                    # within the overflow
+
+    def test_reservations_share_the_overflow(self):
+        one = rd._frame_nbytes(self._frame())
+        c = rd._FrameCache(10 * one, overflow=0.0)
+        assert c.reserve("a", 6 * one)
+        assert c.reserve_limit("b") == 4 * one and not c.reserve("b", 5 * one)
+        assert c.reserve("a", 9 * one)                          # replaces a's own
+        c.try_drop_token("a")
+        assert c.reserved_bytes == 0
+
+    def test_the_overflow_from_the_environment(self, monkeypatch):
+        monkeypatch.setenv(rd.GRID_OVERFLOW_ENV, "50")
+        assert rd._FrameCache(100).overflow == 0.5
+        monkeypatch.setenv(rd.GRID_OVERFLOW_ENV, "lots")
+        assert rd._FrameCache(100).overflow == rd._GRID_OVERFLOW_DEFAULT
 
 
 # ---------------------------------------------------------------------------
@@ -552,8 +729,12 @@ def plotter():
     # ~2.4 GB ambient default on the machine this was diagnosed on.
     from cubevis.toolbox.visplot.data import reader as rd
     rd._GLOBAL_FRAME_CACHE = rd._FrameCache(4096 * 2 ** 20)
-    return VisibilityPlotter(ms=_ms_path(), backend="auto", field="3c279",
-                             correlation="XX,YY", layout="side")
+    # Closed at the end of the module, so its data and cache go with it
+    # (2026-12-11: left open, they stayed for the rest of the run).
+    vp = VisibilityPlotter(ms=_ms_path(), backend="auto", field="3c279",
+                           correlation="XX,YY", layout="side")
+    yield vp
+    vp.close()
 
 
 def _run(coro):

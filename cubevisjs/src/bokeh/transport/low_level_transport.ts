@@ -94,6 +94,24 @@ export interface TransportBase {
  *     await transport.connect()  // Performs handshake
  *     await transport.run()      // Runs until connection closes
  */
+// WebSocket close code Python uses for a page another page has taken the
+// session from: SUPERSEDED_CLOSE_CODE in cubevis/bokeh/transport/_comm_mgr.py.
+export const SUPERSEDED_CLOSE_CODE = 4001
+// WebSocket close code for a page that belongs to a different session:
+// REFUSED_CLOSE_CODE in cubevis/bokeh/transport/_low_level_transport.py.
+// Python sends `__refused__` first; either one stops this page reconnecting.
+export const REFUSED_CLOSE_CODE = 4002
+// Python ended the session (2026-12-04): ENDED_CLOSE_CODE in
+// cubevis/bokeh/transport/_low_level_transport.py, after an `__ended__`
+// message.  1001 (going away) is what its server sends every open socket
+// when it shuts down (websockets' Server.close: a Done, Ctrl-C, the task
+// returning), so it means the same when Python sends it.
+export const ENDED_CLOSE_CODE = 4003
+// A connection attempt that fails this soon, before the socket opened, was
+// refused (connect(), 2026-12-05).
+export const REFUSED_WITHIN_MS = 1000
+const GOING_AWAY = 1001
+
 export class WebSocketTransport implements TransportBase {
     private websocket?: WebSocket
     private onMessageCallback?: (msg: any) => void
@@ -116,12 +134,29 @@ export class WebSocketTransport implements TransportBase {
     private heartbeatTimer?: number
     private pongTimer?: number
     private heartbeatSeq: number = 0
+    // Missed pongs in a row (HB-1): while a request awaits its reply, Python
+    // may be busy in a handler that holds its event loop, which also holds
+    // its pongs.  Then the socket is declared dead only after
+    // MISSED_PONGS_WHILE_BUSY misses in a row (about 23 s after a wake probe,
+    // instead of 3 s); with nothing in flight, after one, as before.
+    private missedPongs: number = 0
+    private static readonly MISSED_PONGS_WHILE_BUSY = 3
+    // Frames received from Python, of any kind (pongs included): the CommMgr
+    // re-ask's evidence that Python is alive (REASK_LIVENESS_TICKS).
+    liveness: number = 0
     private runResolve?: () => void
     private wakeListenersAttached: boolean = false
+    // Set on pagehide: a 1001 then is this page leaving, not Python
+    // ending the session (onclose, 2026-12-04).
+    private pageLeaving: boolean = false
 
     constructor(
         private comm_mgr: CommMgr,
-        private address: [string, number]
+        private address: [string, number],
+        // True when the page is taking the session back on purpose ("Use
+        // this tab"); sent in the handshake.  An automatic reconnect of a
+        // page another tab has superseded is turned away by Python.
+        private claim: boolean = false
     ) { }
     
     setMessageCallback(callback: (msg: any) => void): void {
@@ -130,7 +165,12 @@ export class WebSocketTransport implements TransportBase {
     
     async connect(): Promise<void> {
         const [host, port] = this.address
-        const ws_address = `ws://${host}:${port}`
+        // WS-6: a page served over https may only open wss:// (a ws:// socket
+        // is blocked as mixed content).  The Python side serves plain ws, so
+        // an https page needs a proxy that terminates TLS in front of it;
+        // file:// and http:// pages keep ws://.
+        const scheme = (typeof window !== 'undefined' && window.location?.protocol === 'https:') ? 'wss' : 'ws'
+        const ws_address = `${scheme}://${host}:${port}`
         
         return new Promise((resolve, reject) => {
             if (this.websocket !== undefined) {
@@ -146,10 +186,21 @@ export class WebSocketTransport implements TransportBase {
 
             this.websocket = new WebSocket(ws_address)
             this.websocket.binaryType = "arraybuffer"
+            const started = Date.now()
 
             const onConnectError = (e: Event) => {
                 console.error('WebSocket error encountered:', e)
-                settleReject(new Error('WebSocket connection failed'))
+                const err: any = new Error('WebSocket connection failed')
+                // Refused (2026-12-05): an error before the socket opened,
+                // within REFUSED_WITHIN_MS.  On 127.0.0.1 that means nothing
+                // listens on the port -- the Python is gone.  A Python that is
+                // alive but busy (its loop blocked) still listens: the attempt
+                // stays pending until connectTimeoutMs and is not refused, and
+                // loopback does not go over the network.  Measured from a
+                // file:// tab: nothing listening fails in 3-7 ms; a blocked
+                // loop or an unanswered handshake is still pending at 8 s.
+                err.refused = !this.connected && (Date.now() - started) < REFUSED_WITHIN_MS
+                settleReject(err)
             }
             this.websocket.addEventListener("error", onConnectError)
 
@@ -199,6 +250,7 @@ export class WebSocketTransport implements TransportBase {
             this.heartbeatTimer = undefined
         }
         this.clearPongTimer()
+        this.missedPongs = 0
     }
 
     private clearPongTimer(): void {
@@ -226,14 +278,29 @@ export class WebSocketTransport implements TransportBase {
 
         this.clearPongTimer()
         this.pongTimer = window.setTimeout(
-            () => this.declareDead(`no __pong__ within ${timeoutMs}ms`),
+            () => this.missedPong(timeoutMs),
             timeoutMs
         )
+    }
+
+    private missedPong(timeoutMs: number): void {
+        this.pongTimer = undefined
+        this.missedPongs += 1
+        const busy = this.comm_mgr.awaitingReply() > 0
+        if (busy && this.missedPongs < WebSocketTransport.MISSED_PONGS_WHILE_BUSY) {
+            console.debug(`No __pong__ within ${timeoutMs}ms while a request is in flight ` +
+                          `(${this.missedPongs} in a row); Python may be busy, pinging again`)
+            this.sendPing(this.heartbeatTimeoutMs)
+            return
+        }
+        this.declareDead(`no __pong__ within ${timeoutMs}ms` +
+                         (this.missedPongs > 1 ? ` (${this.missedPongs} in a row)` : ''))
     }
 
     /** Any inbound traffic proves the socket is alive. */
     private notePong(): void {
         this.clearPongTimer()
+        this.missedPongs = 0
     }
 
     /**
@@ -325,20 +392,23 @@ export class WebSocketTransport implements TransportBase {
         // can land as 1006 and be misread as a suspend, which means waiting
         // indefinitely instead of shutting down. An explicit goodbye sent
         // ahead of the close frame removes that failure mode.
+        //
+        // pagehide only (transport review WS-4).  Until 2026-11-23 it was
+        // also sent from beforeunload, which can be cancelled ("Leave
+        // site?" -> Stay, or a link that turns out to be a download): Python
+        // then took a later abrupt drop (sleep, network) for a deliberate
+        // close and ended the session after its 3 s grace.  pagehide is not
+        // cancellable, and comes after beforeunload, so the goodbye is the
+        // last thing a departing page sends.  Python also forgets a goodbye
+        // when anything follows it, which covers older pages.
         window.addEventListener("pagehide", this.sendGoodbye)
-        window.addEventListener("beforeunload", this.sendGoodbye)
     }
 
-    private goodbyeSent: boolean = false
-
     private sendGoodbye = (): void => {
-        if (this.goodbyeSent) {
-            return   // pagehide and beforeunload both fire; only send once
-        }
+        this.pageLeaving = true
         if (!this.websocket || this.websocket.readyState !== WebSocket.OPEN) {
             return
         }
-        this.goodbyeSent = true
         try {
             // Must be synchronous -- the page is being torn down and there is
             // no opportunity to await anything.
@@ -358,7 +428,6 @@ export class WebSocketTransport implements TransportBase {
         window.removeEventListener("pageshow", this.probeConnection)
         document.removeEventListener("visibilitychange", this.onVisibilityChange)
         window.removeEventListener("pagehide", this.sendGoodbye)
-        window.removeEventListener("beforeunload", this.sendGoodbye)
     }
     
     /**
@@ -396,6 +465,15 @@ export class WebSocketTransport implements TransportBase {
                             
                             settled = true
                             resolve()
+                        } else if (data.type === '__refused__') {
+                            // This page belongs to another session (WS-2):
+                            // a newer process has this port.  Stop for good.
+                            if (this.websocket) {
+                                this.websocket.removeEventListener('message', initHandler)
+                            }
+                            settled = true
+                            this.comm_mgr.onRefused(String(data.reason ?? ''))
+                            reject(new Error('WebSocket handshake refused: ' + (data.reason ?? '')))
                         } else if (data.type === 'warning') {
                             console.warn('Backend warning:', data.message)
                             // Don't resolve yet — wait for 'initialized'
@@ -420,9 +498,10 @@ export class WebSocketTransport implements TransportBase {
             this.send({
                 id: 'initialize',
                 direction: 'j2p',
-                frontend_id: appContext?.frontend_id || null,
+                frontend_id: appContext?.frontend_id || this.comm_mgr.pageId,
                 backend_id: appContext?.backend_id || null,
-                comm_mgr_id: this.comm_mgr.comm_mgr_id
+                comm_mgr_id: this.comm_mgr.comm_mgr_id,
+                claim: this.claim
             })
             
             // Timeout after 5 seconds
@@ -463,11 +542,26 @@ export class WebSocketTransport implements TransportBase {
                 if (typeof event.data === 'string' || event.data instanceof String) {
                     try {
                         const data = deserialize(event.data as string)
+                        this.liveness += 1
 
                         // Transport-level keepalive reply. Handled here and
                         // never surfaced to the application callback.
                         if (data && data.type === "__pong__") {
                             this.notePong()
+                            return
+                        }
+
+                        // Another page has the session (WS-2).  The close
+                        // that follows (SUPERSEDED_CLOSE_CODE) says the same;
+                        // either one is enough.
+                        if (data && data.type === "__superseded__") {
+                            this.comm_mgr.onSuperseded()
+                            return
+                        }
+                        // Python ended the session; the close that follows
+                        // (ENDED_CLOSE_CODE) says the same.
+                        if (data && data.type === "__ended__") {
+                            this.comm_mgr.onEnded(String(data.reason ?? ''))
                             return
                         }
 
@@ -494,6 +588,14 @@ export class WebSocketTransport implements TransportBase {
                 this.stopHeartbeat()
                 this.connected = false
                 this.initialized = false
+                if (event.code === SUPERSEDED_CLOSE_CODE) {
+                    this.comm_mgr.onSuperseded()
+                } else if (event.code === REFUSED_CLOSE_CODE) {
+                    this.comm_mgr.onRefused(event.reason)
+                } else if (event.code === ENDED_CLOSE_CODE ||
+                           (event.code === GOING_AWAY && !this.pageLeaving)) {
+                    this.comm_mgr.onEnded(event.reason || (event.code === GOING_AWAY ? "server closed" : ""))
+                }
                 this.finishRun()
             }
 
@@ -555,19 +657,34 @@ export class CommsTransport implements TransportBase {
     private isOpen: boolean = false
     private onMessageCallback?: (msg: any) => void
     private shouldRun: boolean = true
+    // Resolves run() (JC-4: was a 100 ms poll).
+    private stopRun?: () => void
     
     constructor(private comm_mgr: CommMgr) {
         this.targetName = `comm_${comm_mgr.comm_mgr_id}`
+    }
+
+    /**
+     * Tell Python this page's CommMgr is ready on its comm.  Python sends its
+     * own requests on the comm of the page that last did so, and replies on
+     * the comm the request came on (transport review JC-1).
+     */
+    private sendHandshake(): void {
+        this.comm.send({
+            type: 'cubevis_message',
+            comm_mgr_id: this.comm_mgr.comm_mgr_id,
+            data: serialize({
+                type: 'comm_opened',
+                comm_mgr_id: this.comm_mgr.comm_mgr_id,
+                frontend_ready: true
+            })
+        })
     }
     
     setMessageCallback(callback: (msg: any) => void): void {
         this.onMessageCallback = callback
     }
     
-    private getAppContext(): any {
-        return find.context(this.comm_mgr)
-    }
-
     async connect(): Promise<void> {
 
         try {
@@ -603,20 +720,7 @@ export class CommsTransport implements TransportBase {
             this.isOpen = true
 
             // Send explicit handshake so the backend knows we're ready
-            const envelope = {
-                type: 'cubevis_message',
-                comm_mgr_id: this.comm_mgr.comm_mgr_id,
-                data: serialize({
-                    type: 'comm_opened',
-                    comm_mgr_id: this.comm_mgr.comm_mgr_id,
-                    frontend_ready: true
-                })
-            }
-
-            console.group( '------------------------------connect------------------------------' )
-            console.log( this.getAppContext( ) )
-            console.groupEnd( )
-            this.comm.send(envelope)
+            this.sendHandshake()
 
         } catch (e) {
             console.error("Error initializing Comms:", e)
@@ -627,9 +731,8 @@ export class CommsTransport implements TransportBase {
     async run(): Promise<void> {
 
         // Keep alive until shutdown
-        while (this.shouldRun && this.isOpen) {
-            await new Promise(resolve => setTimeout(resolve, 100))
-        }
+        if (!this.shouldRun || !this.isOpen) return
+        await new Promise<void>(resolve => { this.stopRun = resolve })
 
     }
     
@@ -650,12 +753,31 @@ export class CommsTransport implements TransportBase {
      */
     private async retrieveComm(): Promise<any> {
         const target_id = this.comm_mgr.comm_mgr_id
-        const cachedComm = window["cubevis_" + target_id]?.comm
-        console.log(`retrieveComm: target_id=${target_id} window keys=`,
-          Object.keys(window).filter(k => k.startsWith('cubevis_')))
+        // A comm of this CommMgr's own: the bridge's claim() hands its comm
+        // to the first CommMgr and a new comm to each later one.  Two copies
+        // of the GUI rendered from one bridge render (the cell output and an
+        // Output View restored together) shared the comm, and comm.onMsg held
+        // only the last copy's handler (2026-12-03).  A bridge without
+        // claim() (older) gives its one comm to all, as before.
+        const take = (): any => {
+            const slot = window["cubevis_" + target_id]
+            if (!slot?.comm) return undefined
+            return typeof slot.claim === "function" ? slot.claim() : slot.comm
+        }
+        let cachedComm = take()
+        // The bridge sets window["cubevis_"+id] from an ESM imported
+        // asynchronously; this model can initialise first.  Wait for it a
+        // while before giving up (JC-3) -- until 2026-11-24 it was looked for
+        // once, and a lost race read as "No active session -- re-run the cell".
+        const colabHere = typeof google !== "undefined" && google?.colab?.kernel?.comms
+        for (let waited = 0; !cachedComm && !colabHere && waited < 5000; waited += 100) {
+            await new Promise(resolve => setTimeout(resolve, 100))
+            cachedComm = take()
+        }
+        console.debug(`retrieveComm: target_id=${target_id} found=${!!cachedComm}`)
 
         if ( cachedComm ) {
-            console.log(`CommsTransport.retrieveComm: retrieved comm for ${target_id}`, cachedComm)
+            console.debug(`CommsTransport.retrieveComm: retrieved comm for ${target_id}`)
             const el = window["cubevis_" + target_id].dbg_el
             if ( el ) {
                 el.insertAdjacentHTML( 'beforeend',
@@ -847,6 +969,7 @@ export class CommsTransport implements TransportBase {
         console.debug(`Jupyter comm closed for ${this.targetName}`)
         this.isOpen = false
         this.shouldRun = false
+        this.stopRun?.()
     }
 
     // --------------------------------------------------------------------------
@@ -872,6 +995,7 @@ export class CommsTransport implements TransportBase {
 
     close(): void {
         this.shouldRun = false
+        this.stopRun?.()
 
         if (this.comm && this.isOpen) {
             try {

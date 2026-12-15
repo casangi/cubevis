@@ -1,23 +1,44 @@
+########################################################################
+#
+# Copyright (C) 2026
+# Associated Universities, Inc. Washington DC, USA.
+#
+# This script is free software; you can redistribute it and/or modify it
+# under the terms of the GNU Library General Public License as published by
+# the Free Software Foundation; either version 2 of the License, or (at your
+# option) any later version.
+#
+# This library is distributed in the hope that it will be useful, but WITHOUT
+# ANY WARRANTY; without even the implied warranty of MERCHANTABILITY or
+# FITNESS FOR A PARTICULAR PURPOSE.  See the GNU Library General Public
+# License for more details.
+#
+# You should have received a copy of the GNU Library General Public License
+# along with this library; if not, write to the Free Software Foundation,
+# Inc., 675 Massachusetts Ave, Cambridge, MA 02139, USA.
+#
+# Correspondence concerning AIPS++ should be adressed as follows:
+#        Internet email: casa-feedback@nrao.edu.
+#        Postal address: AIPS++ Project Office
+#                        National Radio Astronomy Observatory
+#                        520 Edgemont Road
+#                        Charlottesville, VA 22903-2475 USA
+#
+########################################################################
 """``cubevis.xarray`` -- xarray backends for CASA tables, read with arcae.
 
 Nothing here imports Bokeh or CASA (the ``cubevis.imaging`` rule), so a
 remote worker, a test or another package can use it without the GUI.
-arcae is imported when a table is opened, not at import.
+Each backend is a package of its own that imports nothing from the others,
+so that any of them can leave cubevis and be installed by itself.
 
-* ``caltab`` -- engine ``"casa-caltab"``: a CASA calibration table as an
-  ``xarray.DataTree`` in the shape of xradio's draft calibration schema::
+* ``image`` -- engine ``"casa-image"``: a CASA image as an
+  ``xarray.Dataset`` read lazily, in xradio's image layout; ``CasaImage``
+  for reading and writing pixels and masks directly; ``open_image`` and
+  ``describe_dataset`` for CASA and xradio (Zarr) images alike::
 
       import xarray as xr
-      dt = xr.open_datatree("cal.G", engine="casa-caltab")
+      ds = xr.open_dataset("ngc5921.image", engine="casa-image")
 
-  or ``cubevis.xarray.caltab.open_caltab("cal.G")``.
-
-The engines are entry points (``pyproject.toml``), so an installed cubevis
-needs nothing more.  Run from a checkout that is not installed, importing
-a backend's package registers its engine (``_register``)::
-
-      from cubevis.xarray.caltab import open_caltab     # "casa-caltab" is now an engine
-
-Plan: ``devel/docs/gridplot/grid_and_calplot_plan.md`` section 10.
-Record: ``devel/notes/drs/calplot/calplot_notes.md``.
+Record: ``devel/notes/drs/xarray-image/xarray_image_notes.md``.
 """

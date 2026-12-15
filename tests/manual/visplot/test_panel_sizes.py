@@ -235,9 +235,9 @@ def test_nothing_is_wider_than_its_place():
         for s in p._slots:
             for d in (s.raster._info_div, s.scatter._colorbar_content):
                 assert d.styles["width"] == "calc(100% - 10px)"
-        from bokeh.models import Row
-        toolbar = next(m for m in p._app_context.ui.references()
-                       if isinstance(m, Row) and (m.styles or {}).get("flex-wrap") == "wrap")
+        # By name: since issue #55 the flag bar is a wrapping row too.
+        toolbar = p._toolbar_row
+        assert toolbar.styles.get("flex-wrap") == "wrap"
         assert toolbar.styles.get("padding-right")
     finally:
         p.close()

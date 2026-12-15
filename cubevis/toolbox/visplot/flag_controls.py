@@ -43,6 +43,7 @@ from __future__ import annotations
 import asyncio
 import dataclasses
 import html
+from . import help_text
 import logging
 import os
 import time
@@ -83,6 +84,11 @@ REACH_BASELINE_WORDS = {
 REACH_WARN_COLOR = "#f9a825"      # amber: readable on dark and light
 REACH_QUIET_COLOR = "#8c8fa1"
 REASON_MAX = 80
+# The built-in filters with an entry in the documentation
+# (docs/source/applications/visplot_help.md, ``vp-flagf-<name>``); a filter
+# the user registers has none, and its help has no label.
+DOCUMENTED_FILTERS = frozenset({"all", "value_range", "outlier", "zscore",
+                                "amplitude_mad", "phase_deviation", "grow"})
 
 
 # ``flag_reach="..."`` words (constructor / task argument) -> setting.
@@ -411,6 +417,21 @@ class FlagController:
             bl_axis = getattr(panel, "_bl_axis", None)
             if bl_axis is not None and Axis.BASELINE in (x_ax, y_ax):
                 req["baseline_order"] = [int(i) for i in bl_axis.ids]
+            # A Time axis with its gaps closed (debug-0003; runs-based
+            # since #36): the box becomes the real times it covers.
+            # Across a closed gap that includes the gap itself, which holds
+            # nothing of this selection.
+            # (And a Frequency axis with its gaps closed, #36 part 3.)
+            for g_ax, g_attr, g_name in ((Axis.TIME, "_time_axis", "time"),
+                                         (Axis.FREQUENCY, "_freq_axis", "frequency")):
+                t_axis = getattr(panel, g_attr, None)
+                if t_axis is None or g_ax not in (x_ax, y_ax):
+                    continue
+                k0, k1 = ("x0", "x1") if x_ax == g_ax else ("y0", "y1")
+                span = t_axis.real_span(req[k0], req[k1])
+                if span is None:
+                    raise ValueError(f"the box is outside the data on the {g_name} axis")
+                req[k0], req[k1] = span
 
             def _span(ax, a, b):
                 if ax == Axis.BASELINE and bl_axis is not None:
@@ -423,6 +444,16 @@ class FlagController:
         else:
             layers = scatter_layer_entries(panel)
             req.update(x_axis=x_ax.name, layers=layers)
+            # X = Time with its gaps closed (#36): the box as real times,
+            # as on the raster.
+            # (X = Frequency the same, #36 part 3.)
+            t_axis = getattr(panel, "_x_gap_axis", None)
+            if t_axis is not None and x_ax in (Axis.TIME, Axis.FREQUENCY):
+                span = t_axis.real_span(req["x0"], req["x1"])
+                if span is None:
+                    raise ValueError("the box is outside the data on the "
+                                     f"{'time' if x_ax == Axis.TIME else 'frequency'} axis")
+                req["x0"], req["x1"] = span
             prov = (f"scatter box {x_ax.name} {_rng(x_ax, req['x0'], req['x1'])} x "
                     f"{_rng(None, req['y0'], req['y1'])} on "
                     + ", ".join(f"{l['y_axis']}({l['polarization']})" for l in layers))
@@ -474,11 +505,17 @@ class FlagController:
                 log.warning("%s", exc)          # expected, not a bug: no traceback
             else:
                 log.exception("flag request failed")
-            return self.response(f"⚠ {verb.capitalize()} failed: {html.escape(str(exc))}",
+            # A reach that does not fit the box (flag_engine.ScopeError):
+            # a ⓘ for the Flag reaches entry (help_text.marker).
+            mark = (help_text.marker("vp-flag-reach")
+                    if type(exc).__name__ == "ScopeError" else "")
+            return self.response(f"⚠ {verb.capitalize()} failed: {html.escape(str(exc))}{mark}",
                                  NOTIFY_WARN, refresh=False)
         if prop.delta is None:
             why = "; ".join(prop.warnings) or "nothing matched"
-            return self.response(f"⚠ Nothing to {verb}: {html.escape(why)}.", NOTIFY_WARN,
+            # Why a box can take nothing: the filters' entry.
+            return self.response(f"⚠ Nothing to {verb}: {html.escape(why)}."
+                                 + help_text.marker("vp-flag-filters"), NOTIFY_WARN,
                                  refresh=False)
         if self.preview:
             self.proposal = prop
@@ -1060,7 +1097,8 @@ class FlagController:
             if not caps.get("casa" if casa else "write"):
                 return self.response("⚠ Writing flags is unavailable here: "
                                      + html.escape(caps.get("casa_reason" if casa else
-                                                            "write_reason") or "unknown reason"),
+                                                            "write_reason") or "unknown reason")
+                                     + help_text.marker("vp-flag-export"),
                                      NOTIFY_WARN, refresh=False)
             if not deltas:
                 return self.response("Nothing to write: no pending operations.", NOTIFY_OK,
@@ -1181,7 +1219,8 @@ class FlagController:
                     f"({k.get('should_be_flagged', 0):,} not flagged, "
                     f"{k.get('should_be_unflagged', 0):,} not unflagged, "
                     f"{k.get('collateral', 0):,} changed that should not have). "
-                    f"Previous flags saved as {where} -- restore them if needed.")
+                    f"Previous flags saved as {where} -- restore them if needed."
+                    + help_text.marker("vp-flag-export"))
             color = NOTIFY_WARN
         return self.response(text, color, preview_closed=True)
 
@@ -1320,7 +1359,7 @@ class FlagController:
     # ================================================================== #
 
     def build_widgets(self, comm, msg_id: str, section=None, width: int = 260,
-                      stylesheet=None, hover=None):
+                      stylesheet=None, hover=None, strip=False):
         """Flag section of the sidebar.  Returns a ``column``.
 
         *stylesheet* is a factory returning the sidebar's themed
@@ -1334,6 +1373,11 @@ class FlagController:
         here goes that way (2026-10-07); no widget carries a tooltip.
         The names are the ``flag_*`` keys of the plotter's static hints
         plus ``flagf_<filter>`` per filter (``filter_hints()``).
+
+        *strip* (issue #55): what is needed at the moment of flagging --
+        Flag reaches, the reason, Undo / Redo / Clear and the pending
+        count -- goes in a row of its own, ``self.strip``, for under the
+        plots, instead of in the returned column.
         """
         if hover is None:
             def hover(widget, _name):
@@ -1370,7 +1414,7 @@ class FlagController:
                 w.tags = [spec.name, spec.kind]
                 ws.append(w)
             param_widgets[n] = ws
-            desc = Div(text=f"<span style='color:#a6adc8;font-size:11px'>"
+            desc = Div(text=f"<span style='color:var(--cv-muted, #a6adc8);font-size:11px'>"
                             f"{html.escape(f.description)}</span>", width=width)
             # The block and its help region are one thing to show and
             # hide: the wrapper (or the bare column without hover).
@@ -1381,7 +1425,7 @@ class FlagController:
         from bokeh.models import TextInput
         reach_head = Div(text="<b>Flag reaches</b>", width=width,
                          styles={"font-size": "12px", "margin-top": "4px",
-                                 "color": "#a6adc8"})
+                                 "color": "var(--cv-muted, #a6adc8)"})
         reach_bl = Select(title="Baselines", value=self.scope["baselines"], width=width,
                           options=list(REACH_BASELINES.items()))
         ext_chan = Checkbox(label="All channels", active=self.extend_chan)
@@ -1479,6 +1523,44 @@ class FlagController:
         self._themed = themed
         # One hover region per subject, so the help does not flicker
         # while the pointer moves between the parts of one group.
+        if strip:
+            # A row under the plots: the same widgets, laid out flat.
+            reach_bl.width = 170
+            reason_in.width = 210
+            info.width = 200
+            reach_note.width = 200
+            for b in btns.values():
+                b.width = 56
+            self._widgets.update(btn_undo=btns["undo"], btn_redo=btns["redo"],
+                                 btn_clear=btns["clear"])
+            reach_head.text = "<b>Flag reaches</b>"
+            reach_head.width = 90
+            self.strip = row(
+                hover(row(column(reach_head, reach_note, width=200, margin=(0, 4, 0, 0)),
+                          reach_bl,
+                          column(ext_chan, ext_corr, margin=(14, 4, 0, 4)),
+                          column(reach_spw, reach_scan, margin=(14, 4, 0, 4)),
+                          column(reach_field, margin=(14, 4, 0, 4))), "flag_reach"),
+                hover(reason_in, "flag_reason"),
+                # The pending count under Undo / Redo / Clear, not after
+                # them, so the bar is one line in a 1300 px window
+                # (Darrell, 2026-12-10: the bar took the plots' room).
+                column(hover(row(*btns.values()), "flag_undo"), info,
+                       margin=(18, 4, 0, 4)),
+                css_classes=["cv-flag-strip"],
+                styles={"flex-wrap": "wrap", "background": "var(--cv-bar-bg, #181825)",
+                        "border-top": "1px solid var(--cv-bar-border, #45475a)",
+                        "padding": "2px 6px"})
+            kids = ([section] if section is not None else []) + [
+                hover(filt_sel, "flag_filter"),
+                *param_cols.values(),
+                hover(preview_cb, "flag_preview"),
+                hover(column(display, color, width=width), "flag_display"),
+                hover(column(show_flagged, flagged_color, width=width), "flag_shown"),
+                hover(column(exp_sel, exp_backups, exp_path, exp_go, width=width), "flag_export"),
+                hover(report_btn, "flag_report")]
+            return column(*kids, width=width)
+        self.strip = None
         kids = ([section] if section is not None else []) + [
             hover(filt_sel, "flag_filter"),
             *param_cols.values(),
@@ -1494,10 +1576,14 @@ class FlagController:
         return column(*kids, width=width)
 
     def filter_hints(self) -> dict:
-        """Status-area help per filter: ``{"flagf_<name>": html}``.
+        """Status-area help per filter: ``{"flagf_<name>": spec}``, a spec
+        as in ``help_text``: ``(text, label)`` for the built-in filters,
+        whose entries are in the documentation (``vp-flagf-<name>``), the
+        text alone for a filter registered by the user.
 
         What the filter picks out of a box and what each of its
-        parameters does (the text that used to be tooltips).
+        parameters does (the text that used to be tooltips).  The whole
+        text is shown; its ⓘ (and ?) leads to the entry.
         """
         out = {}
         esc = html.escape
@@ -1507,11 +1593,15 @@ class FlagController:
             for spec in f.params:
                 if spec.gui and spec.help:
                     pts.append(f"<b>{esc(spec.label or spec.name)}</b>: {esc(spec.help)}")
-            out[f"flagf_{n}"] = "  | ".join(pts)
+            full = "  | ".join(pts)
+            label = (help_text.LABEL_PREFIX + "flagf-" + n.replace("_", "-")
+                     if n in DOCUMENTED_FILTERS else None)
+            out[f"flagf_{n}"] = (full, label) if label else full
         return out
 
-    def export_hint(self) -> str:
-        """Status-area help for the Export / commit group."""
+    def export_hint(self):
+        """Status-area help for the Export / commit group: a help spec
+        (``help_text``) with its documentation entry."""
         caps = self.capabilities()
         pts = ["<b>Export / commit</b> \u2014 what to do with the pending flags; nothing "
                "is written until <b>Go</b>",
@@ -1528,7 +1618,7 @@ class FlagController:
                    "directory or next to the data are listed, this data's first")
         pts.append("<b>File</b>: where to write, or what to load or restore; empty takes a "
                    "name made from the data name and the time")
-        return "  | ".join(pts)
+        return ("  | ".join(pts), "vp-flag-export")
 
     def themed_widgets(self) -> list:
         """Widgets the Light/Dark toggle must restyle (``stylesheets[0]``)."""

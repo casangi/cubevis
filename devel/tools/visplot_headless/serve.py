@@ -4,11 +4,24 @@ kernel -- but record the page URL instead of opening a browser.
     python serve.py ms=<path> [VisibilityPlotter key=value ...]
 
 Values "True"/"False" become booleans; everything else is passed as a
-string, as the task's string arguments are.  `live.sh` runs this with
+string, as the task's string arguments are.  APP=panel serves one panel
+(``VisibilityPlotter.panel``, the vispanel task) instead of the app.  `live.sh` runs this with
 BROWSER pointing at `record_url.sh`, which writes the URL to url.txt.
+
+CVDEBUG=<logger>[,<logger>...] sets those loggers to DEBUG, e.g.
+CVDEBUG=cubevis.bokeh.transport._comm_mgr,cubevis.bokeh.transport._low_level_transport
+shows each handshake in serve.log.
 """
-import os, sys, warnings
+import os, sys, warnings, logging
 warnings.filterwarnings("ignore")
+for _name in filter(None, os.environ.get("CVDEBUG", "").split(",")):
+    _log = logging.getLogger(_name.strip())
+    _log.setLevel(logging.DEBUG)
+    if not _log.handlers:
+        _h = logging.StreamHandler()
+        _h.setFormatter(logging.Formatter("[%(name)s] %(levelname)s: %(message)s"))
+        _log.addHandler(_h)
+        _log.propagate = False
 HERE = os.path.dirname(os.path.abspath(__file__))
 sys.path.insert(0, os.environ.get("CUBEVIS_ROOT", os.path.abspath(os.path.join(HERE, "..", "..", ".."))))
 from uuid import uuid4
@@ -31,7 +44,29 @@ if _slow > 0:
         await asyncio.sleep(_slow)
         return await _orig_plot(self, msg, context=context)
     VisibilityPlotter._handle_plot = _slow_plot
-app = VisibilityPlotter(headless=False, enable_flagging=True, **kw)
+# BLOCK_PLOT=<seconds>: the same, but holding the event loop (time.sleep), as
+# a handler that does its work on the loop does: Python answers nothing
+# meanwhile, not even the page's pings (HB-1).
+_block = float(os.environ.get("BLOCK_PLOT", "0") or 0)
+if _block > 0:
+    import time as _time
+    _orig_plot_b = VisibilityPlotter._handle_plot
+    async def _block_plot(self, msg, context=None):
+        _time.sleep(_block)
+        return await _orig_plot_b(self, msg, context=context)
+    VisibilityPlotter._handle_plot = _block_plot
+# APP=panel (2026-12-03): one panel, as the vispanel task builds it
+# (VisibilityPlotter.panel; no flagging).
+if os.environ.get("APP") == "panel":
+    app = VisibilityPlotter.panel(headless=False, **kw)
+else:
+    # transport="websocket": as the visplot task, which owns its tab (Open MS..., #49)
+    app = VisibilityPlotter(headless=False, enable_flagging=True, transport="websocket", **kw)
+# live.sh starts this in the background, where a non-interactive shell
+# makes SIGINT ignored: put Python's own handler back, so a test can send
+# the Ctrl-C a user would (an orphaned tab, 2026-12-04).
+import signal
+signal.signal(signal.SIGINT, signal.default_int_handler)
 ctx = exe.Context(exe.Mode.SYNC)
 ui, task = app(ctx, uuid4())
 ui.show()

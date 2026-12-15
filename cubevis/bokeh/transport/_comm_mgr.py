@@ -5,7 +5,8 @@ from __future__ import annotations
 
 from enum import Enum
 from typing import TYPE_CHECKING
-from typing import Optional, Callable, Dict, Any, List, Tuple
+from typing import Optional, Callable, Dict, Any, List, Tuple, Deque
+from collections import deque
 import asyncio
 import inspect
 import traceback
@@ -16,8 +17,10 @@ from websockets.exceptions import ConnectionClosedError, ConnectionClosedOK
 
 from bokeh.model import Model
 from bokeh.models import CustomJS
-from bokeh.core.properties import List
-from bokeh.core.properties import String, Bool, Tuple, Int, Nullable, Instance
+### Bokeh's property types under their own names: imported as List / Tuple they
+### replaced typing's, which the annotations below mean (review PY-2).
+from bokeh.core.properties import List as PList, Tuple as PTuple
+from bokeh.core.properties import String, Bool, Int, Nullable, Instance
 from ...utils import find_ws_address
 from .. import BokehInit
 if TYPE_CHECKING:
@@ -39,6 +42,67 @@ class AppState(Enum):
     SHUTTING_DOWN = "shutting_down"
     STOPPED = "stopped"
     ERROR = "error"
+
+
+# WebSocket close code for a page another page has taken the session from
+# (4000-4999 are for applications).  The browser stops reconnecting on it;
+# the same value is in cubevisjs low_level_transport.ts.
+SUPERSEDED_CLOSE_CODE = 4001
+
+# How many reported errors CommMgr keeps (_errors).
+_MAX_ERRORS_KEPT = 100
+
+
+def _handler_label(comm_id: str, message_id: str, handler) -> str:
+    """What the loop-lag monitor calls a handler: the function's name first
+    (comm and message ids are often uuids), then where it is registered."""
+    name = getattr(handler, "__qualname__", None) or getattr(handler, "__name__", None) \
+        or type(handler).__name__
+    return f"{name} ({comm_id}.{message_id})"
+
+# Re-ask (transport review section 1, "Deadlock / wedge conditions"; issue
+# #35, 2026-11-23).  There is deliberately no deadline on a request: a Plot,
+# a flag commit or an iclean "finish" can run for minutes or hours, and a
+# session may sit with no browser at all (iclean started on site, laptop
+# unplugged, resumed from home).  A request is never failed for being slow
+# or for there being no connection.  What is caught is a request that was
+# LOST while the connection works:
+#   * no reply for REASK_AFTER s -> sent again, same request_id, reask=True;
+#   * the peer answers from its RP-1 record: the stored reply (finished),
+#     __running__ (still running; restarts the wait), or by running it
+#     (it never had it);
+#   * a re-ask with no answer while the peer has shown it is alive
+#     (REASK_LIVENESS_TICKS frames of any kind from it, e.g. pings, since
+#     the re-ask was sent) -> forgotten, callback called with an error.
+# A blocked peer (no frames) or no connection: nothing is forgotten.  Only on
+# transports that report liveness (WebSocketTransport.liveness).
+REASK_AFTER = 30.0
+REASK_LIVENESS_TICKS = 2
+REASK_CHECK_INTERVAL = 5.0
+# The notice a re-ask of a still-running request is answered with.
+RUNNING_NOTICE = '__running__'
+
+# A frame whose routing header could be read but whose content could not be
+# decoded (transport review RK-3, 2026-12): the transport hands CommMgr the
+# header with this key set and ``message = {'error': ...}``.  A reply is
+# delivered to its caller as that error; a request is answered with it and
+# its handler is not run.
+UNDECODABLE = '__undecodable__'
+
+# Event-loop lag monitor (HB-1): logged at DEBUG when the loop was blocked
+# this long, at INFO from LOOP_LAG_INFO (the browser's pong deadline is 10 s).
+LOOP_LAG_DEBUG = 1.0
+LOOP_LAG_INFO = 8.0
+LOOP_LAG_SAMPLE = 0.5
+
+
+def _other_page(old, new) -> bool:
+    """True when *new* is a different page from *old*: both said who they
+    are in the handshake and the ids differ.  Unknown either way -> False
+    (treat as the same page reconnecting, the long-standing behaviour)."""
+    a = getattr(old, 'frontend_id', None)
+    b = getattr(new, 'frontend_id', None)
+    return bool(a and b and a != b)
 
 
 class HandlerContext:
@@ -119,9 +183,10 @@ class Comm( Model ):
     def __init__( self, *args, comm_mgr: Optional[CommMgr] = None, **kwargs ):
         if 'comm_id' not in kwargs:
             kwargs['comm_id'] = str(uuid4( ))
-        if 'description' not in kwargs:
-            kwargs['description']
-        if 'comm_mgr' and 'comm_mgr_id' not in kwargs:
+        ### (Until 2026-11-23 a bare `kwargs['description']` here raised KeyError
+        ### when no description was given -- the property has a default -- and
+        ### `if 'comm_mgr' and ...` tested a constant string; review PY-2.)
+        if 'comm_mgr_id' not in kwargs and comm_mgr is not None:
             kwargs['comm_mgr_id'] = comm_mgr.comm_mgr_id
         super( ).__init__(*args, **kwargs)
 
@@ -187,6 +252,35 @@ _ROLE_DIRECTION_TAGS = {
 }
 
 
+
+def _tell_page_at_exit(ref) -> None:
+    """atexit: send ``__ended__`` to the CommMgr's tab, if it still has one
+    (``CommMgr._watch_exit``).  The WebSocket server's loop is either still
+    running in another thread (hand the send over) or stopped in this one
+    (an exiting kernel: run the send on it); a closed loop, or one running
+    in this very thread, cannot send.  At most 1.5 s: exit must not hang on
+    a page that does not answer."""
+    mgr = ref()
+    if mgr is None:
+        return
+    transport = getattr(mgr, '_transport', None)
+    end = getattr(transport, 'end_session', None)
+    loop = getattr(mgr, '_ws_loop', None)
+    if not callable(end) or loop is None or loop.is_closed():
+        return
+    try:
+        if loop.is_running():
+            try:
+                if asyncio.get_running_loop() is loop:
+                    return
+            except RuntimeError:
+                pass
+            asyncio.run_coroutine_threadsafe(end("python exited"), loop).result(timeout=1.5)
+        else:
+            loop.run_until_complete(asyncio.wait_for(end("python exited"), 1.5))
+    except Exception as e:                               # noqa: BLE001
+        logger.debug(f"Could not tell the page the session ended at exit: {e}")
+
 class CommMgr( Model, BokehInit ):
     """
     Single communications manager for entire application.
@@ -209,11 +303,11 @@ class CommMgr( Model, BokehInit ):
 
     transport_type = String( default='auto',
                              help="which type of low level transport to use" )
-    address = Nullable( Tuple(String, Int), default=None,
+    address = Nullable( PTuple(String, Int), default=None,
                         help="the address (IP,port) when websockets low level transport is used" )
     comm_mgr_id = String( help="unique identifier for this communications manager" )
-    init_scripts = List(
-        Tuple(Instance(CustomJS), String, String),
+    init_scripts = PList(
+        PTuple(Instance(CustomJS), String, String),
         default=[],
         help="initialization scripts with associated metadata set from Comm object"
     )
@@ -247,6 +341,9 @@ class CommMgr( Model, BokehInit ):
         self._transport: Optional['TransportBase'] = None
         self._comms: Dict[str, Comm] = {}                                                       # comm_id => Comm
         self._handlers: Dict[str, Dict[str, Callable]] = {}                                     # comm_id => {message_id => handler}
+        # handler => whether it takes (message, context); worked out once per
+        # handler rather than by inspect.signature on every request (PY-2).
+        self._takes_context: Dict[Callable, bool] = {}
         self._pending: Dict[str, str] = {}                                                      # comm_id => request_id (currently pending)
         self._pending_tasks: Dict[str, asyncio.Task] = {}                                       # comm_id => Task (for cancellation)
         # request_id => (comm_id, message_id, message, callback)
@@ -254,7 +351,11 @@ class CommMgr( Model, BokehInit ):
         # when a connection dropped can be replayed after the frontend
         # reconnects. See _reset_for_reconnect( ).
         self._pending_requests: Dict[str, Tuple[str, str, Dict[str, Any], Callable]] = {}
-        self._send_queue: Dict[str, List[Tuple[str, Dict[str, Any], Optional[Callable]]]] = {}  # comm_id => [(message_id, message, callback)]
+        # comm_id => [(message_id, message, callback, request_id)]; request_id
+        # is None for a message not sent yet and the original id for one
+        # requeued after a connection ended, so the browser can recognise
+        # the replay (transport review RP-1).
+        self._send_queue: Dict[str, list] = {}
         self._lock = asyncio.Lock()
         # comm_id => asyncio.Lock, held around incoming-request handler
         # execution + reply send (see CommMgr.open()'s `lock` parameter).
@@ -272,21 +373,55 @@ class CommMgr( Model, BokehInit ):
         # comms whose handlers touch the same underlying object.
         self._comm_locks: Dict[str, asyncio.Lock] = {}
 
+        # comm_id => [request_id, reply], the last request the peer sent
+        # on that comm: reply is None while its handler runs, then the
+        # reply that was (or would have been) sent.  A request the peer
+        # replays after a reconnect keeps its request_id, and since the
+        # peer has one request in flight per comm, a replay is always that
+        # comm's last request: if it is still running the copy is dropped
+        # (the original's reply goes out on the current transport); if it
+        # finished, its reply is sent again and the handler does not run
+        # twice (transport review RP-1).  One entry per comm, so at most
+        # one reply per comm is held.
+        self._last_request: Dict[str, list] = {}
+
+        # frontend_ids of pages another page took the session from (WS-2);
+        # see process_messages.  A handful at most: one per tab opened.
+        self._superseded_pages: set = set()
+
+        # Re-ask bookkeeping (see REASK_AFTER), request_id => {'msg', 'heard'
+        # (loop time the request was sent, or last heard of), 'reasked'
+        # (loop time of the re-ask, or None), 'liveness' (the transport's
+        # liveness then)}.  Entries without a _pending_requests entry are
+        # stale and dropped by the watchdog.
+        self._request_meta: Dict[str, Dict[str, Any]] = {}
+        self._reask_after: float = REASK_AFTER
+        self._reask_liveness_ticks: int = REASK_LIVENESS_TICKS
+        self._reask_check_interval: float = REASK_CHECK_INTERVAL
+        self._reask_task: Optional[asyncio.Task] = None
+        self._loop_lag_task: Optional[asyncio.Task] = None
+        # (loop time, "comm_id.message_id") of the latest handler starts, for
+        # the loop-lag monitor: a synchronous handler that blocked the loop
+        # has finished by the time the monitor runs again.
+        self._recent_starts: Deque[Tuple[float, str]] = deque(maxlen=32)
+
         # State management
         self._state = AppState.CONSTRUCTED
-        self._state_lock = asyncio.Lock()                 # REMOVED
+        self._state_lock = asyncio.Lock()
         self._shutdown_requested = False
         self._pending_user_shutdown_reason = ''
         self._pending_user_shutdown = False               # Mark that shutdown is underway
                                                           # but not yet complete.
-        self._shutdown_reason: Optional[str] = None       # REMOVED
+        self._shutdown_reason: Optional[str] = None
         self._shutdown_callback_called = False            # Track if callback was called
-        self._errors: List[Exception] = []                # REMOVED
+        # The most recent errors reported (report_error); bounded, as a
+        # long session's non-fatal errors would otherwise pile up (PY-2).
+        self._errors: Deque[Exception] = deque(maxlen=_MAX_ERRORS_KEPT)
         self._shared_state: Dict[str, Any] = {}
 
         # Lifecycle callbacks
-        self._on_shutdown = on_shutdown                   # REMOVED
-        self._on_error = on_error                         # REMOVED
+        self._on_shutdown = on_shutdown
+        self._on_error = on_error
         self._shutdown_event = asyncio.Event()
         self._on_connection_closed = None
         self._on_reconnect = None
@@ -312,6 +447,13 @@ class CommMgr( Model, BokehInit ):
         # reloaded). Much shorter than _reconnect_timeout -- see the
         # reconnect_grace_period property below.
         self._reconnect_grace_period: Optional[float] = 3.0
+
+        # Seconds a new WebSocket connection has to complete the cubevis
+        # handshake (the frontend's `initialize` message and our ack).
+        # Longer than the browser's own 5 s deadline (low_level_transport.ts),
+        # so the browser gives up first; a peer that connects and says
+        # nothing cannot hold the slot (transport review WS-2).
+        self._handshake_timeout: float = 10.0
 
         # Handler context (shared across all handlers)
         self._context = HandlerContext(self)
@@ -566,6 +708,7 @@ class CommMgr( Model, BokehInit ):
             del self._handlers[comm_id]
         if comm_id in self._send_queue:
             del self._send_queue[comm_id]
+        self._last_request.pop(comm_id, None)
         if comm_id in self._comms:
             del self._comms[comm_id]
         # Only removes this comm_id's reference to the lock -- if it was
@@ -636,7 +779,7 @@ class CommMgr( Model, BokehInit ):
         comm_id = comm.comm_id
 
         if comm_id in self._handlers and message_id in self._handlers[comm_id]:
-            del self._handlers[comm_id][message_id]
+            self._takes_context.pop(self._handlers[comm_id].pop(message_id), None)
             logger.debug(f"Unregistered handler: {comm_id}.{message_id}")
 
     async def send(self, comm: Comm, message_id: str, message: Dict[str, Any],
@@ -660,26 +803,38 @@ class CommMgr( Model, BokehInit ):
             'request_id': request_id
         }
 
+        kick = False
         async with self._lock:
-            # Check if this comm has a pending request
-            if comm_id in self._pending:
-                # This comm is waiting for a response - queue this message
+            # Queue behind a request waiting for its reply, and also behind
+            # messages already held for this comm: after a reconnect (or a
+            # lost Jupyter page) the requests that were in flight wait at the
+            # head of the queue, and a new message sent straight away -- or
+            # held at the head itself -- would overtake them (found
+            # 2026-11-24, test_comms_transport.py).
+            if comm_id in self._pending or self._send_queue.get(comm_id):
                 if comm.squash_queue:
-                    # Squash mode: replace any queued message with same message_id
+                    # Squash mode: replace any queued message with same message_id.
+                    # Not a held replay (it has a request_id): it may already
+                    # have run, and its caller waits for the reply.
                     self._send_queue[comm_id] = [
-                        (mid, m, cb) for mid, m, cb in self._send_queue[comm_id]
-                        if mid != message_id
+                        item for item in self._send_queue[comm_id]
+                        if item[0] != message_id or item[3] is not None
                     ]
 
                 # Add to queue
-                self._send_queue[comm_id].append((message_id, message, callback))
+                self._send_queue.setdefault(comm_id, []).append((message_id, message, callback, None))
                 logger.debug(
                     f"Queued message for {comm_id}.{message_id} "
                     f"(queue size: {len(self._send_queue[comm_id])})"
                 )
+                kick = comm_id not in self._pending
             else:
                 # No pending request for this comm - send immediately
                 await self._send_immediate(comm_id, message_id, message, request_id, callback)
+        if kick and self._transport and self._transport.is_connected():
+            # Held messages and nothing in flight, but connected (the flush has
+            # not run yet): send the head now.
+            await self._process_next_queued(comm_id)
 
     async def _send_immediate(self, comm_id: str, message_id: str, message: Dict[str, Any],
                               request_id: str, callback: Optional[Callable]):
@@ -698,7 +853,7 @@ class CommMgr( Model, BokehInit ):
             ### queue and leave the comm un-pending, so it is not wedged waiting
             ### for a reply that can never arrive. _flush_all_queues( ) picks it
             ### up when the frontend reconnects.
-            self._send_queue.setdefault(comm_id, []).insert(0, (message_id, message, callback))
+            self._send_queue.setdefault(comm_id, []).insert(0, (message_id, message, callback, request_id))
             logger.debug(
                 f"Transport not ready; holding {comm_id}.{message_id} for reconnect "
                 f"(queue size: {len(self._send_queue[comm_id])})"
@@ -708,6 +863,9 @@ class CommMgr( Model, BokehInit ):
         # Mark this comm as having a pending request
         self._pending[comm_id] = request_id
         self._pending_requests[request_id] = (comm_id, message_id, message, callback)
+        self._request_meta[request_id] = {'msg': msg, 'heard': self._now(),
+                                          'reasked': None, 'liveness': None}
+        self._ensure_reask_watchdog()
 
         # Send through transport
         try:
@@ -723,7 +881,8 @@ class CommMgr( Model, BokehInit ):
             logger.debug(f"Connection closed while sending {comm_id}.{message_id}: {e}")
             self._pending.pop(comm_id, None)
             self._pending_requests.pop(request_id, None)
-            self._send_queue.setdefault(comm_id, []).insert(0, (message_id, message, callback))
+            self._request_meta.pop(request_id, None)
+            self._send_queue.setdefault(comm_id, []).insert(0, (message_id, message, callback, request_id))
 
     async def abandon_inflight(self) -> int:
         """Forget the requests waiting for a reply, then send what is queued.
@@ -742,11 +901,216 @@ class CommMgr( Model, BokehInit ):
             comms = list(self._pending)
             self._pending.clear()
             self._pending_requests.clear()
+            self._request_meta.clear()
         for comm_id in comms:
             await self._process_next_queued(comm_id)
         if n:
             logger.debug(f"CommMgr: forgot {n} request(s) waiting for a reply")
         return n
+
+    def forget(self, request_id: Optional[str] = None, *, callback: Optional[Callable] = None,
+               comm_id: Optional[str] = None, error: Optional[str] = None) -> int:
+        """Stop waiting for one request, in flight or still queued.
+
+        Named by *request_id*, or by the *callback* it was sent with (all a
+        caller of ``Comm.send`` has; a request still queued behind another has
+        no request_id yet), optionally limited to *comm_id*.  The comm's queue
+        then moves on.  With *error*, the callback is called once with
+        ``{'error': error}``; without, it is not (the caller has given up on
+        it already, e.g. ``remote._bridge.request`` after its timeout).  A reply
+        that arrives later is ignored.  Returns how many were forgotten (0
+        or 1 for an in-flight one; a callback queued twice counts twice).
+
+        Order is kept: the peer runs one request per comm at a time (its
+        comm lock), so a forgotten request that does still reach or run on
+        the peer finishes there before the next one on that comm starts.
+        Synchronous, so it can be called from a cancelled task's cleanup; the
+        queue is moved on in a scheduled task."""
+        gone: list = []          # (comm_id, callback)
+        for rid, (cid, _mid, _m, cb) in list(self._pending_requests.items()):
+            if comm_id is not None and cid != comm_id:
+                continue
+            if (request_id is not None and rid == request_id) or \
+               (request_id is None and callback is not None and cb is callback):
+                del self._pending_requests[rid]
+                self._request_meta.pop(rid, None)
+                if self._pending.get(cid) == rid:
+                    del self._pending[cid]
+                gone.append((cid, cb, True))
+        for cid, queue in self._send_queue.items():
+            if comm_id is not None and cid != comm_id:
+                continue
+            keep = []
+            for item in queue:
+                _mid, _m, cb, rid = item
+                if (request_id is not None and rid == request_id) or \
+                   (request_id is None and callback is not None and cb is callback):
+                    gone.append((cid, cb, False))
+                else:
+                    keep.append(item)
+            queue[:] = keep
+        for cid, cb, was_pending in gone:
+            if error is not None and cb is not None:
+                try:
+                    result = cb({'error': error})
+                    if inspect.isawaitable(result):
+                        asyncio.ensure_future(result)
+                except Exception:                        # noqa: BLE001
+                    logger.exception(f"Error notifying a forgotten request on {cid}")
+            if was_pending and cid not in self._pending:
+                try:
+                    asyncio.get_running_loop()
+                    asyncio.ensure_future(self._process_next_queued(cid))
+                except RuntimeError:
+                    pass                                 # no loop: nothing to move on yet
+        if gone:
+            logger.debug(f"CommMgr: forgot {len(gone)} request(s)"
+                         + (f" ({error})" if error else ""))
+        return len(gone)
+
+    def fail_inflight(self, error: str) -> int:
+        """Fail every request waiting for a reply and every message still
+        queued: each callback is called once with ``{'error': error}``.
+
+        For a connection that is gone for good (transport review RK-4/RK-5,
+        2026-12: the remote kernel link's read loop ended, or the kernel
+        closed the comm): without this the callers wait for their own
+        timeouts, or forever, and the only symptom is silence.  Unlike
+        ``abandon_inflight`` (the connection came back) nothing is sent
+        afterwards.  Returns how many callers were told."""
+        told = 0
+        queued = [(cid, item) for cid, q in self._send_queue.items() for item in q]
+        for q in self._send_queue.values():
+            q.clear()
+        pending = list(self._pending_requests.items())
+        self._pending.clear()
+        self._pending_requests.clear()
+        self._request_meta.clear()
+        callbacks = [(cid, cb) for cid, (_m, _msg, cb, _rid) in queued] + \
+                    [(cid, cb) for _rid, (cid, _mid, _msg, cb) in pending]
+        for cid, cb in callbacks:
+            if cb is None:
+                continue
+            told += 1
+            try:
+                result = cb({'error': error})
+                if inspect.isawaitable(result):
+                    asyncio.ensure_future(result)
+            except Exception:                            # noqa: BLE001
+                logger.exception(f"Error notifying a failed request on {cid}")
+        if callbacks:
+            logger.debug(f"CommMgr: failed {len(callbacks)} request(s): {error}")
+        return told
+
+    @staticmethod
+    def _now() -> float:
+        try:
+            return asyncio.get_running_loop().time()
+        except RuntimeError:
+            import time
+            return time.monotonic()
+
+    def _ensure_reask_watchdog(self) -> None:
+        """Start the re-ask watchdog if it is not running (it ends when
+        nothing is pending, and is started again by the next send)."""
+        if self._reask_task is not None and not self._reask_task.done():
+            return
+        try:
+            self._reask_task = asyncio.get_running_loop().create_task(self._reask_watchdog())
+        except RuntimeError:
+            self._reask_task = None
+
+    async def _reask_watchdog(self) -> None:
+        """See REASK_AFTER."""
+        from ._low_level_transport import TransportNotConnectedError
+        while self._pending_requests:
+            await asyncio.sleep(self._reask_check_interval)
+            for rid in [r for r in self._request_meta if r not in self._pending_requests]:
+                del self._request_meta[rid]
+            transport = self._transport
+            liveness = getattr(transport, 'liveness', None) if transport else None
+            if liveness is None or not transport.is_connected():
+                continue          # no connection, or no way to tell: just wait
+            now = self._now()
+            for rid, meta in list(self._request_meta.items()):
+                if rid not in self._pending_requests:
+                    continue
+                if meta['reasked'] is None:
+                    if now - meta['heard'] < self._reask_after:
+                        continue
+                    meta['reasked'], meta['liveness'] = now, liveness
+                    logger.debug(f"CommMgr: no reply to {rid} for {now - meta['heard']:.0f} s; asking again")
+                    try:
+                        await transport.send_message({**meta['msg'], 'reask': True})
+                    except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
+                        logger.debug(f"Connection closed while re-asking {rid}: {e}")
+                        meta['reasked'] = None
+                elif (liveness - meta['liveness'] >= self._reask_liveness_ticks
+                      and now - meta['reasked'] >= self._reask_after):
+                    comm_id = self._pending_requests[rid][0]
+                    logger.warning(
+                        f"CommMgr: a request on {comm_id} got no answer, though the "
+                        f"other side is responding; giving up on it ({rid})")
+                    self.forget(rid, error='no reply: the request was lost')
+
+    def _on_comms_frontend(self, event: str) -> None:
+        """The Jupyter comm transport's page changed (transport review JC-1).
+
+        'lost': the page that had the session may be gone (a new comm opened,
+        e.g. a reload or a second view of the output, or its comm closed).
+        Requests waiting for a reply from it go back to the head of their
+        queues, as on a WebSocket reconnect (RP-1: the request_id is kept, so
+        a page that already ran one sends its reply again), and wait.
+        'ready': a page completed the handshake; what is queued is sent."""
+        if event == 'lost':
+            self._connection_generation += 1
+            n = 0
+            for request_id, (comm_id, message_id, message, callback) in list(self._pending_requests.items()):
+                self._send_queue.setdefault(comm_id, []).insert(0, (message_id, message, callback, request_id))
+                n += 1
+            self._pending.clear()
+            self._pending_requests.clear()
+            self._request_meta.clear()
+            logger.debug(f"CommMgr: the page may have gone; {n} request(s) wait for the next one")
+        elif event == 'ready':
+            asyncio.ensure_future(self._flush_all_queues())
+
+    def _note_running(self, msg: Dict[str, Any]) -> None:
+        """The peer is still running one of our requests (RUNNING_NOTICE):
+        wait again from now."""
+        meta = self._request_meta.get(msg.get('request_id'))
+        if meta is not None:
+            meta['heard'], meta['reasked'], meta['liveness'] = self._now(), None, None
+            logger.debug(f"CommMgr: {msg.get('request_id')} is still running on the other side")
+
+    def ensure_loop_lag_monitor(self) -> None:
+        """Start the event-loop lag monitor (HB-1) if it is not running."""
+        if self._loop_lag_task is not None and not self._loop_lag_task.done():
+            return
+        try:
+            self._loop_lag_task = asyncio.get_running_loop().create_task(self._loop_lag_monitor())
+        except RuntimeError:
+            self._loop_lag_task = None
+
+    async def _loop_lag_monitor(self) -> None:
+        """Log when the event loop was blocked (HB-1): a handler that holds
+        it past the browser's pong deadline (10 s, 3 s after focus) makes
+        the page declare the socket dead.  Names the requests whose handlers
+        were running: what to move off the loop."""
+        loop = asyncio.get_running_loop()
+        while self.state not in (AppState.STOPPED, AppState.ERROR):
+            t0 = loop.time()
+            await asyncio.sleep(LOOP_LAG_SAMPLE)
+            lag = loop.time() - t0 - LOOP_LAG_SAMPLE
+            if lag < LOOP_LAG_DEBUG:
+                continue
+            # Started while the loop was held, or still running now.
+            running = sorted({label for t, label in self._recent_starts if t >= t0} |
+                             {v[2] if len(v) > 2 else f"{cid}.?"
+                              for cid, v in self._last_request.items() if v[1] is None})
+            (logger.info if lag >= LOOP_LAG_INFO else logger.debug)(
+                f"CommMgr: event loop blocked for {lag:.1f} s"
+                + (f" (running: {', '.join(running)})" if running else ""))
 
     async def _process_next_queued(self, comm_id: str):
         """
@@ -760,8 +1124,9 @@ class CommMgr( Model, BokehInit ):
                 return
 
             # Get next message from queue
-            message_id, message, callback = self._send_queue[comm_id].pop(0)
-            request_id = str(uuid4())
+            message_id, message, callback, request_id = self._send_queue[comm_id].pop(0)
+            # A replay keeps its first request_id (RP-1).
+            request_id = request_id or str(uuid4())
 
             logger.debug(
                 f"Processing queued message for {comm_id}.{message_id} "
@@ -812,6 +1177,8 @@ class CommMgr( Model, BokehInit ):
             if not self._transport:
                 raise RuntimeError(f"transport should be set earlier for {self.transport_type}")
             self._transport.set_message_callback(self._route_message)
+            if hasattr(self._transport, 'on_frontend'):
+                self._transport.on_frontend = self._on_comms_frontend
             await self._transport.connect()
             self._initialized = True
             self.state = AppState.RUNNING
@@ -832,6 +1199,7 @@ class CommMgr( Model, BokehInit ):
         Only shuts down CommMgr for user request or fatal errors.
         """
         logger.debug(f"CommMgr.process_messages starting ({self.comm_mgr_id})")
+        self.ensure_loop_lag_monitor()
 
         # Determine why we stopped
         shutdown_reason = None
@@ -861,6 +1229,9 @@ class CommMgr( Model, BokehInit ):
         # transport it just built and connected --
         # AttributeError: 'NoneType' object has no attribute 'run'.
         transport = None
+        # True when this invocation's connection attempt failed its
+        # handshake: nothing of the live session is touched on the way out.
+        handshake_failed = False
 
         try:
             if self.transport_type == 'websocket':
@@ -869,21 +1240,98 @@ class CommMgr( Model, BokehInit ):
 
                 from ._low_level_transport import WebSocketTransport
 
-                ### A new connection can arrive while the previous handler is
-                ### still unwinding. This is common on wake-from-sleep: the
-                ### browser notices the socket is dead and reconnects before the
-                ### server has finished tearing the old one down. Retire the old
-                ### transport first so it is not orphaned and so its in-flight
-                ### requests are re-queued rather than lost.
-                if self._transport is not None:
-                    logger.debug(
-                        "New connection while a transport is still active; retiring the old one"
+                def transport_abort(error):
+                    # Only report truly fatal errors
+                    logger.error(f"Transport abort: {error}")
+                    self.report_error(error, fatal=True)
+
+                ### Handshake FIRST, on a transport of this attempt's own,
+                ### and only then let it replace the live one (transport
+                ### review 2026-11-16, WS-1 / WS-2 / WS-3; debug-0003).
+                ###
+                ### Until 2026-11-20 the live transport was retired before
+                ### the newcomer had said a word, and any failure in the
+                ### handshake was fatal to the whole application.  A browser
+                ### that abandons an attempt mid-handshake -- the frontend's
+                ### reconnect logic can start a second attempt and close the
+                ### first while it is still CONNECTING (review JS-1); the
+                ### close arrives here as ConnectionClosedOK 1001 "closed
+                ### before the connection is established" -- then shut the
+                ### session down: the reader was closed under a window that
+                ### went on working on its next attempt, and every later
+                ### request failed with "MSv2Backend is not open" (visplot,
+                ### user testing 2026-11-20).  A failed attempt is now just
+                ### that attempt: closed, logged, and the live connection
+                ### (if any) left alone.
+                candidate = WebSocketTransport(
+                    self.comm_mgr_id,
+                    websocket,
+                    abort=transport_abort
+                )
+                self._watch_exit(asyncio.get_running_loop())
+                candidate.set_message_callback(self._route_message)
+                try:
+                    await asyncio.wait_for(candidate.connect(), timeout=self._handshake_timeout)
+                except Exception as e:                       # noqa: BLE001
+                    handshake_failed = True
+                    from ._low_level_transport import HandshakeRefused
+                    quiet = isinstance(e, (ConnectionClosedError, ConnectionClosedOK,
+                                           asyncio.TimeoutError, HandshakeRefused))
+                    (logger.info if quiet else logger.warning)(
+                        f"A WebSocket connection attempt failed during the handshake "
+                        f"({type(e).__name__}: {e}); the session continues"
+                        + ("" if self._transport is None else " on its current connection")
                     )
                     try:
-                        await self._transport.close()
+                        await candidate.close()
                     except Exception:
-                        logger.exception("Error closing superseded transport")
+                        logger.debug("Error closing the failed attempt", exc_info=True)
+                    return
+
+                ### A page that was superseded and is reconnecting on its own
+                ### (it woke from sleep, its socket died before the notice
+                ### reached it) is turned away while the page that took the
+                ### session is connected; only its "Use this tab" button,
+                ### which sends claim=True, takes the session back.
+                ### Otherwise two tabs would trade the session every time
+                ### one of them woke up.
+                live = self._transport
+                if (candidate.frontend_id in self._superseded_pages
+                        and not getattr(candidate, 'claim', False)
+                        and live is not None and live.is_connected()):
+                    handshake_failed = True
+                    logger.debug(
+                        f"Superseded page {candidate.frontend_id} reconnected on "
+                        f"its own; telling it again that another tab has the session"
+                    )
+                    await self._close_retired(candidate, superseded=True)
+                    return
+
+                ### Validated. Retire the previous transport now -- its
+                ### in-flight requests are re-queued by
+                ### _reset_for_reconnect() -- without waiting for its close
+                ### to finish: closing a half-open socket can take the
+                ### library's close_timeout, which must not delay the new
+                ### connection (review WS-3).
+                self._superseded_pages.discard(candidate.frontend_id)
+                old = self._transport
+                if old is not None:
+                    ### Newest tab wins (review WS-2).  A different page
+                    ### (another tab, or this one reloaded) is told it was
+                    ### superseded, so it stops reconnecting and says so
+                    ### instead of taking the session back on its next
+                    ### wake; the same page reconnecting is not.
+                    superseded = _other_page(old, candidate)
+                    if superseded:
+                        self._superseded_pages.add(old.frontend_id)
+                    logger.log(
+                        logging.INFO if superseded else logging.DEBUG,
+                        "Another browser tab opened this session; the earlier "
+                        "tab no longer updates" if superseded else
+                        "New connection while a transport is still active; retiring the old one"
+                    )
                     self._reset_for_reconnect()
+                    asyncio.ensure_future(self._close_retired(old, superseded=superseded))
 
                 ### The frontend is here, so the "never came back" timer no
                 ### longer applies. This must come *after* the retire block
@@ -892,27 +1340,11 @@ class CommMgr( Model, BokehInit ):
 
                 is_reconnect = self._connection_generation > 0
 
-                def transport_abort(error):
-                    # Only report truly fatal errors
-                    logger.error(f"Transport abort: {error}")
-                    self.report_error(error, fatal=True)
-
-                # Create WebSocket transport
-                self._transport = WebSocketTransport(
-                    self.comm_mgr_id,
-                    websocket,
-                    abort=transport_abort
-                )
+                self._transport = candidate
                 # Captured immediately -- see this method's own comment
                 # above for why everything below uses `transport`, not
                 # `self._transport`, from here on.
-                transport = self._transport
-
-                # Set callback
-                transport.set_message_callback(self._route_message)
-
-                # Connect (performs handshake)
-                await transport.connect()
+                transport = candidate
 
                 self._initialized = True
                 self.state = AppState.RUNNING
@@ -1002,6 +1434,11 @@ class CommMgr( Model, BokehInit ):
             should_shutdown = True
 
         finally:
+            if handshake_failed:
+                # Only this attempt failed (see above); the session and any
+                # live connection carry on, so none of the end-of-connection
+                # bookkeeping below applies.
+                return
             ### Ask the transport how the connection ended *before* discarding
             ### it. A close frame means the browser deliberately went away (tab
             ### closed or reloaded); its absence means the peer vanished (sleep,
@@ -1110,6 +1547,21 @@ class CommMgr( Model, BokehInit ):
     ########################################################################
     # Reconnection support
     ########################################################################
+    @staticmethod
+    async def _close_retired(old, superseded: bool = False) -> None:
+        """Close a transport a newer connection has replaced, off the new
+        connection's critical path (transport review WS-3).  When the newer
+        connection is another page, the old page is told first
+        (``__superseded__``) and the socket closes with SUPERSEDED_CLOSE_CODE,
+        either of which the page takes as "stop reconnecting"."""
+        try:
+            if superseded and hasattr(old, 'supersede'):
+                await old.supersede(SUPERSEDED_CLOSE_CODE)
+            else:
+                await old.close()
+        except Exception:
+            logger.exception("Error closing superseded transport")
+
     def _reset_for_reconnect(self, clean_close: Optional[bool] = None) -> None:
         """
         Discard per-connection state while keeping this CommMgr alive.
@@ -1155,7 +1607,7 @@ class CommMgr( Model, BokehInit ):
 
             if self._resend_inflight_on_reconnect:
                 self._send_queue.setdefault(comm_id, []).insert(
-                    0, (message_id, message, callback)
+                    0, (message_id, message, callback, request_id)
                 )
                 requeued += 1
             elif callback is not None:
@@ -1172,6 +1624,7 @@ class CommMgr( Model, BokehInit ):
 
         self._pending.clear()
         self._pending_requests.clear()
+        self._request_meta.clear()
 
         logger.debug(
             f"CommMgr reset for reconnect (generation={self._connection_generation}, "
@@ -1282,6 +1735,20 @@ class CommMgr( Model, BokehInit ):
         """
         self._on_reconnect = callback
 
+    def _watch_exit(self, loop: asyncio.AbstractEventLoop) -> None:
+        """At process exit, tell a connected tab the session ended
+        (2026-12-04).  A kernel shutting down (or restarted) never reaches
+        shutdown(): the process just ends, and its tab used to keep
+        reconnecting for ever.  Registered once, with the loop the
+        WebSocket server runs on; holds the CommMgr weakly."""
+        self._ws_loop = loop
+        if getattr(self, '_exit_watched', False):
+            return
+        self._exit_watched = True
+        import atexit
+        import weakref
+        atexit.register(_tell_page_at_exit, weakref.ref(self))
+
     async def shutdown(self, reason: Optional[ShutdownReason] = None, description: str = ""):
         """Shut down the communications manager."""
         if self.state == AppState.STOPPED:
@@ -1304,8 +1771,17 @@ class CommMgr( Model, BokehInit ):
 
         self.state = AppState.SHUTTING_DOWN
 
-        # Close transport if still connected
+        # Close transport if still connected.  A tab is told the session
+        # ended first (WebSocket only, 2026-12-04): otherwise it reconnects
+        # for ever with no sign that anything is wrong.  A notebook output
+        # learns it from its kernel (no __ended__ over a comm).
         if self._transport:
+            end = getattr(self._transport, 'end_session', None)
+            if callable(end):
+                try:
+                    await end(reason.value if reason else "")
+                except Exception as e:                   # noqa: BLE001
+                    logger.debug(f"Could not tell the page the session ended: {e}")
             try:
                 await self._transport.close()
             except Exception as e:
@@ -1315,6 +1791,8 @@ class CommMgr( Model, BokehInit ):
         self._handlers.clear()
         self._pending.clear()
         self._pending_requests.clear()
+        self._request_meta.clear()
+        self._last_request.clear()
         self._send_queue.clear()
         self._comms.clear()
 
@@ -1334,6 +1812,14 @@ class CommMgr( Model, BokehInit ):
         """
         direction = msg.get('direction')
 
+        if msg.get('type') == RUNNING_NOTICE:
+            self._note_running(msg)
+            return
+
+        if msg.get(UNDECODABLE):
+            await self._route_undecodable(msg, direction)
+            return
+
         if direction == self._self_direction:
             # Response to a request we made ourselves.
             await self._handle_response(msg)
@@ -1349,17 +1835,40 @@ class CommMgr( Model, BokehInit ):
                 f"{self._peer_direction!r}); dropping message"
             )
 
+    async def _route_undecodable(self, msg: Dict[str, Any], direction) -> None:
+        """A frame the transport could not decode (``UNDECODABLE``): a
+        reply reaches its caller as ``msg['message']`` (an error); a
+        request is answered with that error without running its handler."""
+        from ._low_level_transport import TransportNotConnectedError
+        if direction == self._self_direction:
+            await self._handle_response(msg)
+        elif direction == self._peer_direction and msg.get('request_id') and self._transport:
+            reply = {k: msg.get(k) for k in ('comm_id', 'message_id', 'request_id')}
+            reply.update(message=msg.get('message'), direction=self._peer_direction)
+            try:
+                await self._transport.send_message(reply)
+            except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
+                logger.debug(f"Connection closed while answering an undecodable request: {e}")
+        else:
+            logger.warning(f"CommMgr[{self._role}]: dropping an undecodable message "
+                           f"({msg.get('comm_id')}.{msg.get('message_id')})")
+
     async def _handle_response(self, msg: Dict[str, Any]):
         """Handle response from frontend to our request."""
         request_id = msg.get('request_id')
 
         if not request_id or request_id not in self._pending_requests:
-            logger.warning(f"Received response for unknown request: {request_id}")
+            ### After a reconnect or abandon_inflight() a late reply for a
+            ### request this side has forgotten is expected (review PY-1).
+            (logger.debug if self._connection_generation > 0 else logger.warning)(
+                f"Received response for unknown request: {request_id}"
+            )
             return
 
         # Get request info. The message body is retained only so the request can
         # be replayed after a reconnect; it is not needed once a reply arrives.
         comm_id, message_id, _message, callback = self._pending_requests.pop(request_id)
+        self._request_meta.pop(request_id, None)
 
         # Clear pending state for this comm
         if comm_id in self._pending and self._pending[comm_id] == request_id:
@@ -1368,10 +1877,12 @@ class CommMgr( Model, BokehInit ):
         # Call the callback
         try:
             if callback:
-                if inspect.iscoroutinefunction(callback):
-                    await callback(msg['message'])
-                else:
-                    callback(msg['message'])
+                ### isawaitable on the result, not iscoroutinefunction on the
+                ### callback: partials and callable objects returning
+                ### awaitables count too (review PY-2).
+                result = callback(msg['message'])
+                if inspect.isawaitable(result):
+                    await result
         except Exception as e:
             logger.error(f"Error in response callback for {comm_id}.{message_id}: {e}")
             self.report_error(e, fatal=False)
@@ -1405,8 +1916,45 @@ class CommMgr( Model, BokehInit ):
                 })
             return
 
+        # A replay of the comm's last request (RP-1): answered from what
+        # is known about the original instead of running the handler again.
+        last = self._last_request.get(comm_id) if request_id else None
+        if last is not None and last[0] == request_id:
+            if last[1] is None:
+                logger.debug(
+                    f"Dropping replayed {comm_id}.{message_id} ({request_id}): "
+                    f"the original is still running"
+                )
+                # A re-ask (not a reconnect replay) is told so, or the peer
+                # would take the silence for a lost request (REASK_AFTER).
+                if msg.get('reask') and self._transport:
+                    try:
+                        await self._transport.send_message({
+                            'type': RUNNING_NOTICE, 'comm_id': comm_id,
+                            'message_id': message_id, 'request_id': request_id,
+                            'direction': self._peer_direction})
+                    except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
+                        logger.debug(f"Connection closed while answering a re-ask: {e}")
+                return
+            logger.debug(
+                f"Replayed {comm_id}.{message_id} ({request_id}) already "
+                f"answered; sending the reply again"
+            )
+            if self._transport:
+                try:
+                    await self._transport.send_message(last[1])
+                except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
+                    logger.debug(f"Connection closed while resending a reply: {e}")
+            return
+        if request_id:
+            # The third item is for the loop-lag monitor's report only.
+            self._last_request[comm_id] = [
+                request_id, None,
+                _handler_label(comm_id, message_id, self._handlers[comm_id][message_id])]
+
         # Call handler
         handler = self._handlers[comm_id][message_id]
+        self._recent_starts.append((self._now(), _handler_label(comm_id, message_id, handler)))
 
         ### Held from just before calling the handler through the reply
         ### (or error reply) actually being sent -- this comm_id's own
@@ -1422,73 +1970,83 @@ class CommMgr( Model, BokehInit ):
         ### if that invariant is ever violated.
         lock = self._comm_locks.setdefault(comm_id, asyncio.Lock())
 
-        async with lock:
-            try:
-                # Check if handler expects context parameter
-                sig = inspect.signature(handler)
-                if len(sig.parameters) >= 2:
-                    try:
-                        # Handler accepts (message, context)
-                        result = handler(msg['message'], context=self._context)
-                    except Exception as e:
-                        raise RuntimeError(
-                            f"Handler {handler.__name__!r} failed with {type(e).__name__}: {e}"
-                        ) from None
-                else:
-                    # Handler only accepts message
-                    result = handler(msg['message'])
+        try:
+            async with lock:
+                try:
+                    # Check if handler expects context parameter
+                    takes_context = self._takes_context.get(handler)
+                    if takes_context is None:
+                        takes_context = len(inspect.signature(handler).parameters) >= 2
+                        self._takes_context[handler] = takes_context
+                    if takes_context:
+                        try:
+                            # Handler accepts (message, context)
+                            result = handler(msg['message'], context=self._context)
+                        except Exception as e:
+                            ### `from e`, not `from None`: the handler's own
+                            ### traceback is the useful part (review PY-2).
+                            raise RuntimeError(
+                                f"Handler {getattr(handler, '__name__', handler)!r} failed with "
+                                f"{type(e).__name__}: {e}"
+                            ) from e
+                    else:
+                        # Handler only accepts message
+                        result = handler(msg['message'])
 
-                if inspect.isawaitable(result):
-                    result = await result
+                    if inspect.isawaitable(result):
+                        result = await result
 
-                # Send response if there's a request_id
-                if request_id and self._transport:
-                    reply = {
-                        'comm_id': comm_id,
-                        'message_id': message_id,
-                        'request_id': request_id,
-                        'message': result,
-                        'direction': self._peer_direction
-                    }
+                    # Send response if there's a request_id.  Remembered even
+                    # with no transport connected right now: the page replays
+                    # this request when it comes back (RP-1).
+                    if request_id:
+                        reply = {
+                            'comm_id': comm_id,
+                            'message_id': message_id,
+                            'request_id': request_id,
+                            'message': result,
+                            'direction': self._peer_direction
+                        }
 
-                    if getattr(self, '_pending_user_shutdown', False):
-                        ### transport_control is used to manage transport
-                        reply['transport_control'] = 'SHUTDOWN-NOW'
+                        if getattr(self, '_pending_user_shutdown', False):
+                            ### transport_control is used to manage transport
+                            reply['transport_control'] = 'SHUTDOWN-NOW'
 
-                    await self._transport.send_message(reply)
+                        self._remember_reply(comm_id, request_id, reply)
+                        if self._transport:
+                            await self._transport.send_message(reply)
 
-            except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
-                # The handler itself succeeded -- this is the reply-send
-                # racing the peer already going away (browser tab closed,
-                # laptop slept, etc.), not a handler bug. Same benign
-                # category _send_request already special-cases (see its own
-                # except (..., TransportNotConnectedError) clause above) --
-                # there is no peer left to send an error reply to, so unlike
-                # the except Exception branch below, this deliberately does
-                # NOT call report_error() or retry the send: doing so would
-                # just fail again the same way, noisily, for a condition
-                # that was never actually an error.
-                #
-                # TransportNotConnectedError (2026-09) added alongside the
-                # websockets-library exceptions after a real trace showed
-                # this exact reply-send racing a stale-connection teardown
-                # get reported as "Error reported (non-fatal)" here instead
-                # of being recognized as this same benign case -- send_message()
-                # raises this (not ConnectionClosedError/OK) when it finds
-                # self._connected already False, a half-step earlier in the
-                # same kind of race.
-                logger.debug(
-                    f"Connection closed while replying to {comm_id}.{message_id}: {e}"
-                )
+                except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as e:
+                    # The handler itself succeeded -- this is the reply-send
+                    # racing the peer already going away (browser tab closed,
+                    # laptop slept, etc.), not a handler bug. Same benign
+                    # category _send_request already special-cases (see its own
+                    # except (..., TransportNotConnectedError) clause above) --
+                    # there is no peer left to send an error reply to, so unlike
+                    # the except Exception branch below, this deliberately does
+                    # NOT call report_error() or retry the send: doing so would
+                    # just fail again the same way, noisily, for a condition
+                    # that was never actually an error.
+                    #
+                    # TransportNotConnectedError (2026-09) added alongside the
+                    # websockets-library exceptions after a real trace showed
+                    # this exact reply-send racing a stale-connection teardown
+                    # get reported as "Error reported (non-fatal)" here instead
+                    # of being recognized as this same benign case -- send_message()
+                    # raises this (not ConnectionClosedError/OK) when it finds
+                    # self._connected already False, a half-step earlier in the
+                    # same kind of race.
+                    logger.debug(
+                        f"Connection closed while replying to {comm_id}.{message_id}: {e}"
+                    )
 
-            except Exception as e:
-                logger.error(f"Error in handler {comm_id}.{message_id}: {e}")
-                traceback.print_exc()
-                self.report_error(e, fatal=False)
+                except Exception as e:
+                    logger.error(f"Error in handler {comm_id}.{message_id}: {e}")
+                    traceback.print_exc()
+                    self.report_error(e, fatal=False)
 
-                if request_id and self._transport:
-                    try:
-                        await self._transport.send_message({
+                    if request_id:
+                        error_reply = {
                             'comm_id': comm_id,
                             'message_id': message_id,
                             'request_id': request_id,
@@ -1497,20 +2055,32 @@ class CommMgr( Model, BokehInit ):
                                 'traceback': traceback.format_exc()
                             },
                             'direction': self._peer_direction
-                        })
-                    except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as send_exc:
-                        # The handler had a genuine bug (already recorded
-                        # above via report_error) AND the peer is also
-                        # already gone -- nothing left to deliver the error
-                        # reply to. Log quietly and stop; deliberately does
-                        # NOT report_error() this too, or a single real
-                        # handler bug would show up twice in self._errors
-                        # (once for the real cause, once for the unrelated
-                        # fact that telling the client about it also failed).
-                        logger.debug(
-                            f"Connection closed while sending error reply for "
-                            f"{comm_id}.{message_id}: {send_exc}"
-                        )
+                        }
+                        self._remember_reply(comm_id, request_id, error_reply)
+                        try:
+                            if self._transport:
+                                await self._transport.send_message(error_reply)
+                        except (ConnectionClosedError, ConnectionClosedOK, TransportNotConnectedError) as send_exc:
+                            # The handler had a genuine bug (already recorded
+                            # above via report_error) AND the peer is also
+                            # already gone -- nothing left to deliver the error
+                            # reply to. Log quietly and stop; deliberately does
+                            # NOT report_error() this too, or a single real
+                            # handler bug would show up twice in self._errors
+                            # (once for the real cause, once for the unrelated
+                            # fact that telling the client about it also failed).
+                            logger.debug(
+                                f"Connection closed while sending error reply for "
+                                f"{comm_id}.{message_id}: {send_exc}"
+                            )
+        finally:
+            # A handler that ended without a reply -- cancelled because its
+            # connection went away, or nothing to answer -- did not finish:
+            # forget it, so that the page's replay runs it rather than being
+            # dropped as a duplicate of something still running (RP-1).
+            last = self._last_request.get(comm_id)
+            if request_id and last is not None and last[0] == request_id and last[1] is None:
+                del self._last_request[comm_id]
 
         # Fire any shutdown that was requested during handler execution,
         # now that the response (if any) has been sent.
@@ -1520,15 +2090,20 @@ class CommMgr( Model, BokehInit ):
 
             self._pending_user_shutdown = False
 
-            # Signal the shutdown event
-            try:
-                loop = asyncio.get_running_loop()
-                logger.debug(f"CommMgr._handle_request effectuate shutdown")
-                loop.call_soon_threadsafe(self._shutdown_event.set)
-            except RuntimeError:
-                # No event loop running
-                logger.debug(f"CommMgr._handle_request effectuate shutdown without loop")
-                self._shutdown_event.set
+            # Signal the shutdown event.  (A branch for "no running loop" was
+            # removed 2026-11-23: this is a coroutine, so there always is one;
+            # the branch also lacked the call parentheses.  Review PY-2.)
+            logger.debug(f"CommMgr._handle_request effectuate shutdown")
+            asyncio.get_running_loop().call_soon_threadsafe(self._shutdown_event.set)
+
+    def _remember_reply(self, comm_id: str, request_id: str, reply: Dict[str, Any]) -> None:
+        """Record the reply to the comm's last request (see _last_request),
+        before it is sent: a send that fails because the connection went
+        away is exactly the case a replay needs it for.  A newer request
+        on the same comm has already replaced the record; leave that."""
+        last = self._last_request.get(comm_id)
+        if last is not None and last[0] == request_id:
+            last[1] = reply
 
     async def _flush_all_queues(self):
         """Flush all queued messages on startup."""

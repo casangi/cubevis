@@ -43,18 +43,21 @@ import numpy as np
 from bokeh.models import ColumnDataSource
 
 import dataclasses
-from .visibility_plot import _composite_flag_mask
+from .visibility_plot import _composite_flag_mask, _gaps_closed
+from .visibility_plot import _CV_SET_BUSY_JS
 from .visibility_plot import (
     VisibilityPlot, _img_to_uint32, _json_num, wrap_title,
 )
 from ..gridplot.panel_spec import ColorBand, PanelSpec
 from ..gridplot import colormap_scaling as _cms
+from . import colormap_sync as _csync
 from .data.reader import (
     CHANNEL_AXIS_ATTR, CHANNEL_REF_ATTR,
     _agg_value, _cell_bounds, channel_range_to_freq,
 )
 from ..gridplot import raster_grid as _rg
 from ..gridplot.raster_grid import BaselineAxis, normalize_baseline_order
+from ..gridplot.raster_grid import GapAxis, TimeAxis, normalize_time_gaps
 from .axes import Axis
 from .data._antenna_matrix import ANTENNA_DIMS as _ANT_DIM_MAP
 
@@ -272,6 +275,8 @@ class VisibilityRaster(VisibilityPlot):
         stat_chan_window="off",
         baseline_order: Optional[str] = None,
         baseline_combine: Optional[str] = None,
+        time_gaps: str = "shown",
+        freq_gaps: str = "shown",
         **kwargs,
     ) -> None:
         self._quantity     = quantity
@@ -287,6 +292,16 @@ class VisibilityRaster(VisibilityPlot):
         # raster_grid.BaselineAxis.
         self._baseline_order = normalize_baseline_order(baseline_order)
         self._bl_axis: Optional[BaselineAxis] = None
+        # debug-0003: "shown" (time to scale, gaps blank) or "closed" --
+        # the Time axis laid out in positions, one per time cell, a blank
+        # one at each break (raster_grid.TimeAxis, built by each render;
+        # None when the gaps are shown or Time is not an axis).
+        self._time_gaps = normalize_time_gaps(time_gaps)
+        self._time_axis: Optional[TimeAxis] = None
+        # #36 part 3: the same for a Frequency axis (in Hz, not a channel
+        # index): "closed" puts the spectral windows side by side.
+        self._freq_gaps = normalize_time_gaps(freq_gaps, "freq_gaps")
+        self._freq_axis: Optional[GapAxis] = None
         # Where elapsed-time labels count from: the first cell's centre,
         # which is not the axis range's low end now that the range runs
         # to the cells' edges (None until the first render).
@@ -503,6 +518,8 @@ class VisibilityRaster(VisibilityPlot):
         stat_chan_window=None,
         baseline_order: Optional[str] = None,
         baseline_combine: Optional[str] = None,
+        time_gaps: Optional[str] = None,
+        freq_gaps: Optional[str] = None,
     ) -> None:
         """Change axes, quantity, polarization or averaging and re-render
         in place.
@@ -514,6 +531,14 @@ class VisibilityRaster(VisibilityPlot):
         either as it is.
         """
         changed = False
+        if time_gaps is not None:
+            tg = normalize_time_gaps(time_gaps)
+            if tg != self._time_gaps:
+                self._time_gaps = tg;  changed = True
+        if freq_gaps is not None:
+            fg = normalize_time_gaps(freq_gaps, "freq_gaps")
+            if fg != self.freq_gaps:
+                self._freq_gaps = fg;  changed = True
         if baseline_combine is not None:
             bc = normalize_baseline_combine(baseline_combine)
             if bc != self._baseline_combine:
@@ -599,7 +624,7 @@ class VisibilityRaster(VisibilityPlot):
         averaging = self._averaging
         if baselines and only_baselines and self._baseline_combine != "coherent":
             averaging = None
-        return self._title or wrap_title(_auto_title(
+        return self._title or wrap_title(self._titled(_auto_title(
             self._quantity, self._y_info.label, self._x_info.label,
             self._polarization, averaging, self._detrend,
             describe_diff_window(self._stat_time_window)
@@ -610,7 +635,7 @@ class VisibilityRaster(VisibilityPlot):
                 chan_displayed=any(a in (self._y_dim, self._x_dim)
                                    for a in (Axis.CHANNEL, Axis.FREQUENCY))),
             baselines,
-        ))
+        )))
 
     def set_cmap(self, cmap) -> None:
         """Swap the colormap and re-shade from the cached agg.
@@ -636,14 +661,139 @@ class VisibilityRaster(VisibilityPlot):
     # Where the cells are (raster_grid)
     # ------------------------------------------------------------------
 
-    @staticmethod
-    def _axis_half(dim_name: str) -> Optional[float]:
+    def _axis_half(self, dim_name: str) -> Optional[float]:
         """Fixed half-width of a cell along *dim_name*, or ``None`` when
         the width comes from the coordinate spacing.  A Baseline axis is
-        drawn in whole positions (see ``_place_baselines``)."""
+        drawn in whole positions (see ``_place_baselines``).  (A Time
+        axis with its gaps closed was too, until #36; it is now to scale
+        within each run: ``_axis_runs``.)"""
         # The antenna matrix (HRS H7) is drawn in whole positions too.
-        return (BaselineAxis.HALF if dim_name in ("baseline_id",) + _ANT_DIMS
-                else None)
+        if dim_name in ("baseline_id",) + _ANT_DIMS:
+            return BaselineAxis.HALF
+        return None
+
+    def _axis_runs(self, dim_name: str):
+        """``(starts, ends)`` of the runs of an axis with its gaps closed
+        (``GapAxis.run_bounds``), for ``raster_grid.cell_edges``: a cell
+        stays inside its run.  ``None`` for any other axis."""
+        axis = self._gap_axis(dim_name)
+        return axis.run_bounds() if axis is not None else None
+
+    def _gap_axis(self, dim_name: str) -> Optional[GapAxis]:
+        """The closed axis (``GapAxis``) of *dim_name* while its gaps are
+        closed -- ``time`` or ``frequency`` -- else ``None``."""
+        if dim_name == "time":
+            return getattr(self, "_time_axis", None)
+        if dim_name == "frequency":
+            return getattr(self, "_freq_axis", None)
+        return None
+
+    def _axis_width(self, agg, dim_name: str):
+        """The true cell widths *agg* carries along *dim_name* (one per
+        cell; ``raster_grid.cell_edges``, issue #38) -- or ``None``: on an
+        axis with a fixed half-width (``_axis_half``), or when the reader
+        sent none (a kernel from before #38: drawn as before)."""
+        if self._axis_half(dim_name) is not None:
+            return None
+        return _rg.cell_widths(agg, dim_name)
+
+    def _gap_runs(self, dim: str = "time") -> Optional[list]:
+        """The runs of the panel's selection along *dim* (``"time"`` or
+        ``"frequency"``), from the reader
+        (``axis_runs``: full resolution, so a decimated full view and a
+        zoomed detail share one closed axis, #36), or ``None`` if it
+        cannot say (a kernel from before #36): the panel's own aggregate
+        then decides."""
+        sel = getattr(self, "_selection", None)
+        fn = getattr(self._backend, "axis_runs", None)
+        if sel is None or fn is None:
+            return None
+        try:
+            return fn(sel, dim)
+        except Exception:                                 # noqa: BLE001
+            log.debug("axis_runs failed", exc_info=True)
+            return None
+
+    @property
+    def time_gaps(self) -> str:
+        return self._time_gaps
+
+    @property
+    def freq_gaps(self) -> str:
+        """``"shown"`` or ``"closed"``: a Frequency axis (in Hz) with the
+        gaps between spectral windows closed (#36)."""
+        return getattr(self, "_freq_gaps", "shown")
+
+    def _place_gaps(self, agg, primary: bool = False):
+        """``_place_times`` then ``_place_freqs``: every axis with its
+        gaps closed, on its closed axis."""
+        return self._place_freqs(self._place_times(agg, primary=primary),
+                                 primary=primary)
+
+    def _place_freqs(self, agg, primary: bool = False):
+        """``_place_times`` for a Frequency axis in Hz (#36 part 3): the
+        spectral windows side by side, every gap between them removed.
+        Not for a Channel axis (``CHANNEL_AXIS_ATTR``): a channel index
+        has no gaps."""
+        closed = self.freq_gaps == "closed"
+        attrs = getattr(agg, "attrs", None) or {}
+        if (agg is None or "frequency" not in getattr(agg, "dims", ())
+                or not closed or attrs.get(CHANNEL_AXIS_ATTR) is not None):
+            if primary:
+                self._freq_axis = None
+            return agg
+        f = np.asarray(agg.coords["frequency"].values, dtype=np.float64)
+        if primary:
+            runs = self._gap_runs("frequency")
+            if runs:
+                self._freq_axis = GapAxis.from_runs(runs)
+                if not np.isfinite(self._freq_axis.positions_of(f)).all():
+                    runs = None
+            if not runs:
+                self._freq_axis = GapAxis.build(f, width=_rg.cell_widths(agg, "frequency"))
+        axis = getattr(self, "_freq_axis", None)
+        if axis is None:
+            return agg
+        pos = axis.positions_of(f)
+        keep = np.flatnonzero(np.isfinite(pos))
+        out = agg.isel(frequency=keep)
+        out = out.assign_coords(frequency=pos[keep])
+        return out.sortby("frequency")
+
+    def _place_times(self, agg, primary: bool = False):
+        """With the gaps closed, put *agg*'s ``time`` dimension on the
+        closed axis (``raster_grid.GapAxis``), as ``_place_baselines``
+        does for baselines.  *primary* is the panel's own aggregate: the
+        axis is made then, from the selection's runs (``_gap_runs``), or
+        from the aggregate's own cells when the reader cannot say.
+        Anything else (a flag overlay, a zoomed detail) is placed on it,
+        and its cells outside every run are dropped.  The true widths
+        (``time_cell_width``) stay as they are: the closed axis is in
+        seconds within a run."""
+        closed = getattr(self, "_time_gaps", "shown") == "closed"
+        if agg is None or "time" not in getattr(agg, "dims", ()) or not closed:
+            if primary:
+                self._time_axis = None
+            return agg
+        t = np.asarray(agg.coords["time"].values, dtype=np.float64)
+        if primary:
+            runs = self._gap_runs()
+            if runs:
+                self._time_axis = GapAxis.from_runs(runs)
+                # A cell the runs miss (they and the aggregate disagree):
+                # fall back on the aggregate's own cells.
+                if not np.isfinite(self._time_axis.positions_of(t)).all():
+                    runs = None
+            if not runs:
+                self._time_axis = GapAxis.build(t, width=_rg.cell_widths(agg, "time"))
+        axis = self._time_axis
+        if axis is None:
+            return agg
+        pos = axis.positions_of(t)
+        keep = np.flatnonzero(np.isfinite(pos))
+        out = agg.isel(time=keep)
+        out = out.assign_coords(time=pos[keep])
+        return out.sortby("time")
 
     def _place_baselines(self, agg, primary: bool = False):
         """Put *agg*'s baseline dimension, if it has one, in display
@@ -708,10 +858,14 @@ class VisibilityRaster(VisibilityPlot):
         """
         out = []
         for dim, (b0, b1) in ((agg.dims[1], x_range), (agg.dims[0], y_range)):
-            ext = _rg.extent(agg.coords[dim].values, self._axis_half(dim))
+            ext = _rg.extent(agg.coords[dim].values, self._axis_half(dim),
+                             self._axis_width(agg, dim), self._axis_runs(dim))
             if ext is None or ext[0] == ext[1]:
                 out.append((float(b0), float(b1)))
-            elif dim == "baseline_id" or dim in _ANT_DIMS:
+            elif (dim == "baseline_id" or dim in _ANT_DIMS
+                  or self._gap_axis(dim) is not None):
+                # In positions: the backend's range (real values) does
+                # not apply.
                 out.append(ext)
             else:
                 out.append((min(ext[0], float(b0)), max(ext[1], float(b1))))
@@ -747,7 +901,10 @@ class VisibilityRaster(VisibilityPlot):
         y_name, x_name = agg.dims
         yc = np.asarray(agg.coords[y_name].values, dtype=np.float64)
         xc = np.asarray(agg.coords[x_name].values, dtype=np.float64)
-        kw = dict(y_half=self._axis_half(y_name), x_half=self._axis_half(x_name))
+        kw = dict(y_half=self._axis_half(y_name), x_half=self._axis_half(x_name),
+                  y_width=self._axis_width(agg, y_name),
+                  x_width=self._axis_width(agg, x_name),
+                  y_runs=self._axis_runs(y_name), x_runs=self._axis_runs(x_name))
 
         def draw(values):
             return _rg.resample(values, yc, xc, x_range, y_range,
@@ -998,13 +1155,20 @@ class VisibilityRaster(VisibilityPlot):
         if self._agg is None:
             return
 
-        img32 = self._shade_viewport(self._x_range, self._y_range)
+        # At the viewport on screen (issue #48): the full extent here
+        # replaced a zoomed panel's image with the whole raster.
+        if self._current_viewport is not None:
+            vx0, vx1, vy0, vy1 = self._current_viewport
+            xr, yr = (vx0, vx1), (vy0, vy1)
+        else:
+            xr, yr = self._x_range, self._y_range
+        img32 = self._shade_viewport(xr, yr)
         new_data = {
             "image": [img32],
-            "x":     [self._x_range[0]],
-            "y":     [self._y_range[0]],
-            "dw":    [self._x_range[1] - self._x_range[0]],
-            "dh":    [self._y_range[1] - self._y_range[0]],
+            "x":     [xr[0]],
+            "y":     [yr[0]],
+            "dw":    [xr[1] - xr[0]],
+            "dh":    [yr[1] - yr[0]],
         }
         if self._image_source is None:
             self._image_source = ColumnDataSource(data=new_data)
@@ -1028,6 +1192,18 @@ class VisibilityRaster(VisibilityPlot):
         finite = finite.astype(np.float64)
         counts, edges = np.histogram(finite, bins=bins)
         return counts, edges
+
+    def colormap_state(self) -> dict:
+        """What the color-scaling controls should show now: this
+        raster's histogram and scaling settings (``colormap_sync``).
+        Sent with every Plot response and live scaling reply, so the
+        controls follow the picture rather than what was drawn when the
+        sidebar was built."""
+        counts, edges = self.histogram()
+        return _csync.colormap_state(
+            counts, edges, scaling=self._scaling,
+            alpha=self._scaling_alpha, gamma=self._scaling_gamma,
+            vmin=self._scaling_vmin, vmax=self._scaling_vmax)
 
     def colormap_controls(self):
         """Return a Bokeh widget column for scaling / range controls.
@@ -1243,6 +1419,13 @@ class VisibilityRaster(VisibilityPlot):
         # rendered.
         reset_button_col = column(Spacer(height=19), reset_button)
 
+        # Threshold uses only the lower cutoff (2026-11-18): one line
+        # and one field, titled "cutoff" -- see colormap_sync.
+        if self._scaling == "threshold":
+            max_span.visible = False
+            max_input.visible = False
+            min_input.title = "cutoff"
+
         controls = column(
             scaling_select,
             equation,
@@ -1250,6 +1433,21 @@ class VisibilityRaster(VisibilityPlot):
             hist_fig,
             row(reset_button_col, min_input, max_input),
         )
+
+        # Sync source (colormap_sync, 2026-11-18): the Plot response and
+        # the live scaling replies write this raster's colormap_state()
+        # here, and every control above follows.
+        cmap_sync = _csync.sync_source()
+        self._cmap_sync = [cmap_sync]
+        cmap_sync.js_on_change("data", CustomJS(
+            args={"hist_source": hist_source, "min_span": min_span,
+                  "max_span": max_span, "min_input": min_input,
+                  "max_input": max_input, "scaling_select": scaling_select,
+                  "alpha_input": alpha_input, "gamma_input": gamma_input,
+                  "equation": equation,
+                  "equations": {k: _cms.scaling_equation_label(k)
+                                for k in _cms.ALL_SCALINGS}},
+            code=_csync.APPLY_JS))
 
         if self._comm is None:
             # No comm channel (e.g. static/offline construction) --
@@ -1295,24 +1493,35 @@ class VisibilityRaster(VisibilityPlot):
     } else {
         console.warn('[visplot colormap] response had no image:', resp);
     }
-"""
+""" + _csync.APPLY_REPLY_JS
 
         scaling_js = CustomJS(
             args={
                 "comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
                 "equation": equation, "alpha_input": alpha_input,
                 "gamma_input": gamma_input, "equations": equations,
+                "cmap_sync": cmap_sync, "min_span": min_span,
+                "max_span": max_span, "min_input": min_input,
+                "max_input": max_input,
             },
             code=f"""
 const s = cb_obj.value;
 alpha_input.visible = (s === 'log' || s === 'power');
 gamma_input.visible = (s === 'gamma');
 equation.text = equations[s] || s;
+{_csync.THRESHOLD_JS}
 // Set by the plotter when it only shows a scaling that Plot applies
-// (a drill-down from the grid, gridplot G3): nothing to send.
+// (a drill-down from the grid, gridplot G3), and by colormap_sync when a
+// reply only shows the display's own scaling: nothing to send.
+{_csync.QUIET_GUARD_JS}
 if (window.__cvQuietScaling) return;
 console.log('[visplot colormap] sending:', {{scaling: s}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{scaling: s}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1325,12 +1534,18 @@ comm.send('{msg_update_scaling}', {{scaling: s}}, function(resp) {{
             Non-numeric input is silently ignored (matches the old
             Python callbacks' try/except ValueError: pass behaviour)."""
             return CustomJS(
-                args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div},
+                args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
+                      "cmap_sync": cmap_sync},
                 code=f"""
 const v = parseFloat(cb_obj.value);
 if (isNaN(v)) return;
 console.log('[visplot colormap] sending:', {{{field_key}: v}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{{field_key}: v}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1355,7 +1570,7 @@ comm.send('{msg_update_scaling}', {{{field_key}: v}}, function(resp) {{
                 args={"paired_input": paired_input},
                 code="""
 if (cb_obj.location == null || isNaN(cb_obj.location)) return;
-paired_input.value = cb_obj.location.toFixed(6);
+paired_input.value = String(parseFloat(Number(cb_obj.location).toPrecision(6)));
 """,
             )
 
@@ -1376,14 +1591,19 @@ paired_input.value = cb_obj.location.toFixed(6);
             `location` above."""
             return CustomJS(
                 args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
-                      "paired_input": paired_input},
+                      "paired_input": paired_input, "cmap_sync": cmap_sync},
                 code=f"""
 if (cb_obj.dragging) return;  // only act when the drag just ENDED
 const v = cb_obj.location;
 if (v == null || isNaN(v)) return;
-paired_input.value = v.toFixed(6);
+paired_input.value = String(parseFloat(Number(v).toPrecision(6)));
 console.log('[visplot colormap] sending (span release):', {{{field_key}: v}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{{field_key}: v}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1396,13 +1616,18 @@ comm.send('{msg_update_scaling}', {{{field_key}: v}}, function(resp) {{
             is a standard widget event, already confirmed reachable."""
             return CustomJS(
                 args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
-                      "paired_span": paired_span},
+                      "paired_span": paired_span, "cmap_sync": cmap_sync},
                 code=f"""
 const v = parseFloat(cb_obj.value);
 if (isNaN(v)) return;
 paired_span.location = v;
 console.log('[visplot colormap] sending (field submit):', {{{field_key}: v}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{{field_key}: v}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1424,14 +1649,16 @@ comm.send('{msg_update_scaling}', {{{field_key}: v}}, function(resp) {{
             args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
                   "min_span": min_span, "max_span": max_span,
                   "min_input": min_input, "max_input": max_input,
-                  "hist_lo": hist_lo, "hist_hi": hist_hi},
+                  "hist_source": hist_source, "cmap_sync": cmap_sync},
             code=f"""
-min_span.location = hist_lo;
-max_span.location = hist_hi;
-min_input.value = hist_lo.toFixed(6);
-max_input.value = hist_hi.toFixed(6);
+{_csync.RESET_EDGES_JS}
 console.log('[visplot colormap] sending (reset):', {{reset_range: true}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1462,7 +1689,9 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             for which, dim, rng_ in (("x", agg.dims[1], self._x_range),
                                      ("y", agg.dims[0], self._y_range)):
                 lo, hi = _rg.cell_edges(agg.coords[dim].values,
-                                        self._axis_half(dim))
+                                        self._axis_half(dim),
+                                        self._axis_width(agg, dim),
+                                        self._axis_runs(dim))
                 w = np.median(hi - lo) if lo.size else 0.0
                 if w > 0 and rng_[1] > rng_[0]:
                     n = max(1, int(round((rng_[1] - rng_[0]) / w)))
@@ -1504,6 +1733,16 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
         bl_suffix = (" (by length)" if self._bl_axis is not None
                      and self._bl_axis.order == "length" else "")
 
+        # A Time axis with its gaps closed is in closed coordinates: its
+        # ticks read the real time there (UTC or elapsed, as the time
+        # labels say), a blank nothing -- the tick formatter converts
+        # through the runs (tick_format.GAP_AXIS_JS, #36).
+        x_truns = y_truns = None
+        if agg is not None and agg.ndim == 2:
+            xa, ya = self._gap_axis(agg.dims[1]), self._gap_axis(agg.dims[0])
+            x_truns = xa.state() if xa is not None else None
+            y_truns = ya.state() if ya is not None else None
+
         # The antenna matrix (HRS H7): its positions are named by the
         # labels the backend attached.
         if agg is not None and agg.ndim == 2 and set(agg.dims) <= set(_ANT_DIMS):
@@ -1517,8 +1756,8 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
         return PanelSpec(
             kind       = "raster",
             title      = self._effective_title(),
-            x_label    = self.x_label + (bl_suffix if x_is_bl else ""),
-            y_label    = self.y_label + (bl_suffix if y_is_bl else ""),
+            x_label    = _gaps_closed(self.x_label, x_truns) + (bl_suffix if x_is_bl else ""),
+            y_label    = _gaps_closed(self.y_label, y_truns) + (bl_suffix if y_is_bl else ""),
             x_range    = (float(self._x_range[0]), float(self._x_range[1])),
             y_range    = (float(self._y_range[0]), float(self._y_range[1])),
             x_is_time  = x_is_time,
@@ -1536,6 +1775,8 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             y_origin   = self._y_origin,
             x_ticks    = bl_ticks if x_is_bl else None,
             y_ticks    = bl_ticks if y_is_bl else None,
+            x_runs     = x_truns,
+            y_runs     = y_truns,
             time_labels = self._time_labels,
         )
 
@@ -1706,6 +1947,7 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             # Baselines side by side in this panel's order, then ranges
             # that reach the cells' edges (see raster_grid).
             agg = self._place_baselines(agg, primary=True)
+            agg = self._place_gaps(agg, primary=True)
             x_range, y_range = self._grid_extent(agg, x_range, y_range)
 
         self._agg          = agg
@@ -1805,6 +2047,24 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             self._detail = None
         img32 = self._shade_viewport((x0, x1), (y0, y1))
         self._current_viewport = (x0, x1, y0, y1)
+        # Keep _image_source what the browser shows, as the scatter does
+        # (_push_image).  Plot ▶ with the axes unchanged answers with
+        # _image_source's image and no extent (the browser keeps its
+        # zoom), so a full-extent image left here was drawn into the
+        # zoomed box: the picture looked reset to the full view while
+        # the ranges -- and so flagging -- stayed zoomed (issue #48).
+        # Theme switches, reattach and the scaling handlers read it too.
+        new_data = {
+            "image": [img32],
+            "x":     [x0],
+            "y":     [y0],
+            "dw":    [x1 - x0],
+            "dh":    [y1 - y0],
+        }
+        if self._image_source is None:
+            self._image_source = ColumnDataSource(data=new_data)
+        else:
+            self._image_source.data = new_data
         return {
             "image": img32,
             "x0": x0, "x1": x1,
@@ -1822,7 +2082,8 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
     already on the axis, see ``_detail_selection``)."""
 
     def _typical_cell(self, agg, dim: str) -> float:
-        lo, hi = _rg.cell_edges(agg.coords[dim].values, self._axis_half(dim))
+        lo, hi = _rg.cell_edges(agg.coords[dim].values, self._axis_half(dim),
+                                self._axis_width(agg, dim), self._axis_runs(dim))
         return float(np.median(hi - lo)) if lo.size else 0.0
 
     def _finer_than(self, agg, extent_x, extent_y, x0, x1, y0, y1) -> bool:
@@ -1877,6 +2138,9 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
         """Hold a detail aggregate for this viewport if one is needed."""
         if self._quantity not in self._DETAIL_QUANTITIES:
             return
+        # (Closed gaps: until #36 the axis was in positions of the full
+        # aggregate's cells, which a finer query could not share; the
+        # runs-based axis is shared, _detail_selection converts.)
         if not self._is_decimated or not self._finer_than(
                 self._agg, self._x_range, self._y_range, x0, x1, y0, y1):
             return                       # the full aggregate is enough
@@ -1909,6 +2173,13 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
         for which, dim, (lo, hi) in (("x", full.dims[1], x_ext),
                                      ("y", full.dims[0], y_ext)):
             lo, hi = min(lo, hi), max(lo, hi)
+            gap = self._gap_axis(dim)
+            if gap is not None and not (dim == "frequency" and chan_axis == which):
+                # Closed gaps: the viewport is in closed coordinates (#36).
+                span = gap.real_span(lo, hi)
+                if span is None:
+                    return None           # outside the data: nothing finer
+                lo, hi = span
             if dim == "time":
                 if sel.time_range is not None:
                     lo, hi = max(lo, min(sel.time_range)), min(hi, max(sel.time_range))
@@ -1985,7 +2256,8 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             agg = agg.sortby(dim)
         elif hasattr(agg, "attrs") and agg.attrs.get(CHANNEL_AXIS_ATTR) is not None:
             return None
-        return self._place_baselines(agg)
+        # And a Time axis with its gaps closed, on the panel's closed axis.
+        return self._place_gaps(self._place_baselines(agg))
 
     def _query_detail(self, x0, x1, y0, y1) -> Optional[_Detail]:
         """Query the viewport (plus an overscan margin) at higher
@@ -2126,8 +2398,12 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
         y_coords = agg.coords[y_dim_name].values
         x_centre = float(x_coords[gx])
         y_centre = float(y_coords[gy])
-        x_range  = _cell_bounds(x_coords, gx, self._axis_half(x_dim_name))
-        y_range  = _cell_bounds(y_coords, gy, self._axis_half(y_dim_name))
+        x_range  = _cell_bounds(x_coords, gx, self._axis_half(x_dim_name),
+                                self._axis_width(agg, x_dim_name),
+                                self._axis_runs(x_dim_name))
+        y_range  = _cell_bounds(y_coords, gy, self._axis_half(y_dim_name),
+                                self._axis_width(agg, y_dim_name),
+                                self._axis_runs(y_dim_name))
 
         t_range = bl_range = freq_range = None
         if {x_dim_name, y_dim_name} <= set(_ANT_DIMS):
@@ -2135,6 +2411,23 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             # whole selection.  The readout names it ("BL: A&B").
             return self._probe_antenna_cell(agg, value, x_centre, y_centre,
                                             x_range, y_range)
+        # A Time axis with its gaps closed is in positions: the readout
+        # and the identity lookup need the real time (debug-0003).
+        # (And a Frequency axis with its gaps closed, #36 part 3.)
+        for gdim in ("time", "frequency"):
+            ta = self._gap_axis(gdim)
+            if ta is None or gdim not in (x_dim_name, y_dim_name):
+                continue
+            pos = x_centre if x_dim_name == gdim else y_centre
+            rng = x_range if x_dim_name == gdim else y_range
+            real_c = ta.time_at(pos)
+            r = ta.real_of([rng[0], rng[1]])
+            real_r = (float(r[0]), float(r[1])) if np.isfinite(r).all() else None
+            if real_c is not None and real_r is not None:
+                if x_dim_name == gdim:
+                    x_centre, x_range = real_c, real_r
+                else:
+                    y_centre, y_range = real_c, real_r
         if x_dim_name == "time":
             t_range = x_range
         elif y_dim_name == "time":
@@ -2477,7 +2770,7 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
                 # (a detail query does its own placing, with the
                 # channel renumbering: place=False).
                 if place:
-                    oagg = self._place_baselines(oagg)
+                    oagg = self._place_gaps(self._place_baselines(oagg))
                 out.append((rgba, oagg))
             except Exception:
                 log.debug("flag overlay query failed", exc_info=True)
@@ -2514,6 +2807,9 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
                     hit, oagg.coords[y_name].values, oagg.coords[x_name].values,
                     tuple(x_range), tuple(y_range), img32.shape[1], img32.shape[0],
                     y_half=self._axis_half(y_name), x_half=self._axis_half(x_name),
+                    y_width=self._axis_width(oagg, y_name),
+                    x_width=self._axis_width(oagg, x_name),
+                    y_runs=self._axis_runs(y_name), x_runs=self._axis_runs(x_name),
                     how="any") > 0
                 _composite_flag_mask(img32, mask, rgba)
             except Exception:
@@ -2540,15 +2836,17 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
         # which in a gap is a cell the cursor is not on.  A point beyond
         # either end of an axis still clips to the end cell, as it
         # always has (callers range-check first).
-        def find(coords, v, half):
-            ext = _rg.extent(coords, half)
+        def find(coords, v, half, width, runs):
+            ext = _rg.extent(coords, half, width, runs)
             if v <= ext[0]:
                 return int(np.argmin(coords))
             if v >= ext[1]:
                 return int(np.argmax(coords))
-            return _rg.locate(coords, v, half)
-        px = find(x_coords, x, self._axis_half(x_dim_name))
-        py = find(y_coords, y, self._axis_half(y_dim_name))
+            return _rg.locate(coords, v, half, width, runs)
+        px = find(x_coords, x, self._axis_half(x_dim_name),
+                  self._axis_width(agg, x_dim_name), self._axis_runs(x_dim_name))
+        py = find(y_coords, y, self._axis_half(y_dim_name),
+                  self._axis_width(agg, y_dim_name), self._axis_runs(y_dim_name))
         if px < 0 or py < 0:
             return None, None
         return px, py
@@ -2623,6 +2921,10 @@ comm.send('{msg_update_scaling}', {{reset_range: true}}, function(resp) {{
             "scaling_gamma": self._scaling_gamma,
             "scaling_vmin":  self._scaling_vmin,
             "scaling_vmax":  self._scaling_vmax,
+            # The controls follow from this (colormap_sync): a Reset on
+            # a Z-Score threshold, say, comes back with the automatic
+            # cutoff rather than the histogram's edge.
+            "cmap":          self.colormap_state(),
             "image":         src["image"][0],
             "x0":            src["x"][0],
             "x1":            src["x"][0] + src["dw"][0],

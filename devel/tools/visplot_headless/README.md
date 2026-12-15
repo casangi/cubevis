@@ -23,7 +23,7 @@ still works for layout only; it has no kernel, so Plot does nothing.
 | File | What it does |
 |---|---|
 | `live.sh` | `live.sh <steps.py> <out-prefix> [key=value ...]`: start the server, run the steps, stop the server. `key=value` go to `VisibilityPlotter` (`ms=`, `field=`, `kind=`, `scatter_x=`, `layout=`, ...) |
-| `serve.py` | The server: `VisibilityPlotter(headless=False, enable_flagging=True, ...)` under `exe.Context(SYNC)`. Output in `serve.log`, including the `visplot timing:` lines |
+| `serve.py` | The server: `VisibilityPlotter(headless=False, enable_flagging=True, ...)` (`APP=panel`: `VisibilityPlotter.panel(...)`, one panel, as the vispanel task) under `exe.Context(SYNC)`. Output in `serve.log`, including the `visplot timing:` lines |
 | `record_url.sh` | Used as `$BROWSER`; writes the page URL to `url.txt` |
 | `drive.py` | Opens the URL (`VW` x `VH` px, default 1700 x 1100, 8 s settle) and `exec`s the steps file with `pg` (the page), `out`, `FIND`, `os`, `json`, `time`. Prints console errors / warnings, plus lines containing `SHOWLOG` |
 | `find.js` | `pg.evaluate(FIND, None)`: visible flag-tool figures with their screen boxes, panel name, tool and figure ids |
@@ -31,7 +31,8 @@ still works for layout only; it has no kernel, so Plot does nothing.
 
 `examples/`: `shot.py` (screenshot and notification text),
 `busy_timeline.py` (busy indicator against image updates after Plot),
-`raster_flag_drag.py` (toolbar button click, drags, pixel reads).
+`raster_flag_drag.py` (toolbar button click, drags, pixel reads),
+`open_ms.py` (issue #49: Open MS..., a second tab, the server ending with the last tab).
 
 ## Useful handles inside a steps file
 
@@ -55,6 +56,14 @@ still works for layout only; it has no kernel, so Plot does nothing.
   reply by that much, e.g. to check that the busy indicator holds through a
   plot longer than 30 s (`SLOW_PLOT=45 WAIT=60000 DRIVE_TIMEOUT=200
   ./live.sh examples/busy_timeline.py ...`).
+
+- `BLOCK_PLOT=<seconds>` does the same while holding Python's event loop
+  (`time.sleep`), as a handler that works on the loop does: Python answers
+  nothing meanwhile, not even pings (transport review HB-1).
+
+- `CHROME=<path>` runs `drive.py` with that browser executable, and
+  `CVDEBUG=<logger>[,...]` sets those loggers to DEBUG in `serve.log` (e.g.
+  `cubevis.bokeh.transport._comm_mgr` for re-asks and the loop-lag monitor).
 
 - Long runs: start with `setsid nohup ... & disown` and poll for a marker;
   a plain long `sleep` in a tool call has been seen to return early.

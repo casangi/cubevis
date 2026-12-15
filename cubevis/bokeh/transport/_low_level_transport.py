@@ -5,6 +5,7 @@
 # for use with CommMgr.
 ########################################################################
 
+from collections import OrderedDict
 import os
 import asyncio
 import threading
@@ -94,6 +95,24 @@ class TransportNotConnectedError(RuntimeError):
     "CommsTransport: not connected") or catching bare RuntimeError,
     which would also swallow genuinely unrelated bugs.
     """
+    pass
+
+
+# WebSocket close code for a page that belongs to a different session (its
+# comm_mgr_id or backend_id is not this one's): REFUSED_CLOSE_CODE in
+# cubevisjs/src/bokeh/transport/low_level_transport.ts.  Such a page stops
+# reconnecting.  4001 is SUPERSEDED_CLOSE_CODE (_comm_mgr.py).
+REFUSED_CLOSE_CODE = 4002
+# The session ended (2026-12-04): Python sends `__ended__` and closes with
+# this code, so a tab left open stops reconnecting and says so
+# (comm_mgr.ts onEnded).  ENDED_CLOSE_CODE in low_level_transport.ts.
+ENDED_CLOSE_CODE = 4003
+
+
+class HandshakeRefused(Exception):
+    """A page's ``initialize`` names a different session (comm_mgr_id or
+    backend_id).  Raised by WebSocketTransport.connect() after it has told
+    the page and closed with REFUSED_CLOSE_CODE (transport review WS-2)."""
     pass
 
 
@@ -187,10 +206,31 @@ class WebSocketTransport(TransportBase):
         self._close_was_clean: Optional[bool] = None
         self._close_code: Optional[int] = None
 
-        ### Set when the frontend sends '__goodbye__' from its pagehide /
-        ### beforeunload handler. This is a deliberate-departure signal that
-        ### does not depend on the close frame arriving intact.
+        ### Set when the frontend sends '__goodbye__' from its pagehide
+        ### handler. This is a deliberate-departure signal that does not
+        ### depend on the close frame arriving intact.  Cleared again by any
+        ### later frame from the page (transport review WS-4): a page that
+        ### is still talking did not leave.  Bundles before 2026-11-23 also
+        ### send it from beforeunload, which another handler can cancel
+        ### ("Leave site?" -> Stay); without the clearing, a later abrupt
+        ### drop (sleep, network) was taken as a deliberate close and the
+        ### session ended after the 3 s grace instead of waiting.
         self._goodbye_received = False
+        ### Frames received from the page, of any kind (pings included).  The
+        ### CommMgr's re-ask uses it to tell a lost request from a page that is
+        ### merely slow or gone: a request is only given up on once the page
+        ### has shown it is alive (REASK_LIVENESS_TICKS in _comm_mgr.py).
+        ### Transports without it are never re-asked on.
+        self.liveness = 0
+
+        ### The page on the other end, from its `initialize` message: a
+        ### random id per page load (cubevisjs find.object_id).  CommMgr
+        ### compares it with the live transport's to tell another tab (or
+        ### a reload) taking over from the same page reconnecting.
+        self.frontend_id: Optional[str] = None
+        ### True when the page is taking the session back on purpose (its
+        ### "Use this tab" button), rather than reconnecting on its own.
+        self.claim: bool = False
 
     def close_was_clean(self) -> Optional[bool]:
         """
@@ -252,6 +292,8 @@ class WebSocketTransport(TransportBase):
 
             if msg.get('id') == 'initialize' and msg.get('direction') == 'j2p':
                 frontend_id = msg.get('frontend_id')
+                self.frontend_id = frontend_id
+                self.claim = bool(msg.get('claim'))
                 backend_id = msg.get('backend_id')
                 received_comm_mgr_id = msg.get('comm_mgr_id')
 
@@ -267,37 +309,40 @@ class WebSocketTransport(TransportBase):
 
                 warnings = []
 
-                if app:
-                    # Check backend_id
-                    if backend_id and backend_id != app.backend_id:
-                        warning = (
-                            f"Frontend connecting to wrong backend! "
-                            f"Expected: {app.backend_id}, Got: {backend_id}"
-                        )
-                        logger.warning(warning)
-                        warnings.append(warning)
+                ### A page for another session is refused, not warned about
+                ### (transport review WS-2, the part debug-0003 left).  The
+                ### realistic case: a tab left open from an earlier run wakes
+                ### and reconnects to a port a newer process has since been
+                ### given.  Accepted, it would take this session from its own
+                ### page (the newest page wins) and replay its requests here.
+                ### Each server serves one CommMgr, so the page's
+                ### comm_mgr_id must be ours.  backend_id is only checked
+                ### when the page sends one; pages send null today, since
+                ### find.context() does not reach the app context from the
+                ### CommMgr (see cm.ts pageId).  A missing value is accepted:
+                ### older pages, and a check that cannot be made.
+                mismatch = None
+                if received_comm_mgr_id and received_comm_mgr_id != self._comm_mgr_id:
+                    mismatch = (f"comm_mgr_id {received_comm_mgr_id} "
+                                f"(this session: {self._comm_mgr_id})")
+                elif app and backend_id and backend_id != app.backend_id:
+                    mismatch = f"backend_id {backend_id} (this session: {app.backend_id})"
+                if mismatch is not None:
+                    await self._refuse(f"page belongs to another session: {mismatch}")
 
-                    # Check for duplicate frontend (multi-tab detection)
+                if app:
+                    # The newest page takes the session (transport review
+                    # WS-2): CommMgr tells the earlier one it was superseded
+                    # once this handshake succeeds, so a second tab is not a
+                    # warning any more, and the app's frontend_id follows
+                    # the page that has the session.
                     if frontend_id:
                         if app.frontend_id and app.frontend_id != frontend_id:
-                            warning = (
-                                f"Multiple tabs detected! "
-                                f"Existing: {app.frontend_id}, New: {frontend_id}"
+                            logger.debug(
+                                f"New page for this session: {frontend_id} "
+                                f"(was {app.frontend_id})"
                             )
-                            logger.warning(warning)
-                            warnings.append(warning)
-
-                            # Send warning message
-                            await self.websocket.send(serialize({
-                                'type': 'warning',
-                                'message': 'Application already open in another tab',
-                                'existing_frontend_id': app.frontend_id,
-                                'new_frontend_id': frontend_id
-                            }))
-                        else:
-                            # Set frontend_id
-                            app.frontend_id = frontend_id
-                            logger.debug(f"Set frontend_id: {frontend_id}")
+                        app.frontend_id = frontend_id
 
                 # Send acknowledgment
                 await self.websocket.send(serialize({
@@ -318,10 +363,32 @@ class WebSocketTransport(TransportBase):
                 )
 
         except Exception as e:
-            logger.error(f"Error during WebSocket initialization: {e}")
-            if self.abort:
-                self.abort(e)
+            # A failed handshake is this connection attempt's failure, not
+            # the application's: the caller (CommMgr.process_messages)
+            # decides, and keeps the session (transport review WS-1).  So
+            # no self.abort() here, which reports a fatal error.
+            logger.debug(f"WebSocket initialization failed: {type(e).__name__}: {e}")
             raise
+
+    async def _refuse(self, reason: str) -> None:
+        """Tell the page it belongs to another session, close with
+        REFUSED_CLOSE_CODE and raise HandshakeRefused.  The notice goes
+        first, as a message, for the same reason as supersede(): either one
+        is enough for the page to stop reconnecting, and a close code alone
+        can be lost.  Pages before 2026-11-23 ignore both and retry with
+        their usual backoff."""
+        from ...utils import serialize
+        logger.info(f"WebSocket handshake refused: {reason}")
+        try:
+            await self.websocket.send(serialize({'type': '__refused__', 'reason': reason}))
+        except Exception as e:                           # noqa: BLE001
+            logger.debug(f"Could not send __refused__: {e}")
+        try:
+            await self.websocket.close(code=REFUSED_CLOSE_CODE, reason="page belongs to another session")
+        except Exception as e:                           # noqa: BLE001
+            logger.debug(f"Error closing refused WebSocket: {e}")
+        self._closed = True
+        raise HandshakeRefused(reason)
 
     async def send_message(self, message: Dict[str, Any]) -> None:
         """Send a message through the WebSocket."""
@@ -355,15 +422,8 @@ class WebSocketTransport(TransportBase):
                     break
                 try:
                     msg = deserialize(message)
+                    self.liveness += 1
 
-                    ### Transport-level keepalive.
-                    ###
-                    ### Browsers cannot send WebSocket control frames from
-                    ### JavaScript, so the frontend cannot use protocol-level
-                    ### ping/pong to notice that a socket went half-open while
-                    ### the laptop was asleep. It sends an application-level
-                    ### '__ping__' instead. Answer it here and never surface it
-                    ### to the application callback.
                     ### The frontend is being torn down (tab closed, reloaded,
                     ### or navigated away). Record it and keep going -- the
                     ### close frame follows immediately after.
@@ -374,6 +434,25 @@ class WebSocketTransport(TransportBase):
                         self._goodbye_received = True
                         continue
 
+                    ### Anything after a goodbye means the page stayed (its
+                    ### beforeunload was cancelled); the goodbye no longer
+                    ### holds (WS-4).  Nothing follows a real departure's
+                    ### goodbye: the page sends it last, synchronously.
+                    if self._goodbye_received:
+                        logger.debug(
+                            f"Frontend still active after goodbye for "
+                            f"{self._comm_mgr_id}; departure cancelled"
+                        )
+                        self._goodbye_received = False
+
+                    ### Transport-level keepalive.
+                    ###
+                    ### Browsers cannot send WebSocket control frames from
+                    ### JavaScript, so the frontend cannot use protocol-level
+                    ### ping/pong to notice that a socket went half-open while
+                    ### the laptop was asleep. It sends an application-level
+                    ### '__ping__' instead. Answer it here and never surface it
+                    ### to the application callback.
                     if isinstance(msg, dict) and msg.get('type') == '__ping__':
                         await self.websocket.send(serialize({
                             'type': '__pong__',
@@ -427,13 +506,21 @@ class WebSocketTransport(TransportBase):
                     task = asyncio.create_task(self._message_callback(msg))
                     self._pending_message_tasks.add(task)
 
-                    def _on_message_task_done(t, _msg=msg):
+                    ### Only the routing fields: the message itself can be
+                    ### megabytes (an image reply), WS-5.
+                    _what = (
+                        f"{msg.get('comm_id')}.{msg.get('message_id')} "
+                        f"(request_id={msg.get('request_id')})"
+                        if isinstance(msg, dict) else type(msg).__name__
+                    )
+
+                    def _on_message_task_done(t, _what=_what):
                         self._pending_message_tasks.discard(t)
                         if t.cancelled():
                             return
                         exc = t.exception()
                         if exc is not None:
-                            logger.error(f"Error processing message {_msg}: {exc}")
+                            logger.error(f"Error processing message {_what}: {exc}")
 
                     task.add_done_callback(_on_message_task_done)
                 except (ConnectionClosedError, ConnectionClosedOK):
@@ -503,6 +590,53 @@ class WebSocketTransport(TransportBase):
                 self._initialized = False
         self._closed = True
 
+    async def end_session(self, reason: str = "") -> None:
+        """Tell the page the session has ended, then close with
+        ENDED_CLOSE_CODE: it stops reconnecting and says so instead of
+        retrying for ever (2026-12-04).  The notice goes first, as a
+        message, for the same reason as supersede(): a close code alone can
+        be lost.  Pages before 2026-12-04 ignore both and retry."""
+        from ...utils import serialize
+        if self._closed:
+            return
+        self._should_run = False
+        if self.websocket and self._connected:
+            try:
+                await self.websocket.send(serialize({'type': '__ended__', 'reason': reason}))
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Could not send __ended__: {e}")
+            try:
+                await self.websocket.close(code=ENDED_CLOSE_CODE, reason="session ended")
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Error closing ended WebSocket: {e}")
+            finally:
+                self._connected = False
+                self._initialized = False
+        self._closed = True
+
+    async def supersede(self, code: int) -> None:
+        """Tell the page another page has taken the session, then close
+        with *code*.  The notice goes first, as a message: a close code
+        alone can be lost (a 1006 instead), and either one is enough for
+        the page to stop reconnecting."""
+        from ...utils import serialize
+        if self._closed:
+            return
+        self._should_run = False
+        if self.websocket and self._connected:
+            try:
+                await self.websocket.send(serialize({'type': '__superseded__'}))
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Could not send __superseded__: {e}")
+            try:
+                await self.websocket.close(code=code, reason="session opened in another tab")
+            except Exception as e:                       # noqa: BLE001
+                logger.debug(f"Error closing superseded WebSocket: {e}")
+            finally:
+                self._connected = False
+                self._initialized = False
+        self._closed = True
+
     def is_connected(self) -> bool:
         """Check if WebSocket is connected and initialized."""
         return self._connected and self._initialized
@@ -566,9 +700,40 @@ class CommsTransport(TransportBase):
         # that built the application), so connect() reports this cause instead
         # of only "display_bridge() must be called before connect()".
         self._bridge_error: Optional[BaseException] = None
-        self._bridge_started = { }                   # key is self._comm_mgr_id
+        self._bridge_started = False
         self._callback: Optional[Callable] = None
         self._connected = False
+        ### Which comm Python -> JS messages go on (JupyterLab; transport review
+        ### JC-1, checked in JupyterLab 4.6, 2026-11-24).  Every rendering of
+        ### the bridge opens a comm (a reload, a second view of the output), but
+        ### only a page whose CommMgr sent `comm_opened` on it has an app behind
+        ### it: after a reload the output does not come back (BokehJS is not
+        ### loaded when the restored output runs) while the bridge does.  So:
+        ###   * _active_comm: the comm whose page last sent comm_opened.  Sends
+        ###     go there; with none, is_connected() is False and the CommMgr
+        ###     holds messages (instead of losing them on a page with no app);
+        ###   * a new comm opening makes the active one unconfirmed (None) --
+        ###     the page behind it may be gone -- and its requests in flight are
+        ###     queued again (on_frontend('lost')), to go to the next page that
+        ###     completes the handshake (on_frontend('ready'));
+        ###   * the newest page to complete it gets Python's own requests.
+        ###     Older ones keep working for theirs (next point) but no longer
+        ###     get Python's; they are not told (no notice): the WebSocket's
+        ###     full-window notice would cover all of JupyterLab, the view
+        ###     that has the session included (seen 2026-11-24);
+        ###   * a reply goes on the comm its request came on (_reply_comm): with
+        ###     a second view open, replies to the first view's requests went to
+        ###     the newest comm and the first view waited for ever.
+        ### Colab has its own delivery (eval_js) and keeps the old behaviour.
+        self._active_comm = None
+        self._handshaken: list = []               # comms that sent comm_opened, still open
+        self._reply_comm: "OrderedDict[str, Any]" = OrderedDict()
+        self._callback_tasks: set = set()         # JC-4: keep the tasks alive
+        self._comm_manager = None                 # where the target is registered (close)
+        # CommMgr's hook: on_frontend('lost' | 'ready'), on the kernel's loop.
+        self.on_frontend: Optional[Callable[[str], None]] = None
+        self._run_event: Optional[asyncio.Event] = None
+        self._run_loop = None
         self._closed = False
         self._debug = "CUBEVIS_DEBUG" in os.environ
         # _conn_event is set once Comm connection is established
@@ -641,13 +806,33 @@ class CommsTransport(TransportBase):
         self._comm_objs.append(comm)
         self._comm = comm
 
+        if not self._is_colab() and self._active_comm is not None:
+            # A new page or view: the active one may be gone (JC-1).
+            logger.debug(f"CommsTransport: a new comm opened for {self._comm_mgr_id}; "
+                         "waiting for a page to complete the handshake")
+            self._active_comm = None
+            self._notify_frontend('lost')
+
+        def _on_close(msg=None, comm=comm):
+            self._comm_closed(comm)
+
+        try:
+            comm.on_close(_on_close)
+        except Exception:                                # noqa: BLE001
+            logger.debug("CommsTransport: could not register on_close", exc_info=True)
+
         def _invoke_callback(msg):
             if self._callback:
                 # the comm.on_msg callback mechanism is synchronous by design. It expects
                 # a standard function and does not await the result
-                self._main_ioloop.add_callback(
-                    lambda: asyncio.ensure_future(self._callback(msg))
-                )
+                def _start(msg=msg):
+                    task = asyncio.ensure_future(self._callback(msg))
+                    # Keep a reference until done (JC-4): the loop holds
+                    # only a weak one, so an unreferenced task can be
+                    # collected mid-flight.
+                    self._callback_tasks.add(task)
+                    task.add_done_callback(self._callback_tasks.discard)
+                self._main_ioloop.add_callback(_start)
             else:
                 logger.error(f"_recv: no callback is available")
 
@@ -778,6 +963,16 @@ class CommsTransport(TransportBase):
                     if isinstance( raw, str ):
                         actual_message = deserialize(raw)
                         #logger.debug(f"CommsTransport._recv app message: {actual_message}")
+                        if not self._is_colab() and isinstance(actual_message, dict):
+                            if actual_message.get('type') == 'comm_opened':
+                                self._frontend_ready(comm)
+                                return
+                            # A request from this page: its reply goes back here.
+                            rid = actual_message.get('request_id')
+                            if rid and actual_message.get('direction') == 'j2p':
+                                self._reply_comm[rid] = comm
+                                while len(self._reply_comm) > 1024:
+                                    self._reply_comm.popitem(last=False)
                         _invoke_callback(actual_message)
                     else:
                         logger.error(f"_recv: data does not seem to be in a serialized format")
@@ -837,6 +1032,38 @@ class CommsTransport(TransportBase):
     # ------------------------------------------------------------------
     # Phase 1: synchronous – must run inside the cell output context
     # ------------------------------------------------------------------
+    def _notify_frontend(self, event: str) -> None:
+        """Tell the CommMgr (on_frontend), on the kernel's loop, where its
+        handlers run."""
+        hook = self.on_frontend
+        if hook is not None:
+            self._main_ioloop.add_callback(lambda: hook(event))
+
+    def _frontend_ready(self, comm) -> None:
+        """A page's CommMgr completed the handshake on *comm* (comm_opened):
+        Python's own requests go there from now on."""
+        if comm not in getattr(self, '_comm_objs', []):
+            return
+        if comm not in self._handshaken:
+            self._handshaken.append(comm)
+        if self._active_comm is not None and self._active_comm is not comm:
+            self._notify_frontend('lost')    # what is in flight there is sent again here
+        self._active_comm = comm
+        logger.debug(f"CommsTransport: a page has the session {self._comm_mgr_id}")
+        self._notify_frontend('ready')
+
+    def _comm_closed(self, comm) -> None:
+        """The frontend closed *comm* (JC-1)."""
+        for lst in (getattr(self, '_comm_objs', []), self._handshaken):
+            if comm in lst:
+                lst.remove(comm)
+        for rid in [r for r, c in self._reply_comm.items() if c is comm]:
+            del self._reply_comm[rid]
+        if self._active_comm is comm:
+            self._active_comm = None
+            logger.debug(f"CommsTransport: the active comm closed for {self._comm_mgr_id}")
+            self._notify_frontend('lost')
+
     def display_bridge(self) -> None:
         """Display the bridge (``_display_bridge``), recording why it failed."""
         try:
@@ -859,14 +1086,14 @@ class CommsTransport(TransportBase):
 
         In Colab, also enables the custom widget manager automatically.
         """
-        if self._bridge_started.get( self._comm_mgr_id, False ):
+        if self._bridge_started:
             logger.debug( f"display_bridge: already started for {self._comm_mgr_id}" )
             return
 
         logger.debug( f"display_bridge: starting for {self._comm_mgr_id}" )
 
         # prevent restarting a particular Jupyter/Colab comm
-        self._bridge_started[self._comm_mgr_id] = True
+        self._bridge_started = True
 
         # Colab: enable CDN widget manager before any widget is displayed
         if self._is_colab():
@@ -940,14 +1167,63 @@ class CommsTransport(TransportBase):
                     el.style.cssText = "display:block;height:0;overflow:hidden;margin:0;padding:0";
                 }
 
-                function attachComm(comm) {
+                // claim(): the comm for one page CommMgr.  The first claim
+                // takes this render's comm; later ones get a comm of their own
+                // (newComm), so two copies of the GUI rendered from one bridge
+                // render (the cell output and an Output View restored together,
+                // 2026-12-03) do not share one comm, where comm.onMsg holds
+                // only the last copy's handler and the other got no replies.
+                // `comm` stays for bundles that do not claim (they share it).
+                function attachComm(comm, newComm) {
 
-                    window["cubevis_" + targetId] = { comm, dbg_el: isDebug ? el : null };
+                    let claimed = false;
+                    window["cubevis_" + targetId] = {
+                        comm, dbg_el: isDebug ? el : null,
+                        claim: () => {
+                            if (!claimed) { claimed = true; return comm; }
+                            return newComm ? newComm() : comm;
+                        }
+                    };
 
                     if (isDebug) {
                         el.innerHTML = `<div style="padding:5px;background:#ccf;border:1px solid #2196f3">` +
                                        `✅ Bridge Connected (${targetId})</div>`;
                         console.log("CUBEVIS DEBUG: Comm stored for", targetId, window);
+                    }
+                }
+
+                // The kernel going away (2026-12-06): a restart, a shutdown, a
+                // death.  JupyterLab drops a kernel's comms on the page as soon
+                // as a restart begins, so nothing Python sends then arrives
+                // (checked: not from atexit, not from do_shutdown), and the GUI
+                // stayed enabled, looking live.  The kernel connection says it
+                // here; the page's own script listens for this event, with this
+                // bridge's target (its CommMgr's id), and ends the GUI
+                // (cubevis.bokeh.state._companion, COMPANION_PAGE_JS).
+                function watchKernel(kernel) {
+                    let ended = false;
+                    const end = (why) => {
+                        if (ended) return;
+                        ended = true;
+                        const slot = window["cubevis_" + targetId];
+                        if (slot) slot.ended = why;
+                        window.dispatchEvent(new CustomEvent("cubevis-kernel-ended",
+                                                             { detail: { target_id: targetId, why } }));
+                    };
+                    try {
+                        if (kernel.statusChanged && kernel.statusChanged.connect)
+                            kernel.statusChanged.connect((_k, status) => {
+                                // "starting": a new kernel process -- the bridge
+                                // exists only once its kernel runs, and a restart
+                                // the page did not ask for (another page, the
+                                // server's API) shows only this, not "restarting"
+                                if (["starting", "restarting", "autorestarting", "terminating", "dead"].includes(status))
+                                    end(status);
+                            });
+                        if (kernel.disposed && kernel.disposed.connect)
+                            kernel.disposed.connect(() => end("disposed"));
+                    } catch (e) {
+                        console.debug("cubevis bridge: kernel status not watched", e);
                     }
                 }
 
@@ -961,10 +1237,14 @@ class CommsTransport(TransportBase):
                     const kernel = model.widget_manager && model.widget_manager.kernel;
                     if (!kernel || typeof kernel.createComm !== "function") return false;
 
-                    const comm = kernel.createComm(targetId);
-                    comm.onMsg = null;   // set by app/notebook code to receive Python->JS
-                    comm.open({ status: "connected" });
-                    attachComm(comm);
+                    const newComm = () => {
+                        const comm = kernel.createComm(targetId);
+                        comm.onMsg = null;   // set by app/notebook code to receive Python->JS
+                        comm.open({ status: "connected" });
+                        return comm;
+                    };
+                    attachComm(newComm(), newComm);
+                    watchKernel(kernel);
                     return true;
                 }
 
@@ -1223,6 +1503,13 @@ class CommsTransport(TransportBase):
             _esm = esm
             target_id = traitlets.Unicode("").tag(sync=True)
 
+            # The widget's display carries repr() as its text/plain, which
+            # is what a front end without the widget shows: GitHub, nbviewer,
+            # or a saved notebook opened again showed "<...CommBridge object
+            # at 0x...>" (2026-11-30).  The bridge has nothing to say there.
+            def __repr__(self):
+                return ""
+
         self._bridge = CommBridge(target_id=self._comm_mgr_id)
 
         # Register the JS->Python comm target. Python opens the reply channel
@@ -1231,7 +1518,8 @@ class CommsTransport(TransportBase):
         if comm_class_name == "create_comm":
             try:
                 import comm as _comm_pkg
-                _comm_pkg.get_comm_manager().register_target(
+                self._comm_manager = _comm_pkg.get_comm_manager()
+                self._comm_manager.register_target(
                     self._comm_mgr_id, self._on_comm_open
                 )
             except Exception as e:
@@ -1241,7 +1529,8 @@ class CommsTransport(TransportBase):
             shell = get_ipython_kernel_shell()
             if shell is not None:
                 try:
-                    shell.kernel.comm_manager.register_target(
+                    self._comm_manager = shell.kernel.comm_manager
+                    self._comm_manager.register_target(
                         self._comm_mgr_id, self._on_comm_open
                     )
                 except Exception as e:
@@ -1284,6 +1573,16 @@ class CommsTransport(TransportBase):
             display(self._bridge)
             logger.debug(f"CommsTransport.display_bridge: widget displayed for {self._comm_mgr_id}")
 
+    def redisplay_bridge(self) -> None:
+        """Display the bridge widget again (Showable.show(redisplay=True)):
+        a new view opens a new comm, which the re-displayed GUI's CommMgr
+        completes the handshake on.  JupyterLab only."""
+        if self._bridge is None or self._is_colab():
+            return
+        from IPython.display import display
+        display(self._bridge)
+        logger.debug(f"CommsTransport.redisplay_bridge: bridge displayed again for {self._comm_mgr_id}")
+
     # ------------------------------------------------------------------
     # Phase 2: async – wait for the JS handshake to complete
     # ------------------------------------------------------------------
@@ -1325,7 +1624,10 @@ class CommsTransport(TransportBase):
     # TransportBase interface
     # ------------------------------------------------------------------
     def is_connected(self) -> bool:
-        return self._connected
+        if self._is_colab():
+            return self._connected
+        # JupyterLab: a page with an app behind it has the session (JC-1).
+        return self._connected and self._active_comm is not None
 
     def set_message_callback(self, callback: Callable) -> None:
         import inspect
@@ -1383,30 +1685,17 @@ class CommsTransport(TransportBase):
             # the same iframe where CommsTransport registered window["cubevis_rx_cb_..."].
             # The window callback delivers directly to colabComm.onMsg → handleJupyterMessage.
             # BroadcastChannel is also posted for any cross-iframe listeners.
-            import json as _json
             # eval_js only works when called from the main IPython kernel thread.
             # When send_message is called from a Tornado IOLoop callback (as in the
             # full app), eval_js with ignore_result=True silently does nothing.
             # Fix: schedule the eval_js call on the kernel's main asyncio loop using
             # IPython's kernel.io_loop, which runs on the main thread where eval_js works.
+            #
+            # (Until 2026-11-23 an eval_js script was also built here, with a full
+            # json.dumps of the envelope, and never used -- delivery happens in
+            # _deliver_in_thread.  Transport review CO-3.)
             try:
-                from google.colab import output as _colab_output
-                cb_name = f"cubevis_rx_cb_{self._comm_mgr_id}"
-                bc_name = f"cubevis_rx_{self._comm_mgr_id}"
-                env_json = _json.dumps(envelope)
-                js_code = (
-                    f"(()=>{{"
-                    f"const msg={env_json};"
-                    f"const cb=window[{_json.dumps(cb_name)}];"
-                    f"if(typeof cb==='function'){{"
-                    f"  cb(msg);"
-                    f"}} else {{"
-                    f"}}"
-                    f"try{{const bc=new BroadcastChannel({_json.dumps(bc_name)});bc.postMessage(msg);bc.close();}}catch(e){{}}"
-                    f"}})();"
-                )
-
-                _parent_header = getattr(self, '_last_parent_header', {})
+                from google.colab import output as _colab_output  # noqa: F401 -- Colab guard
 
                 # Try Bokeh document approach: update a Bokeh model property.
                 # The Bokeh session has its own always-active WebSocket to the browser.
@@ -1444,34 +1733,25 @@ class CommsTransport(TransportBase):
             except Exception as e:
                 logger.warning("CommsTransport.send_message: eval_js failed: %s", e)
         else:
-            # JupyterLab: single bidirectional kernel comm
-            comm_objs = getattr(self, '_comm_objs', None)
-            if not comm_objs:
-                raise RuntimeError("CommsTransport: not connected (no comm available)")
-
-            ### Send on the most recently opened comm.
-            ###
-            ### _on_comm_open( ) *appends*, so after a browser reload or a
-            ### wake-from-sleep the frontend opens a fresh comm and
-            ### _comm_objs[0] is the dead one from the previous page. Walk
-            ### backwards from newest to oldest and prune anything that raises.
-            for comm in reversed(list(comm_objs)):
-                try:
-                    comm.send(envelope)
-                    #logger.debug("<<send_message>> sent via comm")
-                    return
-                except Exception as e:
-                    logger.debug(
-                        "CommsTransport.send_message: comm send failed (%s); trying an older comm", e
-                    )
-                    try:
-                        comm_objs.remove(comm)
-                    except ValueError:
-                        pass
-
-            logger.warning(
-                "CommsTransport.send_message: no live comm could accept the message"
-            )
+            # JupyterLab: kernel comms, one per rendering of the bridge (JC-1).
+            # A reply goes back on the comm its request came on; anything
+            # else on the comm of the page that has the session.
+            rid = message.get('request_id') if isinstance(message, dict) else None
+            comm = self._reply_comm.pop(rid, None) if rid and message.get('direction') == 'j2p' else None
+            if comm is None:
+                comm = self._active_comm
+            if comm is None:
+                # No page with an app: raise, so the CommMgr holds the
+                # message rather than losing it (JC-2: a warning used to be
+                # logged and the message dropped, leaving the comm pending).
+                raise TransportNotConnectedError(
+                    "CommsTransport: no page has completed the handshake")
+            try:
+                comm.send(envelope)
+            except Exception as e:
+                logger.debug("CommsTransport.send_message: comm send failed (%s)", e)
+                self._comm_closed(comm)
+                raise TransportNotConnectedError(f"CommsTransport: comm send failed: {e}") from e
 
     async def run(self) -> None:
         """
@@ -1484,8 +1764,13 @@ class CommsTransport(TransportBase):
         CommMgr.process_messages( ) as "the transport closed", which ends the
         session instead of waiting for the frontend to come back.
         """
-        while not self._closed:
-            await asyncio.sleep(0.1)
+        # An event set by close(), not a 100 ms poll (JC-4).  close() may run
+        # on another loop, so it sets it with call_soon_threadsafe.
+        self._run_loop = asyncio.get_running_loop()
+        self._run_event = asyncio.Event()
+        if self._closed:
+            return
+        await self._run_event.wait()
 
 
     async def close(self) -> None:
@@ -1540,6 +1825,21 @@ class CommsTransport(TransportBase):
             #logger.debug(f"CommsTransport.close: teardown done={_done.is_set()} for {self._comm_mgr_id}")
 
         self._comm_objs = []
+        self._handshaken = []
+        self._active_comm = None
+        self._reply_comm.clear()
         self._connected = False
         self._bridge = None
+        # The comm target held this transport for the life of the kernel (JC-4).
+        if self._comm_manager is not None:
+            try:
+                self._comm_manager.unregister_target(self._comm_mgr_id, self._on_comm_open)
+            except Exception:                            # noqa: BLE001
+                logger.debug("CommsTransport: could not unregister the comm target", exc_info=True)
+            self._comm_manager = None
+        if self._run_event is not None and self._run_loop is not None:
+            try:
+                self._run_loop.call_soon_threadsafe(self._run_event.set)
+            except RuntimeError:
+                pass                                     # that loop has ended
 

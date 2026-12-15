@@ -6,11 +6,16 @@
                                                   directory and variables are asked), or
                                                   change one there; a host set up before
                                                   offers another kernel at the end too
+    python -m cubevis.setup kernel NAME --forget  forget a kernel (its Jupyter kernels too)
     python -m cubevis.setup kernel NAME [--workdir DIR] [--env VARS] [--environment ENV]
                                                   change one kernel: its working directory,
                                                   variables ('none' for none) or environment
                                                   (asked, without options); its launcher is
                                                   written again and run once
+    python -m cubevis.setup HOST --devel          kernels on HOST run this checkout's code: a
+                                                  wheel built here, installed in this computer's
+                                                  development environment there (made once,
+                                                  then updated in place)
     python -m cubevis.setup HOST --2fa            HOST's login asks for a second factor
     python -m cubevis.setup HOST --pythonhome     HOST's kernels set PYTHONHOME (Python
                                                   starts slowly there: autofs)
@@ -18,7 +23,16 @@
                                                   setup's configuration; change nothing
     python -m cubevis.setup                       the same, asking for the host
     python -m cubevis.setup status                what is set up
+    python -m cubevis.setup status NAME           one kernel (by its name or its Jupyter
+                                                  kernel's) or environment: all its names,
+                                                  where its conda environment is on the node
+                                                  and how to change it yourself
     python -m cubevis.setup check [NAME]          test logins and kernels; change nothing
+    python -m cubevis.setup update-data [HOST]    the newest CASA data in the environments setup
+                                                  gave a copy of it (on HOST; without it,
+                                                  everywhere); then offers this computer's too
+                                                  (--local: yes, --no-local: no; update-data
+                                                  local: only this computer's)
     python -m cubevis.setup network NAME          go through a network's logins again
     python -m cubevis.setup network NAME --inside-here
                                                   go directly from where this computer is
@@ -40,8 +54,9 @@ in ``bin/``, ``changes.log`` (every change) and ``setup.log`` (every
 command).  ssh's connection sockets are on local disk
 (``/tmp/cubevis-<uid>``).  On the nodes it writes only the kernels'
 launchers (``~/.config/cubevis/launch/<id>/``), its own environments (with
-their jobs and logs in ``~/.config/cubevis/make/``), and -- for a
-development install, on request -- a copy of the code in one of them.
+their jobs and logs in ``~/.config/cubevis/make/``), and -- with ``--devel``
+-- a wheel of this checkout (``~/.config/cubevis/wheels/``) installed in this
+computer's development environment there.
 """
 from __future__ import annotations
 
@@ -56,12 +71,26 @@ from .hostsetup import check_kernel, cmd_cleanup, cmd_host, rtilde
 from .steps import Ctx, last_line, local_steps, network_steps
 from .ui import UI, Quit, tilde
 
-COMMANDS = ("status", "check", "network", "jupyter", "diagnose", "kernel")
+COMMANDS = ("status", "check", "network", "jupyter", "diagnose", "kernel", "update-data")
 
 
 # ==========================================================================
 # Commands
 # ==========================================================================
+
+def _env_data(e: dict) -> str:
+    """CASA's data of setup's in environment record *e*, for ``status``."""
+    from . import capabilities as _caps
+    from .launcher import env_casa_data
+    d = env_casa_data(e)
+    if d:
+        vers = _caps.describe_versions(d.get("versions"))
+        return (f"CASA's data: setup's copy ({vers or 'version not known'}"
+                + (f", from {str(d['at'])[:10]}" if d.get("at") else "") + "), ")
+    if e.get("casa_site_config"):
+        return "CASA's data: the casadata package (old; update-data replaces it), "
+    return ""
+
 
 def cmd_status(c: Ctx) -> int:
     ui, st = c.ui, c.st
@@ -71,6 +100,8 @@ def cmd_status(c: Ctx) -> int:
     ui._p(f"    {'computer':<10} {host_id()} ({tilde(S.host_state_path().parent)})")
     for k in ("python", "store"):
         ui._p(f"    {k:<10} {loc.get(k) or '-'}")
+    from . import localdata as _ld
+    ui._p(f"    {'casa data':<10} {_ld.describe(_ld.report())}")
     from . import inside as _in
     if not st.networks():
         ui._p("    nothing set up yet: python -m cubevis.setup HOST")
@@ -129,11 +160,17 @@ def cmd_status(c: Ctx) -> int:
                      "every node" if e.get("hosts") == "all" else ", ".join(e.get("hosts") or []))
             state_ = "ok" if e.get("status") == "ok" else f"{e.get('status')} ({e.get('last_error')})"
             ui._p(f"      environment {en}: {e.get('kind')} {e.get('python')} on {where}, "
-                  + ("made by setup, " if e.get("marker") else "")
+                  + ("setup's development environment, " if (e.get("marker") or {}).get("devel")
+                     else "made by setup, " if e.get("marker") else "")
                   + (f"cubevis {e['cubevis']}, " if e.get("cubevis") else "")
                   + (f"runs {_caps.describe({'visplot': e.get('visplot'), 'iclean': e.get('iclean')})}, "
                      if e.get("visplot") is not None or e.get("iclean") is not None else "")
-                  + ("CASA's data: setup's copy, " if e.get("casa_site_config") else "") + state_)
+                  + _env_data(e) + state_)
+            users = sorted(kn for kn, k in st.section("kernels").items()
+                           if k.get("environment") == en)
+            ui._p("        used by " + (("kernel" + ("s " if len(users) > 1 else " ")
+                                         + ", ".join(users)) if users else "no kernel")
+                  + f" (python -m cubevis.setup status {users[0] if users else en}: its names)")
         for kn, k in sorted(st.section("kernels").items()):
             e = envs_.get(k.get("environment")) or {}
             if e.get("network") != name:
@@ -142,7 +179,9 @@ def cmd_status(c: Ctx) -> int:
             for nn in st.nodes(name).values():
                 home = home or nn.get("home")
             state_ = "ok" if k.get("status") == "ok" else f"{k.get('status')} ({k.get('last_error')})"
-            ui._p(f"      kernel {kn}: environment {k.get('environment')}, starts in "
+            ui._p(f"      kernel {kn}: environment "
+                  + (rtilde(e.get("prefix"), home) if e.get("prefix") else str(k.get("environment")))
+                  + ", starts in "
                   f"{rtilde(k.get('workdir'), home) if k.get('workdir') else '~'}"
                   + (", sets " + ", ".join(sorted(k["env"])) if k.get("env") else "")
                   + (", sets PYTHONHOME" if k.get("pythonhome") else "")
@@ -186,6 +225,146 @@ def cmd_status(c: Ctx) -> int:
     if old:
         ui._p("    not used any more (earlier layout): " + ", ".join(tilde(p) for p in old))
     return 0
+
+
+# --------------------------------------------------------------------------
+# status NAME: one kernel's (or environment's) names, in one place
+# --------------------------------------------------------------------------
+
+def _node_home(st, e: dict, node: Optional[str] = None) -> Optional[str]:
+    nodes = st.nodes(e.get("network")) if e.get("network") else st.nodes()
+    if node and node in nodes and nodes[node].get("home"):
+        return nodes[node]["home"]
+    return next((v.get("home") for v in nodes.values() if v.get("home")), None)
+
+
+def _where(st, e: dict) -> str:
+    if e.get("cluster"):
+        return f"cluster {e['cluster']}"
+    hosts = e.get("hosts") or []
+    return ("node " + ", ".join(hosts)) if hosts and hosts != "all" else f"network {e.get('network')}"
+
+
+def _kind_of_environment(e: dict) -> str:
+    from .hostsetup import is_devel
+    m = e.get("marker")
+    if is_devel(m):
+        who = (m.get("setup") or {}).get("host")
+        return ("setup's development environment" + (f" of {who}" if who else "")
+                + " (--devel): setup replaces cubevis in it at each setup HOST --devel")
+    if isinstance(m, dict) and m.get("schema") == 1:
+        return (f"setup's own, for cubevis {m.get('version')}: shared by every kernel with "
+                "that code, and kept as made")
+    return "yours (setup never installs into it)"
+
+
+def _environment_lines(ui, st, en: str, e: dict, node: Optional[str]) -> None:
+    import posixpath
+    prefix = e.get("prefix")
+    m = e.get("marker") if isinstance(e.get("marker"), dict) else {}
+    tool = posixpath.basename(m.get("tool") or e.get("tool") or "") or "conda"
+    ui._p(f"    environment    {prefix or e.get('python')}  (on {_where(st, e)})")
+    if prefix:
+        ui._p(f"      conda name   {posixpath.basename(prefix.rstrip('/'))}  "
+              f"(what {tool} env list shows)")
+    ui._p(f"      what it is   {_kind_of_environment(e)}")
+    v = e.get("cubevis")
+    ui._p(f"      holds        cubevis {v or '-'}"
+          + (f", Python {e['python_version']}" if e.get("python_version") else "")
+          + (f", kernel-side code {e['fingerprint']}" if e.get("fingerprint") else "")
+          + (f" (checked on {e['checked_on']})" if e.get("checked_on") else ""))
+    data = _env_data(e)
+    if data:
+        ui._p(f"      casa data    {data.split(': ', 1)[1].rstrip(', ')}"
+              + (f" in {rtilde(m['casa_data']['dir'], _node_home(st, e, node))}"
+                 if (m.get("casa_data") or {}).get("dir") else "")
+              + ("; python -m cubevis.setup update-data HOST updates it" if m.get("casa_data") else ""))
+    ui._p(f"      setup's name {en}  (python -m cubevis.setup kernel K --environment {en})")
+    if prefix:
+        ui._p(f"      to change it, on {node or 'the node'}:  {tool} activate {prefix}")
+        ui._p(f"                   or, without activating:  {prefix}/bin/python "
+              "-m pip install ...")
+        if m.get("schema") == 1 and not m.get("devel"):
+            ui._p("                   (a change there reaches every kernel that uses it, on every "
+                  "computer; if it changes the kernel-side code, setup and visplot flag them)")
+
+
+def cmd_status_one(c: Ctx, name: str) -> int:
+    """``status NAME``: kernel *NAME* -- setup's name, or the name of its
+    Jupyter kernel -- with every name it goes by: what to pass as
+    ``kernel_name=``, its Jupyter kernels, its environment on the node
+    (directory, conda name, what it is, setup's name for it, how to
+    activate it).  Or environment *NAME* (its directory, conda name or
+    setup's name) and the kernels that use it."""
+    ui, st = c.ui, c.st
+    kernels, envs_ = st.section("kernels"), st.section("environments")
+    kn = name if name in kernels else None
+    if kn is None and name.startswith("cubevis-"):
+        for cand in sorted(kernels, key=len, reverse=True):
+            if any(jn == name for jn, _n in J.specs_for(st, cand)) or name in (
+                    J.jupyter_name(cand),) or name.startswith(J.jupyter_name(cand) + "-"):
+                kn = cand
+                break
+    if kn is not None:
+        k = kernels[kn]
+        en = k.get("environment")
+        e = envs_.get(en) or {}
+        node = k.get("checked_on")
+        home = _node_home(st, e, node)
+        ui.heading(f"Kernel {kn}")
+        ui._p(f"    use it as      kernel_name=\"{kn}\"   (visplot, iclean, and "
+              "CUBEVIS_TEST_KERNEL)")
+        specs = J.specs_for(st, kn)
+        for jn, jnode in specs:
+            ui._p(f"    Jupyter kernel {jn}   (\"cubevis {kn} on {jnode}\" in Jupyter's menus; "
+                  "what jupyter_client takes)")
+        if not specs:
+            ui._p(f"    Jupyter kernel none here yet: python -m cubevis.setup jupyter {kn} "
+                  f"makes {J.jupyter_name(kn)}")
+        ui._p(f"    runs on        {_where(st, e)}" + (f", last on {node}" if node else ""))
+        ui._p(f"    starts in      {rtilde(k.get('workdir'), home) if k.get('workdir') else '~'}"
+              + ("; sets " + " ".join(f"{a}={b}" for a, b in sorted(k['env'].items()))
+                 if k.get("env") else ""))
+        if k.get("launcher"):
+            ui._p(f"    launcher       {rtilde(k['launcher'], home)} (on the node)")
+        if k.get("devel_of"):
+            ui._p(f"    devel twin of  kernel {k['devel_of']} (setup HOST --devel)")
+        twins = sorted(t for t, v in kernels.items() if v.get("devel_of") == kn)
+        if twins:
+            ui._p(f"    devel kernel   {', '.join(twins)} (this checkout's code, --devel)")
+        if (k.get("capabilities") or {}).get("iclean"):
+            from . import capabilities as _caps
+            ui._p(f"    casa data      {_caps.describe_data(k.get('casa_data'), home)}"
+                  + (" (setup's copy)" if (k.get("casa_data") or {}).get("setup_copy") else ""))
+        state_ = k.get("status") or "-"
+        ui._p(f"    status         {state_}" + (f" ({k.get('last_error')})"
+                                                if state_ != "ok" and k.get("last_error") else "")
+              + (f", checked {k['last_checked']}" if k.get("last_checked") else ""))
+        if e:
+            _environment_lines(ui, st, en, e, node)
+            others = sorted(o for o, v in kernels.items() if v.get("environment") == en and o != kn)
+            if others:
+                ui._p(f"      also used by kernel{'s' if len(others) > 1 else ''} "
+                      + ", ".join(others))
+        else:
+            ui._p(f"    environment    {en} (not recorded: python -m cubevis.setup kernel {kn} "
+                  "--environment ENV)")
+        return 0
+    import posixpath
+    hits = [en for en, e in sorted(envs_.items())
+            if name in (en, e.get("prefix"), posixpath.basename((e.get("prefix") or "").rstrip("/")))]
+    if hits:
+        for en in hits:
+            e = envs_[en]
+            ui.heading(f"Environment {posixpath.basename((e.get('prefix') or en).rstrip('/'))}")
+            _environment_lines(ui, st, en, e, None)
+            users = sorted(o for o, v in kernels.items() if v.get("environment") == en)
+            ui._p("    kernels        " + (", ".join(users) if users else "none"))
+        return 0
+    ui.fail(f"no kernel or environment {name!r} here"
+            + (f"; kernels: {', '.join(sorted(kernels))}" if kernels else "")
+            + " (python -m cubevis.setup status lists everything)")
+    return 1
 
 
 def cmd_check(c: Ctx, target: Optional[str]) -> int:
@@ -369,6 +548,9 @@ def main(argv=None) -> int:
     p.add_argument("--kernel", metavar="NAME", help="with HOST: add or change this kernel there")
     p.add_argument("--cleanup", action="store_true",
                    help="with HOST: remove environments setup made there (nothing else)")
+    p.add_argument("--devel", action="store_true",
+                   help="with HOST: its kernels run this checkout's code -- a wheel built here, "
+                        "installed in this computer's development environment there")
     p.add_argument("--2fa", dest="twofactor", action="store_const", const=True,
                    help="with HOST: its login asks for a second factor (a code, a push)")
     p.add_argument("--no-2fa", dest="twofactor", action="store_const", const=False,
@@ -385,6 +567,10 @@ def main(argv=None) -> int:
                     help="add or change this kernel there")
     ph.add_argument("--cleanup", dest="cleanup_after", action="store_true",
                     help="remove environments setup made there (nothing else)")
+    ph.add_argument("--devel", dest="devel_after", action="store_true",
+                    help="its kernels run this checkout's code: a wheel built here, installed "
+                         "in this computer's development environment there (made once, then "
+                         "updated in place)")
     ph.add_argument("--2fa", dest="twofactor_after", action="store_const", const=True,
                     help="its login asks for a second factor: no stored password; you log in "
                          "in a terminal and the connection is shared")
@@ -395,7 +581,11 @@ def main(argv=None) -> int:
                          "search for its installation (slow on autofs)")
     ph.add_argument("--no-pythonhome", dest="pythonhome_after", action="store_const",
                     const=False, help="its kernels (or --kernel NAME) do not set PYTHONHOME")
-    sub.add_parser("status", help="what is set up")
+    pst = sub.add_parser("status", help="what is set up; with NAME, one kernel or environment "
+                                        "and all its names")
+    pst.add_argument("name", nargs="?", metavar="NAME",
+                     help="a kernel (setup's name or its Jupyter kernel's) or an environment "
+                          "(its directory, conda name or setup's name for it)")
     pd = sub.add_parser("diagnose", help="how ssh reaches HOST, next to setup's configuration; "
                                          "one login attempt, nothing changed")
     pd.add_argument("dhost", metavar="host")
@@ -419,6 +609,18 @@ def main(argv=None) -> int:
                     help="its variables, NAME=value separated by spaces ('none' for none)")
     pk.add_argument("--environment", metavar="ENV", help="another environment of setup's "
                                                          "(python -m cubevis.setup status)")
+    pk.add_argument("--forget", action="store_true",
+                    help="forget the kernel: its record and its Jupyter kernels here (its "
+                         "environment on the node stays: --cleanup HOST removes setup's)")
+    pu = sub.add_parser("update-data", help="the newest CASA data in setup's environments (and, "
+                                            "if you want, this computer's)")
+    pu.add_argument("utarget", nargs="?", metavar="HOST",
+                    help="a host (default: every one where setup gave an environment CASA's "
+                         "data); 'local': only this computer's")
+    pu.add_argument("--local", dest="local_data", action="store_const", const=True,
+                    help="update this computer's CASA data too, without asking")
+    pu.add_argument("--no-local", dest="local_data", action="store_const", const=False,
+                    help="leave this computer's CASA data alone, without asking")
     pn.add_argument("--inside-here", action="store_true",
                     help="add where this computer is now to the network's inside ranges, "
                          "after checking that its nodes answer directly from here")
@@ -439,6 +641,7 @@ def main(argv=None) -> int:
     a = p.parse_args(argv)
     a.kernel = getattr(a, "kernel_after", None) or a.kernel
     a.cleanup = a.cleanup or getattr(a, "cleanup_after", False)
+    a.devel = a.devel or getattr(a, "devel_after", False)
     if getattr(a, "twofactor_after", None) is not None:
         a.twofactor = a.twofactor_after
     if getattr(a, "pythonhome_after", None) is not None:
@@ -453,6 +656,8 @@ def main(argv=None) -> int:
         p.error("--cleanup goes with a host: python -m cubevis.setup --cleanup HOST")
     if a.cleanup and a.kernel:
         p.error("--cleanup and --kernel do not go together")
+    if a.devel and (a.cmd != "host" or a.cleanup):
+        p.error("--devel goes with a host: python -m cubevis.setup HOST --devel")
     answers = dict(kv.split("=", 1) for kv in a.answer if "=" in kv)
     ui = UI(yes=a.yes, answers=answers)
     try:
@@ -467,7 +672,7 @@ def main(argv=None) -> int:
         os.environ["GPG_TTY"] = os.ttyname(0)
     try:
         if a.cmd == "status":
-            return cmd_status(c)
+            return cmd_status_one(c, a.name) if a.name else cmd_status(c)
         if a.cmd == "check":
             return cmd_check(c, a.target)
         if a.cmd == "diagnose":
@@ -475,16 +680,19 @@ def main(argv=None) -> int:
             return cmd_diagnose(c, a.dhost, full=a.full)
         if a.cmd == "network":
             rc = cmd_inside_here(c, a.name) if a.inside_here else cmd_network(c, a.name)
+        elif a.cmd == "update-data":
+            from .hostsetup import cmd_update_data
+            rc = cmd_update_data(c, a.utarget, a.local_data)
         elif a.cmd == "jupyter":
             rc = cmd_jupyter(c, a.jkernel, a.node)
         elif a.cmd == "kernel":
             from .hostsetup import cmd_kernel
             rc = cmd_kernel(c, a.kname, workdir=a.workdir, env_vars=a.env_vars,
-                            environment=a.environment)
+                            environment=a.environment, forget=a.forget)
         elif a.cmd == "host":
             rc = (cmd_cleanup(c, a.host) if a.cleanup
                   else cmd_host(c, a.host, a.kernel, twofactor=a.twofactor,
-                                pythonhome=a.pythonhome))
+                                pythonhome=a.pythonhome, devel_=a.devel))
         else:
             rc = cmd_walk(c)
         ui.show_changes()

@@ -22,7 +22,10 @@ enum AppState {
     RUNNING = "running",
     SHUTTING_DOWN = "shutting_down",
     STOPPED = "stopped",
-    ERROR = "error"
+    ERROR = "error",
+    // Another page (tab) has the session; this one stops reconnecting
+    // until its "Use this tab" button is pressed (transport review WS-2).
+    SUPERSEDED = "superseded"
 }
 
 /**
@@ -74,7 +77,25 @@ interface PendingRequest {
      */
     message: any
     callback?: (response: any) => void
+    /** Re-ask bookkeeping (see REASK_AFTER_MS): when the request was sent or
+     *  last heard of, when it was re-asked, and the transport's liveness then. */
+    heard?: number
+    reasked?: number
+    livenessAtReask?: number
 }
+
+// Re-ask, as in _comm_mgr.py (REASK_AFTER; issue #35, 2026-11-23).  There is
+// no deadline on a request: a request is never failed for being slow or for
+// there being no connection.  A request with no reply for REASK_AFTER_MS is
+// sent again (same request_id, reask: true); Python answers with the stored
+// reply, `__running__`, or by running it.  It is forgotten (callback called
+// with {error}) only if the re-ask goes unanswered while Python shows it is
+// alive: REASK_LIVENESS_TICKS frames from it (pongs count) since the re-ask.
+// WebSocket only (the transport with a liveness count).
+const REASK_AFTER_MS = 30000
+const REASK_LIVENESS_TICKS = 2
+const REASK_CHECK_MS = 5000
+const RUNNING_NOTICE = '__running__'
 
 /**
  * CommMgr namespace for Bokeh properties
@@ -92,6 +113,14 @@ export namespace CommMgr {
 
 export interface CommMgr extends CommMgr.Attrs {}
 
+// Failed reconnects in a row before a tab says it lost its Python
+// (showLostStrip, 2026-12-04): about 7 s with the backoff (1, 2, 4 s).
+const LOST_STRIP_AFTER = 3
+// Refused reconnects in a row (nothing listens on 127.0.0.1: the Python is
+// gone; err.refused, low_level_transport.ts connect()) before a tab that
+// was connected says the session ended (2026-12-05).
+const REFUSED_ENDS_AFTER = 3
+
 /**
  * Communications Manager - Bokeh Model
  * 
@@ -107,12 +136,44 @@ export class CommMgr extends Model {
     private transport?: TransportBase
 
     private reconnectAttempts: number = 0
+    // Refused reconnects in a row, and whether this page was ever
+    // connected (REFUSED_ENDS_AFTER, 2026-12-05).
+    private refusedInRow: number = 0
+    private everConnected: boolean = false
     private maxReconnectAttempts: number = 10
     private reconnectDelay: number = 1000  // Start with 1 second
     private maxReconnectDelay: number = 30000  // Max 30 seconds
     private reconnectTimer?: number
     private shouldReconnect: boolean = true
     private wakeRecoveryAttached: boolean = false
+    // The connection attempt under way, if any (transport review JS-1).
+    // Reconnects are single-flight: a wake, a send() or a timer that fires
+    // while an attempt is pending waits for that attempt instead of closing
+    // it mid-handshake and starting another (each abandoned attempt was a
+    // failed handshake on the Python side).
+    private connecting?: Promise<void>
+    // The transport chosen when the page loaded ('websocket', 'jupyter' or
+    // 'colab'; 'auto' resolved).  A reconnect makes one of the same kind:
+    // until 2026-11-25 every reconnect was a WebSocket, so a notebook page
+    // whose comm was not ready yet when it first sent (a reload: the bridge
+    // can take a while, JC-3) closed its comm and retried a WebSocket it
+    // has no address for, for ever.
+    private activeTransportType?: string
+    // Another page took the session (see onSuperseded()).
+    private superseded: boolean = false
+    // Identifies this page load to Python in the handshake (`frontend_id`)
+    // when the BokehAppContext's own id cannot be found from here -- in
+    // practice always: find.context() does not reach the context from the
+    // CommMgr, and until 2026-11-20 every page sent null, so Python could
+    // not tell a second tab from a reconnect (transport review WS-2).
+    readonly pageId: string =
+        `page-${Date.now().toString(36)}-${Math.random().toString(36).slice(2, 10)}`
+    // comm_id => the last request Python sent on that comm and the reply
+    // this page gave.  Python replays a request that was in flight when a
+    // connection ended with its first request_id; the reply is sent again
+    // rather than the handler run twice (transport review RP-1).
+    // `reply` is undefined while an async handler is still running.
+    private lastRequest: Map<string, {requestId: string, reply?: any}> = new Map()
 
     private comms: Map<string, Comm> = new Map()
     private handlers: Map<string, Map<string, (msg: any, ctx: HandlerContext) => any>> = new Map()
@@ -199,6 +260,7 @@ export class CommMgr extends Model {
             if (transportType === 'auto') {
                 transportType = this.detectTransport()
             }
+            this.activeTransportType = transportType
             
             // Create appropriate transport
             if (transportType === 'websocket') {
@@ -206,10 +268,24 @@ export class CommMgr extends Model {
                     throw new Error("WebSocket transport requires address")
                 }
                 this.attachWakeRecovery()
-                await this.connectWebSocket()
+                const attempt = this.connectWebSocket()
+                this.connecting = attempt
+                try {
+                    await attempt
+                } finally {
+                    if (this.connecting === attempt) this.connecting = undefined
+                }
             } else if (transportType === 'colab' || transportType === 'jupyter') {
-                this.transport = new CommsTransport(this)
-                await this.setupTransport()
+                // Recorded as the attempt under way, as for a WebSocket: a
+                // send() while the comm is looked for (up to 5 s, JC-3) is
+                // queued for flushAllQueues() and does not start a reconnect.
+                const attempt = this.connectComms()
+                this.connecting = attempt
+                try {
+                    await attempt
+                } finally {
+                    if (this.connecting === attempt) this.connecting = undefined
+                }
             } else {
                 throw new Error(`Unknown transport type: ${transportType}`)
             }
@@ -269,11 +345,14 @@ export class CommMgr extends Model {
         this.wakeRecoveryAttached = true
 
         const onWake = () => {
-            if (!this.shouldReconnect || this.state === AppState.STOPPED) {
+            if (!this.shouldReconnect || this.state === AppState.STOPPED || this.superseded) {
                 return
             }
             if (this.transport && this.transport.isConnected()) {
                 return
+            }
+            if (this.connecting) {
+                return   // an attempt is under way; let it finish (JS-1)
             }
 
             console.debug("Wake/online detected — retrying connection immediately")
@@ -299,20 +378,27 @@ export class CommMgr extends Model {
     /**
      * Connect WebSocket with reconnection support.
      */
-    private async connectWebSocket(): Promise<void> {
+    private async connectWebSocket(claim: boolean = false): Promise<void> {
         console.debug(`Connecting WebSocket (attempt ${this.reconnectAttempts + 1})...`)
 
         try {
-            this.transport = new WebSocketTransport(
+            // Held locally through setupTransport(): this.transport may be
+            // replaced while an await is pending (JS-1).
+            const transport = new WebSocketTransport(
                 this,
-                this.address!
+                this.address!,
+                claim
             )
+            this.transport = transport
 
-            await this.setupTransport()
+            await this.setupTransport(transport)
 
             // Reset reconnect counter on successful connection
             this.reconnectAttempts = 0
             this.reconnectDelay = 1000
+            this.refusedInRow = 0
+            this.everConnected = true
+            this.hideStrip()
 
             console.debug("WebSocket connected successfully")
 
@@ -323,45 +409,77 @@ export class CommMgr extends Model {
     }
 
     /**
+     * Connect a Jupyter / Colab comms transport (the comm the bridge made in
+     * the kernel's output, see CommsTransport.retrieveComm()).
+     */
+    private async connectComms(): Promise<void> {
+        const transport = new CommsTransport(this)
+        this.transport = transport
+        await this.setupTransport(transport)
+        this.reconnectAttempts = 0
+        this.reconnectDelay = 1000
+    }
+
+    /**
      * Set up transport callbacks and start event loop.
      */
-    private async setupTransport(): Promise<void> {
-        if (!this.transport) {
+    private async setupTransport(transport: TransportBase | undefined = this.transport): Promise<void> {
+        if (!transport) {
             throw new Error("Transport not created")
         }
 
         // Set message callback
-        this.transport.setMessageCallback((msg: any) => {
+        transport.setMessageCallback((msg: any) => {
             this.routeMessage(msg)
         })
 
        // Connect
-        await this.transport.connect()
+        await transport.connect()
+
+        // A newer transport replaced this one while connect() was pending:
+        // this one is not ours to use any more (JS-1).
+        if (this.transport !== transport) {
+            transport.close()
+            throw new Error("Connection attempt superseded by a newer one")
+        }
+        if (this.superseded) {
+            // Told during the handshake that another tab has the session.
+            transport.close()
+            throw new Error("Session is open in another tab")
+        }
 
         // Flush any queued messages
         await this.flushAllQueues()
 
         // Start event loop (DON'T await - let it run in background)
-        this.runTransportWithReconnection()  // ← No await!
+        this.runTransportWithReconnection(transport)  // ← No await!
     }
 
     /**
      * Run transport event loop with automatic reconnection.
      */
-    private async runTransportWithReconnection(): Promise<void> {
-        if (!this.transport) {
+    private async runTransportWithReconnection(transport: TransportBase | undefined = this.transport): Promise<void> {
+        if (!transport) {
             return
         }
 
         try {
 
             // Run transport until it closes
-            await this.transport.run()
+            await transport.run()
+
+            // A transport that was already replaced ending is not the
+            // connection ending: the newer one carries on (JS-1).
+            if (this.transport !== transport) {
+                return
+            }
 
             this.resetConnectionState()
 
             // Transport closed - attempt reconnection if still active
-            if (this.shouldReconnect && this.state !== AppState.STOPPED) {
+            if (this.superseded) {
+                console.debug("Transport closed: the session is open in another tab")
+            } else if (this.shouldReconnect && this.state !== AppState.STOPPED) {
                 console.debug("Transport closed, attempting reconnection...")
                 this.state = AppState.INITIALIZING
                 this.scheduleReconnect()
@@ -371,11 +489,14 @@ export class CommMgr extends Model {
 
         } catch (e) {
             console.error("Transport error:", e)
+            if (this.transport !== transport) {
+                return
+            }
 
             this.resetConnectionState()
 
             // Attempt reconnection on error
-            if (this.shouldReconnect && this.state !== AppState.STOPPED) {
+            if (!this.superseded && this.shouldReconnect && this.state !== AppState.STOPPED) {
                 console.debug("Transport error, attempting reconnection...")
                 this.state = AppState.INITIALIZING
                 this.scheduleReconnect()
@@ -433,8 +554,14 @@ export class CommMgr extends Model {
      * Schedule a reconnection attempt with exponential backoff.
      */
     private scheduleReconnect(): void {
-        // Don't reconnect if we're shutting down
-        if (!this.shouldReconnect || this.state === AppState.STOPPED) {
+        // Don't reconnect if we're shutting down, or another tab has the
+        // session (only "Use this tab" reconnects then: reclaim()).
+        if (!this.shouldReconnect || this.state === AppState.STOPPED || this.superseded) {
+            return
+        }
+        // Single-flight (JS-1): an attempt under way schedules the next
+        // one itself if it fails.
+        if (this.connecting) {
             return
         }
 
@@ -452,7 +579,16 @@ export class CommMgr extends Model {
                 `will retry when the tab regains focus or the network returns`
             )
             this.state = AppState.ERROR
+            this.showLostStrip(
+                "Python isn't answering; the session may have ended. " +
+                "This tab tries again when it is focused.")
             return
+        }
+        // A few attempts in a row have failed: say so, without claiming the
+        // session ended -- a laptop waking from sleep looks the same until
+        // its Python answers (2026-12-04).
+        if (this.reconnectAttempts >= LOST_STRIP_AFTER) {
+            this.showLostStrip("Lost connection to Python; retrying\u2026")
         }
 
         // Clear any existing timer
@@ -471,34 +607,353 @@ export class CommMgr extends Model {
         console.log(`Reconnecting in ${delay}ms...`)
 
         // Schedule reconnection
-        this.reconnectTimer = window.setTimeout(async () => {
+        this.reconnectTimer = window.setTimeout(() => {
             // Clear the handle first. send() gates its recovery path on
             // `!this.reconnectTimer`, and leaving it set makes that path dead
             // after the very first reconnect.
             this.reconnectTimer = undefined
             this.reconnectAttempts++
+            this.startAttempt(false)
+        }, delay)
+    }
 
-            try {
-                // Close old transport
-                if (this.transport) {
-                    try {
-                        this.transport.close()
-                    } catch (e) {
-                        console.error("Error closing old transport:", e)
-                    }
-                    this.transport = undefined
+    /**
+     * One reconnection attempt, recorded in `this.connecting` until it
+     * settles (JS-1).  On failure the next one is scheduled -- after
+     * `connecting` is cleared, or scheduleReconnect() would see this attempt
+     * still pending and do nothing.
+     */
+    private startAttempt(claim: boolean): void {
+        if (this.connecting) {
+            return
+        }
+        const attempt = (async () => {
+            // Close old transport
+            if (this.transport) {
+                try {
+                    this.transport.close()
+                } catch (e) {
+                    console.error("Error closing old transport:", e)
                 }
-
-                // Attempt to reconnect
-                await this.connectWebSocket()
-
-            } catch (e) {
+                this.transport = undefined
+            }
+            // Attempt to reconnect, with a transport of the kind chosen at load
+            if (this.activeTransportType === 'jupyter' || this.activeTransportType === 'colab') {
+                await this.connectComms()
+            } else {
+                await this.connectWebSocket(claim)
+            }
+        })()
+        this.connecting = attempt
+        attempt.then(
+            () => {
+                if (this.connecting === attempt) this.connecting = undefined
+            },
+            (e) => {
+                if (this.connecting === attempt) this.connecting = undefined
                 console.error("Reconnection attempt failed:", e)
-
+                // Refused again and again by a port this page was connected
+                // to: its Python is gone, not slow and not across a network
+                // (2026-12-05).  Before the first connection a refusal is
+                // normal: the tab can open before Python's server listens.
+                if (this.activeTransportType === 'websocket' && this.everConnected
+                        && (e as any)?.refused) {
+                    this.refusedInRow += 1
+                    if (this.refusedInRow >= REFUSED_ENDS_AFTER) {
+                        this.onEnded("refused")
+                        return
+                    }
+                } else {
+                    this.refusedInRow = 0
+                }
                 // Try again
                 this.scheduleReconnect()
             }
-        }, delay)
+        )
+    }
+
+    // ------------------------------------------------------------------
+    // Another tab took the session (transport review WS-2)
+    // ------------------------------------------------------------------
+
+    /**
+     * Called by the transport when Python says another page has the session
+     * (an `__superseded__` message or close code SUPERSEDED_CLOSE_CODE).
+     * This page stops reconnecting -- including on focus or wake -- and says
+     * so over the window; its plots stay visible underneath.  Requests that
+     * were waiting stay queued and go out if the page takes the session back.
+     */
+    onSuperseded(): void {
+        if (this.superseded || this.state === AppState.STOPPED) {
+            return
+        }
+        console.log("CommMgr: this session is now open in another tab")
+        this.superseded = true
+        if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+        }
+        this.state = AppState.SUPERSEDED
+        this.showSupersededNotice()
+    }
+
+    /**
+     * "Use this tab": connect again, telling Python this is deliberate
+     * (`claim`), so this page takes the session back and the other one is
+     * told in turn.
+     */
+    reclaim(): void {
+        if (!this.superseded) {
+            return
+        }
+        this.superseded = false
+        this.hideSupersededNotice()
+        this.state = AppState.INITIALIZING
+        this.resetBackoff()
+        if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+        }
+        this.startAttempt(true)
+    }
+
+    /**
+     * Called by the transport when Python refuses this page: it belongs to a
+     * different session (transport review WS-2).  The session this page was
+     * made for has ended and a newer one has its port, so there is nothing to
+     * reconnect to: stop for good and say so.  The plots stay visible.
+     */
+    onRefused(reason: string): void {
+        if (this.state === AppState.STOPPED) {
+            return
+        }
+        console.log(`CommMgr: the session this page belongs to has ended (${reason})`)
+        this.shouldReconnect = false
+        if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+        }
+        this.state = AppState.STOPPED
+        this.hideSupersededNotice()
+        this.showNotice(
+            "Session ended",
+            "The session this page belongs to is no longer running. What it " +
+            "shows stays as it was; run the task again for a new session."
+        )
+    }
+
+    /**
+     * Python ended the session (2026-12-04): an `__ended__` message, close
+     * code ENDED_CLOSE_CODE, or 1001 ("going away", sent when its server
+     * shuts down -- a Done, Ctrl-C, or the task returning).  A tab left
+     * open after its Python finished used to keep reconnecting with no sign
+     * that anything was wrong.  Stop reconnecting and say so; "Keep
+     * viewing" leaves a thin strip, so what the page shows can still be
+     * read.  In a notebook output the GUI is shuttered as when no kernel
+     * answers, not veiled: a full-window notice would cover the notebook.
+     */
+    onEnded(why: string = ""): void {
+        if (this.state === AppState.STOPPED || this.superseded) {
+            return
+        }
+        console.log(`CommMgr: Python ended the session${why ? " (" + why + ")" : ""}`)
+        this.shouldReconnect = false
+        if (this.reconnectTimer !== undefined) {
+            clearTimeout(this.reconnectTimer)
+            this.reconnectTimer = undefined
+        }
+        this.state = AppState.STOPPED
+        this.hideStrip()
+        if (this.inNotebook()) {
+            this.disableShowable("Session ended \u2014 run the cell again to restart")
+            return
+        }
+        this.showNotice(
+            "Session ended",
+            (why === "refused"
+                ? "Python is no longer running (its connection is refused). "
+                : "Python has finished this session. ") +
+            "What the page shows stays as " +
+            "it was but no longer updates; run the task again for a new session.",
+            {
+                label: "Keep viewing",
+                title: "Close this notice; the page stays as it is",
+                onClick: () => {
+                    this.hideSupersededNotice()
+                    this.showStrip("Session ended; this page no longer updates.")
+                },
+            }
+        )
+    }
+
+    /** This page is a notebook output (JupyterLab, classic, an Output View). */
+    private inNotebook(): boolean {
+        if (this.activeTransportType === 'jupyter' || this.activeTransportType === 'colab') {
+            return true
+        }
+        return typeof document !== "undefined" &&
+            document.querySelector(".jp-OutputArea, .output_area, .jp-LinkedOutputView") !== null
+    }
+
+    private disableShowable(message: string): void {
+        const roots = this.document?.all_roots ?? this.document?.roots() ?? []
+        for (const root of roots) {
+            if ((root as any).type === "cubevis.bokeh.models._showable.Showable") {
+                (root as any).disabled_message = message;
+                (root as any).disabled = true
+                return
+            }
+        }
+    }
+
+    /** The soft notice of a lost connection: tab pages only. */
+    private showLostStrip(text: string): void {
+        if (this.activeTransportType !== 'websocket' || this.inNotebook()) {
+            return
+        }
+        this.showStrip(text)
+    }
+
+    private stripId(): string {
+        return `cv-strip-${this.comm_mgr_id}`
+    }
+
+    /**
+     * A thin notice at the top of the window that blocks nothing: the lost
+     * connection while it retries, or "Session ended" once the full notice
+     * is dismissed.  Shown again with new text, it is updated in place.
+     */
+    private showStrip(text: string): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        let strip = document.getElementById(this.stripId())
+        if (!strip) {
+            strip = document.createElement("div")
+            strip.id = this.stripId()
+            strip.className = "cv-strip"
+            strip.setAttribute("role", "status")
+            strip.style.cssText = [
+                "position:fixed", "top:6px", "left:50%", "transform:translateX(-50%)",
+                "z-index:2147482000", "padding:4px 12px", "border-radius:6px",
+                "background:#45475a", "color:#f9e2af", "border:1px solid #585b70",
+                "font:12px system-ui,-apple-system,'Segoe UI',sans-serif",
+                "box-shadow:0 2px 8px rgba(0,0,0,0.35)", "pointer-events:none",
+            ].join(";")
+            document.body.append(strip)
+        }
+        strip.textContent = text
+    }
+
+    private hideStrip(): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        const strip = document.getElementById(this.stripId())
+        if (strip) strip.remove()
+    }
+
+    private supersededNoticeId(): string {
+        return `cv-superseded-${this.comm_mgr_id}`
+    }
+
+    /**
+     * A full-window notice, deliberately unlike the small remote-kernel
+     * "Reconnecting to ..." chip: nothing is wrong with the connection; this
+     * tab simply is not the one in use.  Plain DOM on document.body so it
+     * covers the whole page whatever the Bokeh layout is.
+     */
+    private showSupersededNotice(): void {
+        this.showNotice(
+            "Open in another tab",
+            "This session is now open in another browser tab. This tab no " +
+            "longer updates; what it shows stays as it was.",
+            {
+                label: "Use this tab",
+                title: "Take the session back; the other tab stops updating",
+                onClick: () => this.reclaim(),
+            }
+        )
+    }
+
+    /**
+     * The full-window notice itself: a title, a line of text and an optional
+     * button (none when there is nothing the user can do from this page).
+     */
+    private showNotice(
+        titleText: string,
+        bodyText: string,
+        action?: {label: string, title: string, onClick: () => void}
+    ): void {
+        if (typeof document === "undefined" || document.getElementById(this.supersededNoticeId())) {
+            return
+        }
+        const veil = document.createElement("div")
+        veil.id = this.supersededNoticeId()
+        veil.className = "cv-superseded"
+        veil.setAttribute("role", "alertdialog")
+        veil.setAttribute("aria-modal", "true")
+        veil.setAttribute("aria-labelledby", veil.id + "-title")
+        veil.style.cssText = [
+            "position:fixed", "inset:0", "z-index:2147483000",
+            "display:flex", "align-items:center", "justify-content:center",
+            "background:rgba(17,17,27,0.62)",
+            "font-family:system-ui,-apple-system,'Segoe UI',sans-serif",
+        ].join(";")
+
+        const card = document.createElement("div")
+        card.style.cssText = [
+            "max-width:26rem", "margin:1rem", "padding:1.25rem 1.5rem",
+            "background:#1e1e2e", "color:#cdd6f4",
+            "border:1px solid #45475a", "border-radius:10px",
+            "box-shadow:0 10px 30px rgba(0,0,0,0.45)",
+            "line-height:1.45", "font-size:14px",
+        ].join(";")
+
+        const title = document.createElement("div")
+        title.id = veil.id + "-title"
+        title.textContent = titleText
+        title.style.cssText = "font-size:16px;font-weight:600;margin-bottom:0.5rem"
+
+        const body = document.createElement("div")
+        body.textContent = bodyText
+        body.style.cssText = action ? "margin-bottom:1rem;color:#bac2de" : "color:#bac2de"
+
+        let button: HTMLButtonElement | undefined
+        if (action) {
+            button = document.createElement("button")
+            button.type = "button"
+            button.textContent = action.label
+            button.title = action.title
+            button.style.cssText = [
+                "padding:0.45rem 1rem", "font:inherit", "font-weight:600",
+                "color:#11111b", "background:#89b4fa", "border:0",
+                "border-radius:6px", "cursor:pointer",
+            ].join(";")
+            button.addEventListener("click", action.onClick)
+        }
+
+        // Keys pressed while the notice is up go nowhere else: this tab's
+        // shortcuts would only produce requests that cannot be answered.
+        veil.addEventListener("keydown", (ev: KeyboardEvent) => {
+            if (ev.key !== "Tab" && ev.key !== "Enter" && ev.key !== " ") ev.stopPropagation()
+        })
+
+        card.append(title, body)
+        if (button) card.append(button)
+        veil.append(card)
+        document.body.append(veil)
+        if (button) {
+            try { button.focus() } catch (_e) { /* not focusable yet */ }
+        }
+    }
+
+    private hideSupersededNotice(): void {
+        if (typeof document === "undefined") {
+            return
+        }
+        const veil = document.getElementById(this.supersededNoticeId())
+        if (veil) veil.remove()
     }
 
     /**
@@ -584,6 +1039,11 @@ export class CommMgr extends Model {
                 if ( callback ) callback( { result: 'Error', error: 'transport has been shut down' } )
                 return
             }
+            if ( this.superseded ) {
+                console.debug(`Session is open in another tab; dropping ${commId}.${messageId}`)
+                if ( callback ) callback( { result: 'Error', error: 'session is open in another tab' } )
+                return
+            }
 
             console.warn(
                 `Transport not ready, queuing message for ${commId}.${messageId} ` +
@@ -603,7 +1063,7 @@ export class CommMgr extends Model {
             })
 
             // Trigger reconnection if not already happening
-            if (this.shouldReconnect && !this.reconnectTimer) {
+            if (this.shouldReconnect && !this.reconnectTimer && !this.connecting) {
                 console.debug("Triggering reconnection due to queued message")
                 this.scheduleReconnect()
             }
@@ -665,6 +1125,22 @@ private sendImmediate(
         callback?: (response: any) => void
     ): void {
 
+        // Nothing to send on: put the message back at the head of its
+        // comm's queue, unsent and not pending, for flushAllQueues() after
+        // the reconnect (transport review JS-2).  Until 2026-11-23 the comm
+        // was marked pending first and the message then dropped, so the comm
+        // waited for a reply to a request Python never saw.
+        if (!this.transport || !this.transport.isConnected()) {
+            console.debug(`Transport not ready; ${commId}.${messageId} waits for the reconnect`)
+            const queue = this.sendQueue.get(commId) ?? []
+            queue.unshift({messageId, message, requestId, callback})
+            this.sendQueue.set(commId, queue)
+            if (this.shouldReconnect && !this.superseded && !this.reconnectTimer && !this.connecting) {
+                this.scheduleReconnect()
+            }
+            return
+        }
+
         const msg = {
             comm_id: commId,
             message_id: messageId,
@@ -679,18 +1155,113 @@ private sendImmediate(
             commId,
             messageId,
             message,
-            callback
+            callback,
+            heard: Date.now(),
         })
+        this.ensureReaskWatchdog()
         
-        // Send through transport
-        if (this.transport && this.transport.isConnected()) {
-            this.transport.send(msg)
-            console.debug(`Sent message: ${commId}.${messageId} (request_id=${requestId})`)
-        } else {
-            console.warn(`Transport not ready, cannot send ${commId}.${messageId}`)
-        }
+        this.transport.send(msg)
+        console.debug(`Sent message: ${commId}.${messageId} (request_id=${requestId})`)
     }
     
+    // Re-ask tunables, per instance (from the console, to try them out).
+    reaskAfterMs: number = REASK_AFTER_MS
+    reaskLivenessTicks: number = REASK_LIVENESS_TICKS
+    private reaskTimer?: number
+
+    /**
+     * Stop waiting for one request, in flight or still queued, and move its
+     * comm's queue on; with *error*, its callback is called with {error}.
+     * As in Python, order is kept: Python runs a comm's requests one at a
+     * time, so a forgotten one that does run there finishes before the next.
+     * Returns whether anything was forgotten.
+     */
+    forget(requestId: string, error?: string): boolean {
+        let callback: ((r: any) => void) | undefined
+        let commId: string | undefined
+        let wasPending = false
+        const req = this.pendingRequests.get(requestId)
+        if (req) {
+            this.pendingRequests.delete(requestId)
+            commId = req.commId
+            callback = req.callback
+            if (this.pending.get(commId) === requestId) {
+                this.pending.delete(commId)
+                wasPending = true
+            }
+        } else {
+            for (const [cid, queue] of this.sendQueue) {
+                const i = queue.findIndex(m => m.requestId === requestId)
+                if (i >= 0) {
+                    commId = cid
+                    callback = queue[i].callback
+                    queue.splice(i, 1)
+                    break
+                }
+            }
+        }
+        if (commId === undefined) return false
+        this.requestBorn.delete(requestId)
+        if (error !== undefined && callback) {
+            try { callback({error}) } catch (e) {
+                console.error(`Error notifying a forgotten request on ${commId}:`, e)
+            }
+        }
+        if (wasPending) this.processNextQueued(commId)
+        return true
+    }
+
+    private ensureReaskWatchdog(): void {
+        if (this.reaskTimer !== undefined) return
+        this.reaskTimer = window.setInterval(() => this.reaskCheck(), REASK_CHECK_MS)
+    }
+
+    private reaskCheck(): void {
+        if (this.pendingRequests.size === 0) {
+            clearInterval(this.reaskTimer)
+            this.reaskTimer = undefined
+            return
+        }
+        const transport = this.transport as any
+        const liveness: number | undefined = transport?.liveness
+        if (liveness === undefined || !transport.isConnected() || this.superseded) {
+            return      // no connection, or no way to tell: just wait
+        }
+        const now = Date.now()
+        for (const [requestId, req] of [...this.pendingRequests]) {
+            if (req.reasked === undefined) {
+                if (now - (req.heard ?? now) < this.reaskAfterMs) continue
+                req.reasked = now
+                req.livenessAtReask = liveness
+                console.debug(`CommMgr: no reply to ${req.commId}.${req.messageId} for ` +
+                              `${Math.round((now - (req.heard ?? now)) / 1000)} s; asking again`)
+                transport.send({comm_id: req.commId, message_id: req.messageId,
+                                message: req.message, direction: 'j2p',
+                                request_id: requestId, reask: true})
+            } else if (liveness - (req.livenessAtReask ?? liveness) >= this.reaskLivenessTicks &&
+                       now - req.reasked >= this.reaskAfterMs) {
+                console.warn(`CommMgr: a request on ${req.commId} (${req.messageId}) got no ` +
+                             `answer, though Python is responding; giving up on it`)
+                this.forget(requestId, 'no reply: the request was lost')
+            }
+        }
+    }
+
+    /** Python is still running one of our requests: wait again from now. */
+    private noteRunning(msg: any): void {
+        const req = this.pendingRequests.get(msg.request_id)
+        if (req) {
+            req.heard = Date.now()
+            req.reasked = undefined
+            req.livenessAtReask = undefined
+        }
+    }
+
+    /** Requests sent and awaiting a reply (not those still queued). */
+    awaitingReply(): number {
+        return this.pendingRequests.size
+    }
+
     /**
      * Process next queued message for a comm
      */
@@ -717,6 +1288,10 @@ private sendImmediate(
      * Route incoming message to appropriate handler
      */
     private routeMessage(msg: any): void {
+        if (msg && msg.type === RUNNING_NOTICE) {
+            this.noteRunning(msg)
+            return
+        }
         const direction = msg.direction
         
         if (direction === 'j2p') {
@@ -799,36 +1374,65 @@ private sendImmediate(
             return
         }
         
-        // Call handler
-        const handler = this.handlers.get(commId)!.get(messageId)!
-        
-        try {
-            const result = handler(msg.message, this.context)
-            
-            // Send response if there's a request_id
-            if (requestId && this.transport) {
-                this.transport.send({
-                    comm_id: commId,
-                    message_id: messageId,
-                    request_id: requestId,
-                    message: result,
-                    direction: 'p2j'
-                })
+        // A replay of the comm's last request (RP-1): Python keeps the
+        // request_id when it re-sends after a reconnect, so the handler has
+        // already run here; send the reply again.
+        const last = requestId ? this.lastRequest.get(commId) : undefined
+        if (last && last.requestId === requestId) {
+            if (last.reply === undefined) {
+                // Still running (an async handler): its reply goes out on
+                // the current transport when it finishes.  A re-ask is told
+                // so, or Python would take the silence for a lost request.
+                console.debug(`Replayed ${commId}.${messageId} (${requestId}) is still running; dropped`)
+                if (msg.reask && this.transport) {
+                    this.transport.send({type: RUNNING_NOTICE, comm_id: commId,
+                                         message_id: messageId, request_id: requestId,
+                                         direction: 'p2j'})
+                }
+            } else {
+                console.debug(`Replayed ${commId}.${messageId} (${requestId}); sending the reply again`)
+                if (this.transport) this.transport.send(last.reply)
             }
-        } catch (e) {
+            return
+        }
+
+        const replyWith = (message: any): void => {
+            if (!requestId) return
+            const reply = {
+                comm_id: commId,
+                message_id: messageId,
+                request_id: requestId,
+                message,
+                direction: 'p2j'
+            }
+            this.lastRequest.set(commId, {requestId, reply})
+            // this.transport at reply time: the current connection.
+            if (this.transport) this.transport.send(reply)
+        }
+        const failWith = (e: any): void => {
             console.error(`Error in handler ${commId}.${messageId}:`, e)
             this.reportError(e as Error, false)
-            
-            if (requestId && this.transport) {
-                this.transport.send({
-                    comm_id: commId,
-                    message_id: messageId,
-                    request_id: requestId,
-                    message: {error: (e as Error).message},
-                    direction: 'p2j'
-                })
-            }
+            replyWith({error: (e as Error)?.message ?? String(e)})
         }
+
+        // Call handler
+        const handler = this.handlers.get(commId)!.get(messageId)!
+        let result: any
+        try {
+            result = handler(msg.message, this.context)
+        } catch (e) {
+            failWith(e)
+            return
+        }
+
+        // A handler may return a Promise (transport review JS-3); until
+        // 2026-11-23 the Promise itself was sent as the reply ({}).
+        if (result !== null && typeof result === 'object' && typeof result.then === 'function') {
+            if (requestId) this.lastRequest.set(commId, {requestId})
+            Promise.resolve(result).then(replyWith, failWith)
+            return
+        }
+        replyWith(result)
     }
     
     requestShutdown(reason: string = "Shutdown requested"): void {
@@ -932,6 +1536,12 @@ private sendImmediate(
         this.sendQueue.clear()
         this.comms.clear()
         this.requestBorn.clear()
+        this.lastRequest.clear()
+        if (this.reaskTimer !== undefined) {
+            clearInterval(this.reaskTimer)
+            this.reaskTimer = undefined
+        }
+        this.hideSupersededNotice()
         
         this.state = AppState.STOPPED
 

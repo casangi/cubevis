@@ -236,6 +236,16 @@ class Axis(Enum):
     quantity that cannot contribute to a ``FlagOperation`` specification.
     """
 
+    U_LAMBDA = ("U", "λ", AxisType.DERIVED)
+    V_LAMBDA = ("V", "λ", AxisType.DERIVED)
+    """U and V in wavelengths (uvcoverage, 2026-12): the metre value times
+    each channel's frequency over c, so the channels of a window spread
+    each baseline's track radially, as in AIPS UVPLT, plotms
+    ``uwave``/``vwave`` and difmap ``uvplot``.  Averaged over a window's
+    channels (``avg_chan="all"``), one point per baseline, integration
+    and window at the window's mean frequency -- difmap's one point per
+    IF.  See ``UV_PLANE_AXES``."""
+
     AZIMUTH = ("Azimuth", "deg", AxisType.DERIVED)
     ELEVATION = ("Elevation", "deg", AxisType.DERIVED)
     HOUR_ANGLE = ("Hour Angle", "h", AxisType.DERIVED)
@@ -292,6 +302,13 @@ class Axis(Enum):
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"Axis.{self.name}"
+
+
+#: The axes of the uv plane (uvcoverage, 2026-12): positions computed from
+#: UVW alone, the same for every correlation.  As a scatter Y they are
+#: masked by flags like any quantity (a flagged sample is not drawn, the
+#: "Show flagged data" overlay draws it) and averaged as a plain mean.
+UV_PLANE_AXES = frozenset({Axis.U, Axis.V, Axis.U_LAMBDA, Axis.V_LAMBDA})
 
 
 # ---------------------------------------------------------------------------

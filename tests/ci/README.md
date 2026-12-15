@@ -27,12 +27,19 @@ A test is a quick test because a suite names it, not because of where it is.  To
   kernel (also one started in another directory, and the notebook variant):
   needs casatasks and CASA's data, so it is skipped where they are not
   installed (the GitHub workflow today).
+* **visplot-grid** -- visplot's Grid layout without a browser
+  (`tests/manual/gridplot/test_vis_grid.py`, on a tiny MS it makes itself):
+  iteration, color scopes, the grid's panel, drill-down, `plotfile=` pages,
+  rows held in memory, scatter grids, flags added after the grid was drawn.
 * **tiny-ms**, **visplot-remote** -- a 3 MB MSv2 made by `make_tiny_ms.py`
   (xradio's generator, then given real times, UVWs, data and frequencies),
   and `tests/manual/visplot/remote_visplot_check.py` on it: visplot local
   and with `backend="remote"`, compared step by step through the GUI's
   handlers.  This is the guard against local changes breaking remote
   plotting.
+* **visplot-panels** -- each panel's gear column beside its plot (issue
+  #50) and a zoomed raster keeping its picture through Plot (#48), on the
+  tiny MS.
 * **syntax** (lint) -- `compileall` only.  A stricter checker can be
   another `[[lint]]` entry; JavaScript kept in Python strings is not
   checked by any of them.

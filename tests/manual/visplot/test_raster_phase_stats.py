@@ -1447,7 +1447,7 @@ class TestScatterPanelSettings:
                 assert f"panel{n}_{key}_sel" in a
         code = vp._do_plot_js
         assert "detrend: sd_sel.value, twin: st_sel.value, cwin: sc_sel.value" in code
-        assert "panel1_sd_sel, panel1_st_sel, panel1_sc_sel, panel1_rk_sel);" in code
+        assert "panel1_sd_sel, panel1_st_sel, panel1_sc_sel, panel1_rk_sel," in code
 
 
 class TestStatusAreaHelp:
@@ -1742,8 +1742,11 @@ class TestTwoLineTitles:
         import inspect
         from cubevis.toolbox.visplot import visibility_plotter as vpm
         src = inspect.getsource(vpm)
+        # cvApplyPanel sets it, for each panel (2026-12-05)
+        assert "fig.title.text_font_size =" in src
+        assert "? h.title_size_two : h.title_size_one" in src
         for n in (0, 1):
-            assert f"p{n}_fig.title.text_font_size =" in src
+            assert f"cvApplyPanel(p{n}," in src
         assert '"title_size_two":' in src and "String.fromCharCode(10)" in src
 
 

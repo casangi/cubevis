@@ -35,11 +35,13 @@ it
    starts inherit it.  Setup turns it on by itself when a kernel's start
    is slow and it helps (``hostsetup.write_and_test``, notes section 53);
    ``--pythonhome`` / ``--no-pythonhome`` decide instead;
-4. for an environment setup gave a private copy of CASA's data, sets
-   ``CASASITECONFIG`` to the site configuration it wrote there
-   (``capabilities.SITE_CONFIG_FILE``), unless the kernel's variables set
-   it; then sets the kernel's variables (after activation, so they win --
-   a ``PYTHONHOME`` given there too);
+4. for an environment setup gave its own copy of CASA's data, sets
+   ``CUBEVIS_CASA_DATA`` to it (``capabilities.DATA_VAR``: the hook there
+   points casaconfig at it, whatever ``~/.casa/config.py`` says) -- or,
+   for an environment given the casadata package by an earlier setup,
+   ``CASASITECONFIG`` to the site configuration written then -- unless the
+   kernel's variables set it; then sets the kernel's variables (after
+   activation, so they win -- a ``PYTHONHOME`` given there too);
 5. ``exec``s the python with the arguments it was given.
 
 Only what the kernel's record holds goes in; nothing else comes from the
@@ -106,6 +108,13 @@ def home_of(e: dict) -> Optional[str]:
     return None
 
 
+def env_casa_data(e: dict) -> Optional[dict]:
+    """The copy of CASA's data setup gave environment record *e* (its
+    marker's ``casa_data``: ``dir``, ``versions``, ``at``), or None."""
+    d = (e.get("marker") or {}).get("casa_data")
+    return d if isinstance(d, dict) and d.get("dir") else None
+
+
 def relpath(gui: str, kernel: str) -> str:
     """Where a kernel's launcher goes, relative to the node's configuration
     directory (``~/.config/cubevis``)."""
@@ -145,7 +154,12 @@ def text(kernel: str, k: dict, e: dict, home: str, gui: str, host: str = "HOST")
     if k.get("pythonhome") and home_of(e):
         lines.append(f"export PYTHONHOME={q(home_of(e))}   # python -m cubevis.setup {host} "
                      "--no-pythonhome removes it")
-    if e.get("casa_site_config") and "CASASITECONFIG" not in (k.get("env") or {}):
+    from .capabilities import DATA_VAR
+    data = env_casa_data(e)
+    if data and DATA_VAR not in (k.get("env") or {}):
+        lines.append(f"export {DATA_VAR}={q(data['dir'])}   # CASA's data: setup's copy in the "
+                     "environment (python -m cubevis.setup update-data updates it)")
+    elif e.get("casa_site_config") and "CASASITECONFIG" not in (k.get("env") or {}):
         lines.append(f"export CASASITECONFIG={q(e['casa_site_config'])}   # CASA's data: "
                      "setup's copy in the environment")
     for name, v in sorted((k.get("env") or {}).items()):

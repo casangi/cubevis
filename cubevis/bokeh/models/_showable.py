@@ -73,12 +73,21 @@ class Showable(LayoutDOM,BokehInit):
                 f"display mode. Either file or notebook, but not both."
             )
 
-        # For notebook display, fixed sizing is required. This selects between the
-        # fixed, notebook dimensions and the default browser dimensions based on
-        # the Bokeh output that has been selected.
-        if 'notebook' in active_modes and self._display_config['notebook']['mode'] == 'fixed':
+        # A notebook output has no height of its own, so a notebook GUI needs
+        # a fixed height; its width is either fixed ('fixed') or the cell's
+        # ('stretch_width', 2026-12-02: a fixed 1200 px is wider than a
+        # default JupyterLab output, ~1170 px at a 1600 px window, and the
+        # right of the GUI was cut off).  This selects between the notebook
+        # dimensions and the default browser dimensions based on the Bokeh
+        # output that has been selected.
+        nb_mode = self._display_config['notebook']['mode']
+        if 'notebook' in active_modes and nb_mode == 'fixed':
             self.sizing_mode = None
             self.width = self._display_config['notebook']['width']
+            self.height = self._display_config['notebook']['height']
+        elif 'notebook' in active_modes and nb_mode == 'stretch_width':
+            self.sizing_mode = 'stretch_width'
+            self.width = None
             self.height = self._display_config['notebook']['height']
         else:
             self.sizing_mode = self._display_config['browser']['mode']
@@ -108,9 +117,15 @@ class Showable(LayoutDOM,BokehInit):
                   display_context=None,
                   **kwargs ):
         logger.debug(f"\tShowable::__init__(ui_element={type(ui_element).__name__ if ui_element else None}, {kwargs}): {id(self)}")
+        # notebook_sizing: 'fixed' (notebook_width x notebook_height) or
+        # 'stretch_width' (the cell's width, notebook_height high).
+        if notebook_sizing not in ('fixed', 'stretch_width'):
+            raise ValueError(f"notebook_sizing must be 'fixed' or 'stretch_width', not {notebook_sizing!r}")
 
         self._backend_started = False
         self._display_context = display_context
+        # set_companion(): a second output shown with the GUI in a notebook
+        self._companion = None
 
         # Set default sizing if not provided
         sizing_params = {'sizing_mode', 'width', 'height'}
@@ -430,11 +445,16 @@ class Showable(LayoutDOM,BokehInit):
 
         if self._notebook_rendering:
             # Return a lightweight reference instead of re-rendering the full GUI
+            # (two copies of one app on a page share its one bridge comm).  The
+            # kernel cannot tell whether the first copy is still on the page: a
+            # reload of a notebook not saved since then leaves none.  So say how
+            # to show it again (show(redisplay=True), 2026-11-25).
             return f'''
             <div style="padding: 10px; background: #f0f8f0; border-left: 4px solid #4CAF50; margin: 5px 0;">
-                <strong>→ iclean GUI active above</strong>
+                <strong>→ GUI active above</strong>
                 <small style="color: #666; display: block; margin-top: 5px;">
-                    Showable ID: {self.id[-8:]} | Backend: Running
+                    Not there (e.g. after reloading the page)? Use <code>.show(redisplay=True)</code>
+                    to show the running session here. &nbsp;Showable ID: {self.id[-8:]} | Backend: Running
                 </small>
             </div>
             '''
@@ -506,13 +526,36 @@ class Showable(LayoutDOM,BokehInit):
             self._notebook_rendering = html
             return html
         else:
-            # In Jupyter Lab/Classic, use components() as before
+            # In Jupyter Lab/Classic, use components() as before -- but wait for
+            # BokehJS and cubevisjs before embedding (_wait_for_bokehjs).
             script, div = components(self)
+            script = _wait_for_bokehjs(script, self.__class__)
             if start_backend:
                 logger.debug( "Showable._get_notebook_html: starting backend" )
                 self._start_backend()
             self._notebook_rendering = f'{script}\n{div}'
             return self._notebook_rendering
+
+    def set_companion(self, companion):
+        """A second output shown with the GUI in a notebook cell, just before
+        it (notebook_state_design.md, "companion output"): ``companion()``
+        returns ``(bundle, display_id)`` -- a raw mime bundle the app keeps
+        current with ``update_display`` -- or ``None`` for none.  It is what a
+        saved notebook shows where the GUI was (a snapshot of its last view)
+        and what the app reads back; the GUI hides it while it runs."""
+        self._companion = companion
+
+    def _display_companion(self):
+        if self._companion is None:
+            return
+        try:
+            got = self._companion()
+            if got:
+                from IPython.display import display
+                bundle, display_id = got
+                display(bundle, raw=True, display_id=display_id)
+        except Exception:
+            logger.warning("Showable: the companion output was not shown", exc_info=True)
 
     def _repr_mimebundle_(self, include=None, exclude=None):
         """
@@ -536,6 +579,7 @@ class Showable(LayoutDOM,BokehInit):
         if state.notebook:
             html = self._get_notebook_html(start_backend=True)
             if html:
+                self._display_companion()
                 return {
                     'text/html': html
                 }
@@ -544,14 +588,25 @@ class Showable(LayoutDOM,BokehInit):
         # Return None to let Bokeh handle it
         return None
 
-    def show(self, start_backend=True):
-        """Explicitly show this Showable using inline display in Jupyter"""
+    def show(self, start_backend=True, redisplay=False):
+        """Explicitly show this Showable using inline display in Jupyter.
+
+        ``redisplay=True`` (notebook, after the first show): show the running
+        session again in this cell's output -- for a page reloaded when the
+        notebook had not been saved since the first show, which leaves the GUI's
+        output gone while the session runs on in the kernel.  The new copy
+        takes the session (JupyterLab comm transport, JC-1); one still on the
+        page stops getting the session's updates."""
         if self.__class__._usage_mode is None:
             self.__class__._usage_mode = "custom"
 
         from bokeh.io.state import curstate
 
         state = curstate()
+
+        if state.notebook and redisplay and self._notebook_rendering:
+            self._redisplay()
+            return
 
         if state.notebook:
             # In Jupyter, display directly using IPython.display
@@ -566,6 +621,7 @@ class Showable(LayoutDOM,BokehInit):
             logger.debug(f"Showable.show: html is {'None' if html is None else f'{len(html)} chars'}, _notebook_rendering={'set' if self._notebook_rendering else 'unset'}, starts_with={repr(html[:80]) if html else None}")
             if html:
                 logger.debug("Showable.show: calling display(HTML(...))")
+                self._display_companion()
                 display(HTML(html))
             return
 
@@ -574,6 +630,32 @@ class Showable(LayoutDOM,BokehInit):
         if start_backend:
             self._start_backend(deregister_after=True)
         bokeh_show(self)
+
+    def _redisplay(self):
+        """show(redisplay=True): BokehJS, the bridge and the GUI again, from the
+        current state of the document (not the first rendering: the session has
+        moved on since)."""
+        from IPython.display import display, HTML
+        from bokeh.io import output_notebook
+        from bokeh.embed import components
+        if is_colab():
+            display(HTML('<div style="color: #a00">show(redisplay=True) is not available in Colab yet.</div>'))
+            return
+        mgr = getattr(self._app_context, 'comm_mgr', None) if self._app_context is not None else None
+        state = getattr(getattr(mgr, 'state', None), 'name', '') if mgr is not None else ''
+        if state in ('STOPPED', 'ERROR'):
+            display(HTML('<div style="color: #a00">This session has ended; run the cell that created it again.</div>'))
+            return
+        # BokehJS and the cubevis libraries: the reloaded page has neither.
+        output_notebook(hide_banner=True)
+        # A new view of the bridge widget: a new comm for the new copy.
+        transport = getattr(mgr, '_transport', None)
+        if transport is not None and hasattr(transport, 'redisplay_bridge'):
+            transport.redisplay_bridge()
+        self._ensure_in_document()
+        script, div = components(self)
+        self._display_companion()
+        display(HTML(f'{_wait_for_bokehjs(script, self.__class__)}\n{div}'))
 
     def __str__(self):
         """String conversion"""
@@ -586,3 +668,49 @@ class Showable(LayoutDOM,BokehInit):
         doc_info = f"doc='{id(self.document)}'" if self.document else "doc=None"
         backend_info = f"backend='{'started' if getattr(self, '_backend_startup_count', 0) else 'not-started'}'"
         return f"{self.__class__.__name__}(id='{self.id}', name='{self.name}', ui='{ui_type}', {doc_info}, {backend_info})"
+
+
+def _wait_for_bokehjs(script: str, cls=None) -> str:
+    """Make a ``components()`` script wait until BokehJS and cubevisjs are loaded.
+
+    ``components()`` assumes BokehJS is already on the page.  In a notebook that
+    holds for a cell just run, but not for an output JupyterLab restores when the
+    notebook is reopened or the page reloaded: the restored script runs before the
+    restored loader has loaded BokehJS ("Bokeh is not defined"), and the visplot
+    output stays empty (seen in JupyterLab 4.6, 2026-11-24).  The wrapped script
+    polls for ``Bokeh.embed`` and for this model being registered (cubevisjs),
+    then runs the original once; it gives up after 60 s with a console error.
+    """
+    import re
+    m = re.search(r"<script[^>]*>(.*)</script>", script, flags=re.S)
+    if not m:
+        return script
+    name = None
+    if cls is not None:
+        name = getattr(cls, "__qualified_model__", None) or f"{cls.__module__}.{cls.__name__}"
+    name_js = "null" if name is None else repr(name)
+    inner = m.group(1)
+    return (
+        '<script type="text/javascript">\n'
+        "(function() {\n"
+        f"  var model = {name_js};\n"
+        "  function ready() {\n"
+        "    var B = window.Bokeh;\n"
+        "    if (!B || !B.embed) return false;\n"
+        "    if (!model) return true;\n"
+        "    try { return !!(B.Models && B.Models.get(model)); } catch (e) { return false; }\n"
+        "  }\n"
+        f"  function run() {{\n{inner}\n  }}\n"
+        "  if (ready()) { run(); return; }\n"
+        "  var waited = 0;\n"
+        "  var timer = setInterval(function() {\n"
+        "    if (ready()) { clearInterval(timer); run(); }\n"
+        "    else if ((waited += 50) > 60000) {\n"
+        "      clearInterval(timer);\n"
+        "      console.error('cubevis: BokehJS or cubevisjs did not load; the output cannot be shown');\n"
+        "    }\n"
+        "  }, 50);\n"
+        "})();\n"
+        "</script>"
+    )
+

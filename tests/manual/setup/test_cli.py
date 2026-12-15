@@ -328,7 +328,7 @@ def test_rig_interactive_host(home, alice_envs):
     assert "kernel tw-hya on compute: starts in /home/alice/visplot-data" in _flat(r)
     r = _run(home, "status")
     assert "this computer is inside: direct" in r.stdout
-    assert "kernel tw-hya: environment hrs-compute, starts in ~/visplot-data" in r.stdout
+    assert "kernel tw-hya: environment ~/miniforge3/envs/hrs, starts in ~/visplot-data" in r.stdout
 
 
 @needs_rig
@@ -1279,3 +1279,151 @@ def test_cleanup_goes_with_a_host_only(home):
     assert r.returncode == 2 and "do not go together" in r.stderr
     r = _run(home, "--yes", "--cleanup", "unknown.example.org")
     assert r.returncode == 1 and "setup does not know unknown.example.org" in _flat(r)
+
+
+def test_devel_goes_with_a_host_only(home):
+    r = _run(home, "--devel", "status")
+    assert r.returncode == 2 and "--devel goes with a host" in r.stderr
+    r = _run(home, "--devel", "--cleanup", "somewhere.example.org")
+    assert r.returncode == 2 and "--devel goes with a host" in r.stderr
+
+
+@needs_rig
+@needs_ssh
+@needs_kernel_py
+def test_rig_devel_makes_then_updates_this_computers_development_environment(home, alice_tidy):
+    """``setup HOST --devel``: a wheel of this checkout is built here and
+    copied to the node, this computer's development environment
+    (``cubevis-devel-gui1``) is made from it and is the kernel's first
+    choice; a rerun with the same code builds nothing; once the environment
+    has other code, the next --devel updates it in place (its marker says so)
+    and the kernel works again.  (The install hook stands in for pip, as for
+    setup's other environments on the rig.)"""
+    hook = _install_hook()
+    r = _host(home, "--devel", "--answer", "workdir=~", "--answer", "env_vars=none",
+              route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, timeout=900, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert "Building a wheel of this checkout" in out and "Making this computer's development" in out
+    prefix = f"{ENVS}/cubevis-devel-gui1"
+    assert _made() == [prefix]
+    wheels = _as_alice("ls ~/.config/cubevis/wheels/cubevis-devel-gui1").stdout.split()
+    assert len(wheels) == 1 and wheels[0].startswith("cubevis-") and wheels[0].endswith(".whl")
+    st = S.load()
+    k = st.section("kernels")["compute"]
+    e = st.section("environments")[k["environment"]]
+    assert e["prefix"] == prefix and e["marker"]["devel"] is True and k["status"] == "ok"
+    assert "setup's development environment" in out
+
+    # Same code: nothing built, nothing changed.
+    r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert "has this checkout's kernel-side code" in out and "Building a wheel" not in out
+
+    # Other code there (the alt copy): without --devel the kernel says what to run ...
+    _as_alice(f'SITE=$({prefix}/bin/python -c "import sysconfig; print(sysconfig.get_paths()'
+              f'[\'purelib\'])") && sed -i "1s|.*|$HOME/alt-src|" "$SITE/kernel.pth"')
+    r = _host(home, "--answer", "env_differs=k", route=DIRECT, **FAST)
+    assert r.returncode == 1 and f"{HOST} --devel brings it this checkout's code" in _flat(r), r.stdout
+    # ... and --devel updates it in place.
+    r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, timeout=900, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert "setup updates it in place" in out and "Kernels here that use it: compute" in out
+    assert "has this checkout's code: cubevis" in out and "updating environment" in out
+    assert _made() == [prefix]
+    m = json.loads(_as_alice(f"cat {prefix}/cubevis-setup.json").stdout)
+    assert m["devel"] is True and len(m["updated"]) == 1 and ".whl[visplot" in m["updated"][0]["spec"]
+    assert S.load().section("kernels")["compute"]["status"] == "ok"
+
+    # Retesting from scratch: forget the kernel, then --cleanup removes the
+    # development environment (and its wheel) like any of setup's own.
+    r = _run(home, "--yes", "kernel", "compute", "--forget")
+    assert r.returncode == 0 and "kernel compute forgotten" in _flat(r), r.stdout
+    r = _run(home, "--yes", "--answer", "remove=1", "--cleanup", HOST)
+    assert r.returncode == 0 and "removed ~/miniforge3/envs/cubevis-devel-gui1" in _flat(r), r.stdout
+    assert _made() == []
+    assert _as_alice("ls ~/.config/cubevis/wheels").stdout.split() == []
+
+
+@needs_rig
+@needs_ssh
+@needs_kernel_py
+def test_rig_devel_adds_a_devel_kernel_beside_one_with_other_code(home, alice_tidy):
+    """``--devel`` at a kernel whose code differs (on alt, by the override):
+    the default is a second kernel, ``compute-devel``, in the development
+    environment with its directory and variables; the kernel itself is left
+    on alt.  The next ``--devel`` offers no other."""
+    r = _host(home, "--answer", "environment=~/miniforge3/envs/alt", "--answer", "workdir=~/visplot-data",
+              "--answer", "env_vars=OMP_NUM_THREADS=2", "--answer", "kernel=compute", route=DIRECT,
+              CUBEVIS_ALLOW_MISMATCH="1")
+    assert r.returncode == 0, r.stdout
+    hook = _install_hook()
+    r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, timeout=900, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert ("[a] add a new kernel, compute-devel (named next), that runs in cubevis-devel-gui1, "
+            "with compute's directory and variables; compute stays in alt, unchanged") in out
+    assert "[r] move compute itself to another environment" in out and "added kernel" in out
+    st = S.load()
+    k, d = st.section("kernels")["compute"], st.section("kernels")["compute-devel"]
+    envs_ = st.section("environments")
+    assert envs_[k["environment"]]["prefix"].endswith("/envs/alt")              # left as it was
+    assert envs_[d["environment"]]["prefix"] == f"{ENVS}/cubevis-devel-gui1"
+    assert d["devel_of"] == "compute" and d["status"] == "ok"
+    assert d["workdir"] == k["workdir"] == "/home/alice/visplot-data"
+    assert d["env"] == k["env"] == {"OMP_NUM_THREADS": "2"}
+    r = _host(home, "--devel", route=DIRECT, CUBEVIS_SETUP_TEST_INSTALL=hook, **FAST)
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert ("Kernel compute-devel (made with --devel) runs this checkout's code, in "
+            "cubevis-devel-gui1; kernel compute stays in alt, unchanged") in out
+    assert sorted(S.load().section("kernels")) == ["compute", "compute-devel"]
+
+
+def test_status_of_one_kernel_gives_all_its_names(home):
+    """``status NAME``: the kernel's names in one place -- what to pass as
+    kernel_name=, its environment's directory on the node, its conda name,
+    what it is, setup's name for it and how to change it; an environment
+    by its conda name lists its kernels; an unknown name says what there is."""
+    st = S.load()
+    st.add_network("cv", login_host=None, user="jo")
+    st.add_node("zuul06", network="cv", hostname="zuul06.cv.example.org")
+    st.nodes()["zuul06"]["home"] = "/home/jo"
+    st.add_environment("cubevis-1.1.8-zuul06", network="cv", python="/c/envs/cubevis-1.1.8/bin/python",
+                       prefix="/c/envs/cubevis-1.1.8", hosts=["zuul06"])
+    e = st.section("environments")["cubevis-1.1.8-zuul06"]
+    e.update(cubevis="1.1.8", python_version="3.12.16", fingerprint="k2-999feb8aa20bee35b483",
+             marker={"schema": 1, "name": "cubevis-1.1.8", "version": "1.1.8",
+                     "tool": "/c/bin/mamba", "setup": {"host": "gui1"}})
+    st.add_kernel("zuul06-visplot", environment="cubevis-1.1.8-zuul06", workdir="/home/jo/casa",
+                  env={"OMP_NUM_THREADS": "8"})
+    st.add_kernel("other", environment="cubevis-1.1.8-zuul06")
+    S.save(st)
+    r = _run(home, "status", "zuul06-visplot")
+    out = _flat(r)
+    assert r.returncode == 0, r.stdout
+    assert 'kernel_name="zuul06-visplot"' in out
+    assert "environment /c/envs/cubevis-1.1.8 (on node zuul06)" in out
+    assert "conda name cubevis-1.1.8 (what mamba env list shows)" in out
+    assert "setup's own, for cubevis 1.1.8" in out and "setup's name cubevis-1.1.8-zuul06" in out
+    assert "mamba activate /c/envs/cubevis-1.1.8" in out and "also used by kernel other" in out
+    assert "starts in ~/casa; sets OMP_NUM_THREADS=8" in out
+    r = _run(home, "status", "cubevis-1.1.8")
+    assert r.returncode == 0 and "kernels other, zuul06-visplot" in _flat(r), r.stdout
+    r = _run(home, "status")
+    assert "used by kernels other, zuul06-visplot" in _flat(r)
+    assert "kernel zuul06-visplot: environment /c/envs/cubevis-1.1.8" in _flat(r)
+    r = _run(home, "status", "nope")
+    assert r.returncode == 1 and "no kernel or environment 'nope'" in _flat(r)
+    r = _run(home, "--yes", "kernel", "other", "--forget")
+    assert r.returncode == 0 and "kernel other forgotten" in _flat(r), r.stdout
+    assert "--cleanup HOST lists setup's environments" in _flat(r)
+    st = S.load()
+    assert "other" not in st.section("kernels") and "cubevis-1.1.8-zuul06" in st.section("environments")
+
+
+def test_a_new_kernel_name_starting_with_cubevis_is_refused(home):
+    r = _run(home, "--yes", "--kernel", "cubevis-devel", "somewhere.example.org")
+    assert r.returncode == 1 and "choose a name without cubevis in front" in _flat(r), r.stdout

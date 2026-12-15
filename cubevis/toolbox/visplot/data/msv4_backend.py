@@ -3,9 +3,18 @@
 MSv4 Processing Sets (``*.ps.zarr``) are plain Zarr DataTrees produced by
 ``xradio.measurement_set.convert_msv2_to_processing_set()`` or by writing
 an ``xarray-ms``-opened MSv2 DataTree to Zarr via ``DataTree.to_zarr()``.
-They are opened here with ``xarray.open_datatree(path, engine="zarr")``,
-which is xarray's own Zarr engine — no xradio or xarray-ms dependency is
-required in the read path.
+Two readers open them (``MSv4Backend(reader=)``, or
+``$CUBEVIS_VISPLOT_MSV4_READER`` when that is not given):
+
+* ``"zarr"`` (the default for now) -- ``xarray.open_datatree(path,
+  engine="zarr")``, xarray's own Zarr engine; needs only ``zarr``.
+* ``"xradio"`` (opt-in; cubevis issue #5, for RADPS: MSv4 on disk read
+  through xradio rather than by opening the Zarr store directly) --
+  ``xradio.measurement_set.open_processing_set()``, which also accepts
+  ``s3://`` URLs; needs ``cubevis[xradio]``.  Meant to become the default.
+
+Both give the same DataTree, so nothing past ``open()`` depends on which
+reader was used.  ``xarray-ms`` is not involved in either.
 
 The on-disk structure is a DataTree whose leaf nodes fall into two categories:
 
@@ -26,9 +35,12 @@ The on-disk structure is a DataTree whose leaf nodes fall into two categories:
 
 Key differences from ``MSv2Backend``
 --------------------------------------
-* **Open path**: ``xr.open_datatree(path, engine="zarr")`` with
-  ``consolidated=True`` (fast single-file metadata read) falling back to the
-  default walk if consolidated metadata is absent.
+* **Open path**: ``"zarr"`` reader -- ``xr.open_datatree(path,
+  engine="zarr")`` with ``consolidated=True`` (fast single-file metadata
+  read) falling back to the default walk if consolidated metadata is
+  absent, ``chunks`` passed to the open.  ``"xradio"`` reader --
+  ``xradio.measurement_set.open_processing_set(path)`` (lazy, Dask arrays
+  on the store's own chunks), then ``chunks`` applied with ``Dataset.chunk``.
 * **Partition cache**: ``self._partitions`` is built once at ``open()`` and
   reused by every query call, avoiding repeated DataTree subtree walks that
   grow linearly with partition count.
@@ -92,6 +104,7 @@ import warnings
 from dataclasses import replace as _dc_replace
 from typing import Optional, Iterator
 
+import time
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -103,12 +116,15 @@ try:
 except ImportError:
     HAS_DASK = False
 
+from . import reader as _reader_mod
 from .reader import (
     check_scatter_memory,
     expand_polarization,
     select_polarization,
     channel_axis_is_unambiguous,
     to_channel_index,
+    with_cell_widths,
+    scale_cell_widths,
     XArrayReader,
     _compute_axis_values,
     ScatterLayerSpec,
@@ -131,13 +147,11 @@ from ._raster_stats import (
     STAT_QUANTITIES, paint_phase_stat, reduce_phase_stat, scatter_stat_spec,
 )
 from ..selection import DEFAULT_AVERAGING, DEFAULT_BASELINE_COMBINE
-from ..axes import Axis, AxisInfo, AxisType
+from ..axes import Axis, AxisInfo, AxisType, UV_PLANE_AXES
+from . import _uv_coverage as _uvc
 from ..selection import SelectionSpec
 
 log = logging.getLogger(__name__)
-
-# Zarr engine name — xarray's own built-in engine, no extra backend needed
-_ZARR_ENGINE = "zarr"
 
 # Adaptive pipeline thresholds — identical to MSv2Backend (confirmed by test_11)
 _THRESH_FUSED = 500_000
@@ -145,6 +159,37 @@ _THRESH_PAR   = 5_000_000
 
 # Speed of light
 _C_MS = 299_792_458.0
+
+# Zarr engine name — xarray's own built-in engine, no extra backend needed
+_ZARR_ENGINE = "zarr"
+
+# Which reader opens a Processing Set (see the module docstring).  "zarr"
+# is the default until "xradio" (issue #5) becomes it; the environment
+# variable picks one for every MSv4Backend made without reader= -- which is
+# how visplot makes them, locally and in a remote kernel (set it where the
+# kernel runs for a remote one).
+MSV4_READER_ENV = "CUBEVIS_VISPLOT_MSV4_READER"
+MSV4_READERS = ("zarr", "xradio")
+DEFAULT_MSV4_READER = "zarr"
+
+
+def _resolve_reader(reader: Optional[str]) -> str:
+    """*reader*, else ``$CUBEVIS_VISPLOT_MSV4_READER``, else the default;
+    ``ValueError`` for a name that is not one of ``MSV4_READERS``."""
+    import os
+    source = "reader="
+    if reader is None:
+        reader = os.environ.get(MSV4_READER_ENV, "").strip() or None
+        source = MSV4_READER_ENV
+    if reader is None:
+        return DEFAULT_MSV4_READER
+    name = str(reader).strip().lower()
+    if name not in MSV4_READERS:
+        raise ValueError(
+            f"MSv4Backend: {source} must be one of {list(MSV4_READERS)}, "
+            f"got {reader!r}"
+        )
+    return name
 
 
 
@@ -157,9 +202,10 @@ class MSv4Backend(XArrayReader):
     """``XArrayReader`` backed by MSv4 Zarr Processing Sets.
 
     Opens an MSv4 ``*.ps.zarr`` store produced by ``xradio`` or by exporting
-    an ``xarray-ms`` DataTree to Zarr.  Uses ``xarray.open_datatree`` with
-    ``engine="zarr"`` — xarray's own Zarr backend.  No xradio or xarray-ms
-    dependency is required in the read path.
+    an ``xarray-ms`` DataTree to Zarr, with xarray's Zarr engine (the
+    default) or, opted into with ``reader="xradio"``, with
+    ``xradio.measurement_set.open_processing_set`` (cubevis issue #5), which
+    also opens ``s3://`` URLs.  ``xarray-ms`` is not needed here.
 
     The interface is identical to ``MSv2Backend``.  The query, selection, and
     probe methods share the same signatures and return types.
@@ -169,9 +215,16 @@ class MSv4Backend(XArrayReader):
     path :
         Path to the ``*.ps.zarr`` directory (the Processing Set root).
     chunks :
-        Dask chunk specification forwarded to ``xarray.open_datatree``.
+        Dask chunk specification: forwarded to ``xarray.open_datatree``
+        (``"zarr"`` reader), or applied with ``Dataset.chunk`` after xradio
+        opens the store on its own chunks (``"xradio"`` reader).
         ``None`` uses ``{"time": 100, "baseline_id": 100}`` which matches
-        the ``MSv2Backend`` default.
+        the ``MSv2Backend`` default; ``{}`` keeps the store's chunks.
+    reader :
+        ``"zarr"`` or ``"xradio"``: which reader opens the store (see the
+        module docstring).  ``None`` (default) uses
+        ``$CUBEVIS_VISPLOT_MSV4_READER`` if set, else ``"zarr"``.  An
+        unknown name raises ``ValueError`` here, not at ``open()``.
     data_group :
         Which MSv4 ``data_group`` to read visibility and flag data from.
         MSv4 stores can contain multiple copies of VISIBILITY/FLAG/WEIGHT/UVW
@@ -218,12 +271,14 @@ class MSv4Backend(XArrayReader):
         chunks: Optional[dict] = None,
         data_group: Optional[str] = None,
         observation_mode: str = "auto",
+        reader: Optional[str] = None,
     ) -> None:
         if observation_mode not in self.OBSERVATION_MODES:
             raise ValueError(
                 f"observation_mode must be one of {sorted(self.OBSERVATION_MODES)}, "
                 f"got {observation_mode!r}"
             )
+        self._reader           = _resolve_reader(reader)
         self._path             = path
         self._chunks           = chunks if chunks is not None else self._DEFAULT_CHUNKS
         self._data_group       = data_group
@@ -240,7 +295,9 @@ class MSv4Backend(XArrayReader):
     # ------------------------------------------------------------------ #
 
     def open(self) -> None:
-        """Open the ``.ps.zarr`` store via ``xarray.open_datatree``.
+        """Open the ``.ps.zarr`` store with the backend's reader:
+        ``xarray.open_datatree`` (``"zarr"``) or
+        ``xradio.measurement_set.open_processing_set`` (``"xradio"``).
 
         Idempotent — safe to call multiple times.
 
@@ -251,19 +308,24 @@ class MSv4Backend(XArrayReader):
         Raises
         ------
         ImportError
-            If ``zarr`` is not installed.
+            If ``zarr`` is not installed, or, for the ``"xradio"`` reader,
+            ``xradio`` -- an explicit choice, so no silent fallback.
         RuntimeError
-            If xarray fails to open the Zarr store (wraps original error).
+            If the store fails to open (wraps original error).
         """
         with self._lock:
             if self._datatree is not None:
                 return
-            _check_zarr()
-            log.debug("MSv4Backend: opening %s", self._path)
+            if self._reader == "xradio":
+                _check_xradio()
+                opener = _open_processing_set
+            else:
+                _check_zarr()
+                opener = _open_zarr_datatree
+            log.debug("MSv4Backend: opening %s (%s reader)",
+                      self._path, self._reader)
             try:
-                self._datatree = _open_zarr_datatree(
-                    self._path, chunks=self._chunks
-                )
+                self._datatree = opener(self._path, chunks=self._chunks)
             except Exception as exc:
                 raise RuntimeError(
                     f"MSv4Backend failed to open {self._path!r}: {exc}"
@@ -764,6 +826,21 @@ class MSv4Backend(XArrayReader):
         """UV-distance in wavelengths, shape (time, baseline_id, frequency)."""
         return self._uvdist_m(ds) * ds.coords["frequency"] / _C_MS
 
+    def _uv_plane(self, ds: xr.Dataset, axis: Axis) -> xr.DataArray:
+        """U or V (uvcoverage, 2026-12), as ``MSv2Backend._uv_plane``:
+        metres, (time, baseline_id); or wavelengths at each channel's
+        frequency, (time, baseline_id, frequency).  Lazy; UVW only.
+        Single-dish data has no UVW: refused as for UV distance."""
+        if self.is_single_dish:
+            raise NotImplementedError(
+                f"Axis.{axis.name} is not defined for single-dish data: "
+                "there is no UVW.")
+        label = "u" if axis in (Axis.U, Axis.U_LAMBDA) else "v"
+        comp = self._resolve_uvw(ds).sel(uvw_label=label)
+        if axis in (Axis.U_LAMBDA, Axis.V_LAMBDA):
+            return comp * ds.coords["frequency"] / _C_MS
+        return comp
+
     def _estimate_samples(
         self,
         ds: xr.Dataset,
@@ -1079,6 +1156,7 @@ class MSv4Backend(XArrayReader):
         height: int = 600,
         probe_grid_max_cells: int = 3072,
         ref_scale: Optional[float] = None,
+        x_runs: Optional[list] = None,
     ) -> ScatterRenderResult:
         """Query, bin, and shade scatter layers; return a bounded render result.
 
@@ -1116,7 +1194,19 @@ class MSv4Backend(XArrayReader):
         all_keys = yaxes + [k for k in color_keys if k not in yaxes]
         # Part 6: frames come from the per-layer cache when this selection
         # was already read (a pan, zoom, recolor or export), else from disk.
+        _t_ph = time.perf_counter()
         dataframes = self._query_columns_cached(xaxis, all_keys, selection)
+        _reader_mod.phases_add("frames", time.perf_counter() - _t_ph)
+        # uv coverage (uvcoverage slice 2): the mirror points (-u, -v),
+        # appended after every cache -- the same visibilities drawn twice,
+        # so extents, the canvas and the hover grid all follow.
+        _uv_y = [lyr.y_axis for lyr in layers]
+        if _uvc.mirror_on(xaxis, _uv_y, selection):
+            dataframes = {k: _uvc.mirror_frame(df) for k, df in dataframes.items()}
+        # Gaps closed (issue #36): X = Time or Frequency on the closed
+        # axis the widget made from the selection's runs (reader.axis_runs).
+        if x_runs and xaxis in (Axis.TIME, Axis.FREQUENCY):
+            dataframes = _scatter_render.close_x_gaps(dataframes, x_runs)
 
         # Part 6: merge each statistical layer's own (y_axis, pol) frame
         # with its (Z_SCORE, pol) frame on the identity columns every
@@ -1162,16 +1252,26 @@ class MSv4Backend(XArrayReader):
             *((min(x0_all), max(x1_all)) if x0_all else (0.0, 1.0)))
         full_y_range = _scatter_render.nonzero_span(
             *((min(y0_all), max(y1_all)) if y0_all else (0.0, 1.0)))
+        # uv coverage: equal scales on both axes, centred on (0, 0), for
+        # the frame the plot is drawn in -- the full extent, so Plot and
+        # Reset show it; a zoom is free (uvcoverage slice 2).
+        if _uvc.uv_pair(xaxis, _uv_y) and x0_all:
+            full_x_range, full_y_range = _uvc.equal_scale_ranges(
+                full_x_range, full_y_range, width, height)
 
         xr_ = x_range if x_range is not None else full_x_range
         yr_ = y_range if y_range is not None else full_y_range
         x0, x1 = _scatter_render.nonzero_span(min(xr_), max(xr_))
         y0, y1 = _scatter_render.nonzero_span(min(yr_), max(yr_))
 
+        # X = Time: no more columns than samples in view (#36): see
+        # compute_canvas_size's x_step.
+        x_step = self.scatter_x_step(selection, xaxis)
         canvas_w, canvas_h = _scatter_render.compute_canvas_size(
-            dataframes, layers, x0, x1, y0, y1, width, height,
+            dataframes, layers, x0, x1, y0, y1, width, height, x_step=x_step,
         )
 
+        _t_ph = time.perf_counter()
         rendered = tuple(
             _scatter_render.render_layer(
                 render_df, lyr,
@@ -1180,17 +1280,19 @@ class MSv4Backend(XArrayReader):
             )
             for lyr, render_df in zip(layers, render_dataframes)
         )
+        _reader_mod.phases_add("bin", time.perf_counter() - _t_ph)
 
         ref_canvas_width = ref_canvas_height = None
         if ref_scale is not None:
-            ref_canvas_width  = max(1, int(round(canvas_w * ref_scale)))
-            ref_canvas_height = max(1, int(round(canvas_h * ref_scale)))
+            ref_canvas_width, ref_canvas_height = _scatter_render.reference_size(
+                canvas_w, canvas_h, ref_scale, x0, x1, x_step)
             # Part 6: two-level rendering's Level-1 fast path is not yet
             # taught about "statistical" coloring -- see
             # MSv2Backend.query_columns' own identical comment for the
             # full rationale (building a reference for one now would
             # silently aggregate by the plotted Y column instead of the
             # color source on every subsequent pan/zoom).
+            _t_ph = time.perf_counter()
             rendered = tuple(
                 render if lyr.coloring == "statistical" else _dc_replace(
                     render,
@@ -1199,10 +1301,12 @@ class MSv4Backend(XArrayReader):
                         x0, x1, y0, y1,
                         ref_canvas_width, ref_canvas_height, canvas_w, canvas_h,
                         color_mode, probe_grid_max_cells=probe_grid_max_cells,
+                        x_step=x_step,
                     ),
                 )
                 for lyr, render, render_df in zip(layers, rendered, render_dataframes)
             )
+            _reader_mod.phases_add("reference", time.perf_counter() - _t_ph)
 
         # Part 6 Slice 2 (2026-09): the per-antenna quantitative readout
         # -- mirrors MSv2Backend.query_columns' own identical handling
@@ -1237,6 +1341,7 @@ class MSv4Backend(XArrayReader):
             canvas_width=canvas_w, canvas_height=canvas_h,
             layers=rendered,
             ref_canvas_width=ref_canvas_width, ref_canvas_height=ref_canvas_height,
+            x_step=x_step,
         )
 
     def _query_columns_raw(
@@ -1427,6 +1532,8 @@ class MSv4Backend(XArrayReader):
                 else:
                     # stat= only where needed: see _query_partition_scatter.
                     _kw = {"stat": stat} if axis in STAT_QUANTITIES else {}
+                    if axis in UV_PLANE_AXES:
+                        _kw["ds"] = ds
                     lazy_y = self._lazy_quantity(vis, flag, axis, pol, **_kw)
                     all_lazy.append(lazy_y)
                     layout.append((p_idx, "y", key))
@@ -1437,7 +1544,8 @@ class MSv4Backend(XArrayReader):
             # that method's own NotImplementedError) -- REAL stands in
             # for it here, same shape as either part.
             template_axis, template_pol = yaxes_local[0]
-            if template_axis == Axis.Z_SCORE or template_axis in STAT_QUANTITIES:
+            if (template_axis == Axis.Z_SCORE or template_axis in STAT_QUANTITIES
+                    or template_axis in UV_PLANE_AXES):
                 # Only the shape matters for the template.
                 template_axis = Axis.REAL
             template = self._lazy_quantity(vis, flag, template_axis, template_pol)
@@ -1631,7 +1739,7 @@ class MSv4Backend(XArrayReader):
         # actual score is computed once, after concatenation, by
         # XArrayReader._finalize_zscore_frame, shared with MSv2Backend).
         # The only difference from that method is this backend's
-        # 4-argument _lazy_quantity (no ds param).
+        # _lazy_quantity (ds only for the uv-plane axes).
         lazy_y: dict[tuple[Axis, str], xr.DataArray] = {}
         lazy_zscore_imag: dict[tuple[Axis, str], xr.DataArray] = {}
         for axis, pol in yaxes_local:
@@ -1645,6 +1753,8 @@ class MSv4Backend(XArrayReader):
                 # any subclass) replace _lazy_quantity with functions of
                 # the original signature.
                 _kw = {"stat": stat} if axis in STAT_QUANTITIES else {}
+                if axis in UV_PLANE_AXES:
+                    _kw["ds"] = ds
                 lazy_y[(axis, pol)] = self._lazy_quantity(vis, flag, axis, pol,
                                                           **_kw)
 
@@ -1829,11 +1939,30 @@ class MSv4Backend(XArrayReader):
         flag: xr.DataArray,
         axis: Axis,
         pol: str,
+        ds: Optional[xr.Dataset] = None,
         stat=None,
     ) -> xr.DataArray:
-        """Return a lazy DataArray for the requested axis and polarization."""
+        """Return a lazy DataArray for the requested axis and polarization.
+
+        ``ds`` (uvcoverage, 2026-12): the source Dataset, needed only for
+        the uv-plane axes (``axes.UV_PLANE_AXES``), which come from UVW.
+        Callers pass it only for those, as they pass ``stat`` only for
+        the window statistics, so replacements of this method with the
+        original four-argument signature (tests) keep working.  Until
+        then this backend had no U/V-as-Y path at all, while the Y
+        dropdown offered them: a NotImplementedError on MSv4 only.
+        """
         vis_pol  = vis.sel(polarization=pol)
         flag_pol = flag.sel(polarization=pol)
+
+        if axis in UV_PLANE_AXES:
+            # As MSv2Backend._lazy_quantity: geometry, masked by flags.
+            if ds is None:
+                raise ValueError(
+                    f"Axis.{axis.name} requires ds (the source Dataset) "
+                    f"for the UVW array; pass ds= from the caller."
+                )
+            return self._uv_plane(ds, axis).broadcast_like(vis_pol).where(~flag_pol)
 
         if axis in STAT_QUANTITIES:
             # HRS H2 slice 3 (2026-10): Phase RMS / Coherence as a
@@ -1865,7 +1994,7 @@ class MSv4Backend(XArrayReader):
         else:
             raise NotImplementedError(
                 f"Axis {axis} is not a supported scatter y-axis. "
-                f"Use AMPLITUDE, PHASE, REAL, or IMAGINARY."
+                f"Use AMPLITUDE, PHASE, REAL, IMAGINARY, U, V, U (λ) or V (λ)."
             )
 
         return q.where(~flag_pol)
@@ -1883,7 +2012,7 @@ class MSv4Backend(XArrayReader):
         immediately so the caller receives a clear message rather than a
         confusing KeyError from a missing UVW variable.
         """
-        _UV_AXES = (Axis.UVDIST, Axis.UVDIST_LAMBDA, Axis.U, Axis.V)
+        _UV_AXES = (Axis.UVDIST, Axis.UVDIST_LAMBDA) + tuple(UV_PLANE_AXES)
         if self.is_single_dish and xaxis in _UV_AXES:
             raise NotImplementedError(
                 f"Axis.{xaxis.name} is not applicable for single-dish data: "
@@ -1904,10 +2033,8 @@ class MSv4Backend(XArrayReader):
                 dims=["frequency"],
             )
             return chan.broadcast_like(template)
-        elif xaxis == Axis.U:
-            return self._resolve_uvw(ds).sel(uvw_label="u").broadcast_like(template)
-        elif xaxis == Axis.V:
-            return self._resolve_uvw(ds).sel(uvw_label="v").broadcast_like(template)
+        elif xaxis in UV_PLANE_AXES:
+            return self._uv_plane(ds, xaxis).broadcast_like(template)
         else:
             raise NotImplementedError(
                 f"Axis {xaxis} is not a supported scatter x-axis."
@@ -1982,6 +2109,10 @@ class MSv4Backend(XArrayReader):
                 _n = arr.attrs.get('zscore_n_reduced')
                 if _n is not None:
                     zscore_n_list.append(int(_n))
+                # The true cell widths (integration time, channel width),
+                # for a cell with no neighbour to take a width from
+                # (raster_grid.cell_edges, issue #38).
+                arr = with_cell_widths(arr, ds)
                 arr, _dec = _decimate_agg(arr, y_name, x_name, max_cells)
                 any_partition_decimated = any_partition_decimated or _dec
                 lazy_arrs.append(arr)
@@ -2470,8 +2601,8 @@ class MSv4Backend(XArrayReader):
         """Exact per-sample identity spans for a scatter rectangle.
 
         Mirrors ``MSv2Backend.probe_scatter_region`` exactly, except this
-        backend's ``_lazy_quantity`` takes no ``ds`` argument (MSv4 has no
-        Axis.U/Axis.V-as-y-axis path -- see ``_lazy_quantity`` above).
+        backend's ``_lazy_quantity`` takes ``ds`` only for the uv-plane
+        axes (see ``_lazy_quantity`` above).
         See ``XArrayReader.probe_scatter_region`` for the full contract.
 
         Like ``probe_raster_pixel``/``identity_tables`` above, this does
@@ -2529,6 +2660,8 @@ class MSv4Backend(XArrayReader):
                             getattr(selection, "stat_chan_window", "off"),
                             getattr(selection, "detrend", True))}
                        if yaxis in STAT_QUANTITIES else {})
+                if yaxis in UV_PLANE_AXES:
+                    _kw["ds"] = ds
                 lazy_y = self._lazy_quantity(vis, flag, yaxis, pol, **_kw)
                 lazy_x = self._lazy_x_axis(ds, x_axis, lazy_y)
                 mask = ((lazy_x >= x0) & (lazy_x <= x1) &
@@ -2710,6 +2843,7 @@ class MSv4Backend(XArrayReader):
             parts.append(self._resolved_mode or "unknown mode")
         if self._data_group is not None:
             parts.append(f"data_group={self._data_group!r}")
+        parts.append(f"reader={self._reader!r}")
         return ", ".join(parts) + ")"
 
 
@@ -2734,6 +2868,8 @@ def _open_zarr_datatree(
     chunks: Optional[dict],
 ) -> xr.DataTree:
     """Open a Zarr DataTree, trying consolidated metadata first.
+
+    The ``"zarr"`` reader (the default).
 
     Zarr stores produced by ``xarray-ms dt.to_zarr()`` write ``zarr.json``
     (Zarr V3 consolidated metadata) and those produced by xradio write
@@ -2763,6 +2899,56 @@ def _open_zarr_datatree(
             engine=_ZARR_ENGINE,
             chunks=chunks,
         )
+
+
+def _check_xradio() -> None:
+    """Raise ImportError with a helpful message if xradio (with the
+    pieces its Processing Set reader needs: zarr, s3fs) is absent."""
+    try:
+        import zarr  # noqa: F401
+        import xradio.measurement_set  # noqa: F401
+    except ImportError as exc:
+        raise ImportError(
+            "xradio is required for MSv4Backend's \"xradio\" reader "
+            f"(reader=\"xradio\" or {MSV4_READER_ENV}=xradio).\n"
+            "Install: pip install 'cubevis[xradio]'  "
+            "(or: pip install 'xradio[zarr]>=1.3'), or use the default "
+            "\"zarr\" reader.\n"
+            f"Import failed: {exc}"
+        ) from exc
+
+
+def _open_processing_set(
+    path: str,
+    chunks: Optional[dict],
+) -> xr.DataTree:
+    """Open an MSv4 Processing Set with ``xradio``, then apply *chunks*.
+
+    The ``"xradio"`` reader (opt-in for now).
+    ``xradio.measurement_set.open_processing_set`` is the RADPS-supported
+    reader (cubevis issue #5).  It opens the store lazily with Dask arrays
+    on the store's own Zarr chunks, handles local paths and ``s3://``
+    URLs, and returns a DataTree with xradio's ``xr_ps`` / ``xr_ms``
+    accessors available.  It opens xradio-written stores and the
+    ``xarray-ms`` ``DataTree.to_zarr()`` stores the tests use alike.
+
+    xradio takes no chunk specification, so *chunks* (the backend's
+    ``chunks=``, ``{"time": 100, "baseline_id": 100}`` by default -- what
+    ``MSv2Backend`` uses) is applied afterwards with ``Dataset.chunk`` on
+    every node that has those dimensions.  Splitting a larger Zarr chunk
+    this way reads it once and slices it, rather than once per Dask chunk.
+    """
+    from xradio.measurement_set import open_processing_set
+
+    dt = open_processing_set(str(path))
+    if not chunks:
+        return dt
+
+    def _rechunk(ds: xr.Dataset) -> xr.Dataset:
+        mine = {d: c for d, c in chunks.items() if d in ds.dims}
+        return ds.chunk(mine) if mine else ds
+
+    return dt.map_over_datasets(_rechunk)
 
 
 def _resolve_observation_mode(
@@ -3037,10 +3223,12 @@ def _decimate_agg(
         max_cells,
     )
 
-    return agg.isel(
+    out = agg.isel(
         {y_name: slice(None, None, stride_y),
          x_name: slice(None, None, stride_x)},
-    ), True
+    )
+    # Each kept cell stands for a stride's worth (issue #38).
+    return scale_cell_widths(out, {y_name: stride_y, x_name: stride_x}), True
 
 
 def _count_selected_time(ds: xr.Dataset, sel: SelectionSpec) -> int:

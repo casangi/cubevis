@@ -210,7 +210,10 @@ class _Stub:
     from cubevis.toolbox.visplot.visibility_raster import VisibilityRaster as _VR
     _shade_cmap = _VR._shade_cmap
     _resample = _VR._resample
-    _axis_half = staticmethod(_VR._axis_half)
+    _axis_half = _VR._axis_half
+    _axis_width = _VR._axis_width          # issue #38
+    _axis_runs = _VR._axis_runs            # issue #36
+    _gap_axis = _VR._gap_axis              # issue #36 part 3
 
     def __init__(self, quantity):
         self._quantity = quantity
@@ -430,6 +433,10 @@ class TestOnAPlotter:
         try:
             root = vp._build_layout()
             names = list(_STATIC_HINTS) + [f"preset_{b[0]}" for b in _PRESET_BUTTONS]
+            # Open MS... (issue #49) is offered only where the plotter owns
+            # its tab (the visplot task), not on a plotter built like this.
+            if getattr(vp, "_open_ms_btn", None) is None:
+                names.remove("open_ms")
             hints = {n: getattr(vp, f"_hint_{n}") for n in names}
             for n, h in hints.items():
                 assert isinstance(h, Div) and h.text and not h.visible, n

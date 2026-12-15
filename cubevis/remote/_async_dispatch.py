@@ -17,9 +17,17 @@ Two things live here, deliberately together:
    receive loop for the duration -- P_local's status-check would sit
    unread until the long command finally finishes, which is exactly
    backwards from Task 4's "the remote kernel should remain lively"
-   goal. Splitting comm categories doesn't help either: there's still
-   only one underlying transport/socket per CommMgr feeding one receive
-   loop, regardless of which `comm_id` messages target.
+   goal. Splitting comm categories didn't help either when this was
+   written: there was one receive loop per transport, awaiting each
+   message in turn, regardless of which `comm_id` messages targeted.
+
+   (2026-12, transport review RK-2/RK-8: no longer so.  Every read loop
+   in this subpackage now dispatches its callbacks as tasks, and the
+   supervisor runs one request per *comm* at a time, so each execution
+   context now has a comm of its own (`ExecutionContextPool.context_comm_id`)
+   besides the control comm.  A long `dispatch_fast` holds up only later
+   calls to the same context -- `job_status` for that context included,
+   which is why this module still has a use.)
 
    Fast commands (metadata, `probe_*`, anything that returns promptly)
    should keep using the plain direct-await proxy -- unaffected here.

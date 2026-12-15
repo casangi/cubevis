@@ -60,12 +60,31 @@ MAX_POOL = (8, 8)
 #: smallest cell plot area, px (the plan's legibility floor, 9.3)
 MIN_FRAME = (120, 90)
 
+#: the Scale control: axes common to the cells, or each cell its own
+SCALES = ("common", "per cell")
+#: the Pages/s control's choices (as the Select shows them)
+SPEEDS = ("0.5", "1", "2", "4", "8")
+
+
+def _speed_option(speed) -> str:
+    """*speed* (pages per second) as one of :data:`SPEEDS`; "1" if it is
+    not one of them."""
+    try:
+        f = float(speed)
+    except (TypeError, ValueError):
+        return "1"
+    for opt in SPEEDS:
+        if float(opt) == f:
+            return opt
+    return "1"
+
 #: the PanelSpec.to_state_data keys the tick formatter reads
 _AXIS_KEYS = ("x_is_time", "y_is_time", "x_t0", "y_t0", "x_scale", "y_scale", "x_cat",
-              "y_cat", "time_labels", "x_day0", "y_day0")
+              "y_cat", "time_labels", "x_day0", "y_day0", "x_runs", "y_runs")
 _AXIS_DEFAULT = {"x_is_time": [0], "y_is_time": [0], "x_t0": [0.0], "y_t0": [0.0],
                  "x_scale": [1.0], "y_scale": [1.0], "x_cat": [None], "y_cat": [None],
-                 "time_labels": ["utc"], "x_day0": [None], "y_day0": [None]}
+                 "time_labels": ["utc"], "x_day0": [None], "y_day0": [None],
+                 "x_runs": [None], "y_runs": [None]}
 
 
 def _axis_state(spec) -> Optional[dict]:
@@ -132,10 +151,12 @@ class GridView:
                  theme: str = "light",
                  on_drill: Optional[Callable[[int, str], object]] = None,
                  drill_js=None, play_outer=None, autoload: bool = True,
+                 on_shown: Optional[Callable[[bool], object]] = None, shown_js=None,
                  extra_controls: Sequence = (), extra_tools: Sequence = (),
                  app_context=None,
                  idle_text: str = "", embedded: bool = False,
-                 color: Optional[str] = None) -> None:
+                 color: Optional[str] = None, scale: str = "common",
+                 speed: float = 1, loop: bool = True) -> None:
         pr, pc = int(pool[0]), int(pool[1])
         if not (1 <= pr <= MAX_POOL[0] and 1 <= pc <= MAX_POOL[1]):
             raise ValueError(f"pool must be within 1 x 1 .. {MAX_POOL[0]} x {MAX_POOL[1]}")
@@ -150,6 +171,8 @@ class GridView:
         self._on_drill = on_drill
         self._drill_js = drill_js
         self._play_outer = play_outer
+        self._on_shown = on_shown
+        self._shown_js = shown_js
         self._autoload = bool(autoload)
         self._extra = list(extra_controls)
         self._extra_tools = list(extra_tools)
@@ -161,18 +184,25 @@ class GridView:
         self._colors = tuple(getattr(source, "COLOR_SCOPES", ()))
         self._color = color if color in self._colors else (
             "page" if "page" in self._colors else None)
+        # Where the controls start (visplot's grid preferences, issue 6):
+        # axes shared or per cell, playback speed and looping.  Values off
+        # the controls' lists fall back to their defaults.
+        self._scale = scale if scale in SCALES else "common"
+        self._speed = _speed_option(speed)
+        self._loop = bool(loop)
         self._labels = list(source.labels())
         self._comm_mgr = comm_mgr
         self._pipe = comm_mgr.open(squash_queue=False, description="grid view")
         # The probe on its own, squashed: a moving cursor makes many, only
         # the last matters, and a page request must not wait behind them.
         self._probe_pipe = comm_mgr.open(squash_queue=True, description="grid view probe")
-        self._ids = {k: str(uuid4()) for k in ("page", "probe", "drill", "save")}
+        self._ids = {k: str(uuid4()) for k in ("page", "probe", "drill", "save", "shown")}
         #: this view's namespace in the browser: ``window.__cvGrid[key]``
         self.key = self._ids["page"]
         self._pipe.register(self._ids["page"], self._handle_page)
         self._pipe.register(self._ids["drill"], self._handle_drill)
         self._pipe.register(self._ids["save"], self._handle_save)
+        self._pipe.register(self._ids["shown"], self._handle_shown)
         self._probe_pipe.register(self._ids["probe"], self._handle_probe)
         self.layout = self._build()
 
@@ -251,7 +281,7 @@ class GridView:
         return {"page": page, "n_pages": n_pages, "n_cells": self.n_cells, "rows": rows,
                 "cols": cols, "cells": cells, "x_name": xn, "y_name": yn, "extent": ext,
                 "partial": msg.get("indices") is not None,
-                "color": self._color_state(color)}
+                "color": self._color_state(color), "version": self._version()}
 
     def _color_kw(self, msg: dict, page: int, rows: int, cols: int):
         """The color scope a request asks for, and ``render``'s keywords
@@ -267,6 +297,37 @@ class GridView:
     def _color_state(self, color) -> dict:
         fn = getattr(self._source, "color_state", None)
         return fn(color) if (fn and color) else {"pending": False, "note": ""}
+
+    def _version(self) -> int:
+        """The source's version (0 for a source without one): pages the
+        browser holds of another version are out of date."""
+        return int(getattr(self._source, "version", 0) or 0)
+
+    async def _handle_shown(self, msg, context=None):
+        try:
+            return await asyncio.to_thread(self.shown, bool((msg or {}).get("on", True)))
+        except Exception as exc:                      # noqa: BLE001 -- shown, not raised
+            log.warning("grid view: shown failed: %s", exc, exc_info=True)
+            return {"error": str(exc)}
+
+    def shown(self, on: bool) -> dict:
+        """The application showed the grid again (*on*) or left it: the
+        source catches up with what changed meanwhile (``sync``: flags
+        added or committed while a cell was drilled into), and the reply
+        carries the version, so the browser draws its page again if it is
+        out of date, plus what the application's ``on_shown`` returns
+        (visplot: its status line)."""
+        out = {}
+        if on:
+            sync = getattr(self._source, "sync", None)
+            if callable(sync):
+                sync()
+        if self._on_shown is not None:
+            extra = self._on_shown(on)
+            if isinstance(extra, dict):
+                out.update(extra)
+        out["version"] = self._version()
+        return out
 
     async def _handle_probe(self, msg, context=None):
         try:
@@ -409,7 +470,7 @@ class GridView:
                 axes.formatter = CustomJSTickFormatter(
                     args={"state": st, "axis_key": f"{k}_is_time", "t0_key": f"{k}_t0",
                           "scale_key": f"{k}_scale", "cat_key": f"{k}_cat",
-                          "day_key": f"{k}_day0"},
+                          "day_key": f"{k}_day0", "runs_key": f"{k}_runs"},
                     code=TICK_FORMATTER_JS)
             states.append(st)
             src = ColumnDataSource({"image": [np.zeros((1, 1), np.uint32)], "x": [x0], "y": [y0],
@@ -425,6 +486,7 @@ class GridView:
         # grid itself only ever holds the page's rows x cols.
         toolbar = Toolbar(tools=group_tools([t for f in figs for t in f.tools]),
                           autohide=False)
+        toolbar.logo = None
         kids = [(figs[r * pc + c], r, c) for r in range(self._rows) for c in range(self._cols)]
         # toolbar at the right: the X axis name sits right over the top axis
         grid = GridPlot(children=kids, toolbar=toolbar, toolbar_location="right")
@@ -439,7 +501,7 @@ class GridView:
                           options=[str(i) for i in range(1, pr + 1)], width=60)
         sel_cols = Select(title="Cols", value=str(self._cols),
                           options=[str(i) for i in range(1, pc + 1)], width=60)
-        sel_scale = Select(title="Scale", value="common", options=["common", "per cell"],
+        sel_scale = Select(title="Scale", value=self._scale, options=list(SCALES),
                            width=100)
         _names = {"cell": "per cell", "page": "this page", "grid": "whole grid"}
         sel_color = Select(title="Color", value=self._color or "cell",
@@ -450,9 +512,9 @@ class GridView:
                                         "on this page, or for every cell in the grid "
                                         "(found in the background)")
         b_play = Button(label="Play", width=70, button_type="success")
-        sel_speed = Select(title="Pages/s", value="1", options=["0.5", "1", "2", "4", "8"],
+        sel_speed = Select(title="Pages/s", value=self._speed, options=list(SPEEDS),
                            width=70)
-        cb_loop = CheckboxGroup(labels=["Loop"], active=[0])
+        cb_loop = CheckboxGroup(labels=["Loop"], active=[0] if self._loop else [])
         b_save = Button(label="Save PNG", width=90)
         # the controls' titles in the theme's text color (restyle changes it)
         label_css = InlineStyleSheet(css=_LABEL_CSS % fg)
@@ -480,7 +542,7 @@ class GridView:
                     min_frame=list(MIN_FRAME), autoload=self._autoload, label_css=label_css,
                     label_tpl=_LABEL_CSS, idle_text=self._idle_text,
                     drill_js=self._drill_js, play_outer=self._play_outer,
-                    key=self._ids["page"])
+                    shown_js=self._shown_js, key=self._ids["page"])
         args["fit_to"] = None
         if self._app_context is not None:
             self._app_context.add_init_script(code=_GRID_JS, args=args, description="grid view")
@@ -549,7 +611,7 @@ const S = {page: 0, nPages: 1, nCells: 0, rows: +sel_rows.value, cols: +sel_cols
            viewport: null, playing: null, colorTimer: null, outerPlay: false, outerBusy: false,
            cache: new Map(), cacheKey: '', loading: false, syncing: false, zoomTimer: null,
            extent: null, gen: 0, frame: [frame[0], frame[1]], xEach: false, yEach: false, own: new Set(),
-           settle: null};
+           settle: null, version: null};
 const PR = pool[0], PC = pool[1];
 const AXIS0 = Object.assign({}, states[0].data);
 // a 1 x 1 image as Python sent it (a 2-D array, which image_rgba needs):
@@ -758,6 +820,14 @@ async function show(page, why) {
         S.cache.clear(); regrid();
         return show(0, why);
     }
+    if (resp && resp.version != null && resp.version !== S.version) {
+        // the source changed under the pages held (new flags, a commit):
+        // only this one, just drawn, is current
+        const mine = S.cache.get(page);
+        S.cache.clear();
+        if (mine && !resp.partial) S.cache.set(page, mine);
+        S.version = resp.version;
+    }
     apply(resp, page);
     status.text = `drawn in ${(performance.now() - t0).toFixed(0)} ms`;
     const col = resp.color || {};
@@ -793,6 +863,15 @@ const G = {
             else { if (S.playing) G.togglePlay(); return; }
         }
         show(p);
+    },
+    goto(page, viewport) {
+        // a page put back after a reload (visplot's _PAGE_REATTACH_JS):
+        // that page, zoomed as it was; resolves once it is drawn
+        const p = Math.max(0, Math.min(+page || 0, Math.max(0, S.nPages - 1)));
+        if (Array.isArray(viewport) && viewport.length === 4) S.viewport = viewport;
+        if (p === S.page && !S.viewport) return Promise.resolve(null);
+        S.cache.clear(); S.cacheKey = '';
+        return show(p, 'restoring');
     },
     reshape() {
         const first = S.page * S.rows * S.cols;          // keep the first cell in view
@@ -831,6 +910,27 @@ const G = {
         const before = JSON.stringify(S.frame);
         regrid();
         if (JSON.stringify(S.frame) !== before && S.nCells > 0) show(S.page, 'resizing');
+    },
+    shown(on) {
+        // the application showed the grid again (or left it): Python
+        // catches up with what changed meanwhile -- flags added in a cell
+        // drilled into, a commit -- and the page is drawn again if what is
+        // on screen is out of date.  Not while the connection is still
+        // opening (a message then drops the session; see connected()).
+        if (!connected()) return Promise.resolve(null);
+        return send(pipe, ids.shown, {on: !!on}).then((resp) => {
+            if (!resp || resp.error) return resp;
+            if (shown_js) {
+                try { shown_js.execute(resp, {on: !!on}); }
+                catch (e) { console.warn('grid shown callback failed:', e); }
+            }
+            if (on && resp.version != null && S.version != null && resp.version !== S.version
+                    && S.nCells > 0) {
+                S.cache.clear(); S.cacheKey = '';
+                return show(S.page, 'flags changed: redrawing');
+            }
+            return resp;
+        });
     },
     reload(why, nCells) {
         // the source changed (the application's Plot): page 1, full extent;

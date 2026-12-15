@@ -36,6 +36,7 @@ from typing import Any, Callable, Dict, List, Optional
 
 from cubevis.bokeh.transport import TransportBase
 from cubevis.utils import remote_serialize, remote_deserialize
+from . import _tasks
 
 logger = logging.getLogger(__name__)
 
@@ -97,8 +98,59 @@ async def _write_frame(writer: asyncio.StreamWriter, message: Dict[str, Any]) ->
     await writer.drain()
 
 
+class FrameDecodeError(ValueError):
+    """A whole frame was read but its content could not be decoded
+    (transport review RK-3).  The framing is length-prefixed, so the
+    stream is still in step: the reader goes on with the next frame.
+    ``header`` holds the routing fields (comm_id, message_id, request_id,
+    direction) when they could be read from the frame's JSON, else None."""
+
+    def __init__(self, reason: str, header: Optional[Dict[str, Any]]):
+        super().__init__(reason)
+        self.reason = reason
+        self.header = header
+
+
+_ROUTING = ("comm_id", "message_id", "request_id", "direction")
+
+
+def _routing_header(payload: bytes) -> Optional[Dict[str, Any]]:
+    """The routing fields of a frame whose content could not be decoded,
+    read with plain ``json`` (what fails is usually one value inside it: a
+    type tag this process has not registered, say)."""
+    import json
+    try:
+        raw = json.loads(payload)
+    except Exception:                                    # noqa: BLE001
+        return None
+    if isinstance(raw, dict) and raw.get("type") == "map":
+        # Bokeh's serializer writes a dict as {"type": "map", "entries": [[k, v], ...]}
+        try:
+            raw = {k: v for k, v in raw.get("entries") or [] if isinstance(k, str)}
+        except (TypeError, ValueError):
+            return None
+    if not isinstance(raw, dict) or not isinstance(raw.get("comm_id"), str):
+        return None
+    return {k: (raw.get(k) if isinstance(raw.get(k), (str, type(None))) else None)
+            for k in _ROUTING}
+
+
+def undecodable_message(err: FrameDecodeError, where: str) -> Optional[Dict[str, Any]]:
+    """What ``CommMgr`` is given for an undecodable frame: its routing
+    header, flagged, with an error for the message (``UNDECODABLE``), or
+    None when there is nothing to route it by."""
+    from cubevis.bokeh.transport._comm_mgr import UNDECODABLE
+    if err.header is None:
+        return None
+    what = f"{err.header.get('comm_id')}.{err.header.get('message_id')}"
+    return {**err.header, UNDECODABLE: True,
+            "message": {"error": f"a message ({what}) could not be decoded in {where}: "
+                                 f"{err.reason}"}}
+
+
 async def _read_frame(reader: asyncio.StreamReader) -> Optional[Dict[str, Any]]:
-    """Returns None on clean EOF (peer closed its write side)."""
+    """Returns None on clean EOF (peer closed its write side).  Raises
+    ``FrameDecodeError`` for a frame read whole that cannot be decoded."""
     try:
         header = await reader.readexactly(4)
     except asyncio.IncompleteReadError:
@@ -123,12 +175,12 @@ async def _read_frame(reader: asyncio.StreamReader) -> Optional[Dict[str, Any]]:
     t0 = time.perf_counter()
     try:
         result = remote_deserialize(payload.decode("utf-8"))
-    except BaseException as e:
+        if segments:
+            from ._kernel_transport import _restore_pre_encoded
+            result = _restore_pre_encoded(result, segments)
+    except Exception as e:
         _dbg(f"_read_frame: remote_deserialize() RAISED: {type(e).__name__}: {e}")
-        raise
-    if segments:
-        from ._kernel_transport import _restore_pre_encoded
-        result = _restore_pre_encoded(result, segments)
+        raise FrameDecodeError(f"{type(e).__name__}: {e}", _routing_header(payload)) from e
     FRAME_STATS["decode_s"] += time.perf_counter() - t0
     FRAME_STATS["frames_in"] += 1
     FRAME_STATS["bytes_in"] += n + sum(len(b) for b in segments)
@@ -187,6 +239,7 @@ class WorkerProcessTransport(TransportBase):
         # of leaving the request unanswered (notes section 56).
         self._exited = asyncio.Event()
         self._closing = False
+        self._callback_tasks: set = set()     # RK-8: callbacks run off the read loop
 
     @property
     def pid(self) -> Optional[int]:
@@ -239,19 +292,49 @@ class WorkerProcessTransport(TransportBase):
     def set_message_callback(self, callback: Callable[[Dict[str, Any]], Any]) -> None:
         self._callback = callback
 
-    async def run(self) -> None:
+    async def run(self) -> Optional[str]:
+        """Read the worker's frames until its stdout closes; returns why the
+        worker went (``exit_reason``) when it was not closed by this side.
+
+        Whatever ends the loop -- EOF, an error, cancellation -- the
+        transport is marked disconnected and ``wait_exited`` returns, so
+        ``relay`` answers the request it is waiting on instead of waiting
+        forever (transport review RK-3).  A frame that cannot be decoded
+        is reported to the request it answers, when its routing header can
+        be read, and the loop goes on.  Callbacks run as tasks, so this
+        loop keeps reading while one writes the next request to the
+        worker's stdin (RK-8: a pipe deadlock once the worker also sends
+        unsolicited frames)."""
         assert self._proc is not None and self._proc.stdout is not None
-        while self._connected:
-            message = await _read_frame(self._proc.stdout)
-            if message is None:
-                # Worker's stdout closed -- process died or is exiting.
-                self._connected = False
-                break
-            if self._callback is not None:
-                await self._callback(message)
-        self._exited.set()
+        try:
+            while self._connected:
+                try:
+                    message = await _read_frame(self._proc.stdout)
+                except FrameDecodeError as e:
+                    logger.error(f"WorkerProcessTransport: worker pid={self.pid} sent a frame "
+                                 f"that could not be decoded ({e.reason}); "
+                                 + ("answering its request with the error" if e.header
+                                    else "dropped (its routing header was unreadable too)"))
+                    message = undecodable_message(e, "the remote kernel")
+                    if message is None:
+                        continue
+                if message is None:
+                    # Worker's stdout closed -- process died or is exiting.
+                    break
+                if self._callback is not None:
+                    _tasks.dispatch(self._callback_tasks, self._callback(message), message,
+                                    owner=f"WorkerProcessTransport pid={self.pid}")
+        finally:
+            # A reply read just before the end still counts (relay checks
+            # the request before the exit): let its callback resolve it.
+            await _tasks.drain(self._callback_tasks)
+            self._connected = False
+            self._exited.set()
         if not self._closing:
-            logger.warning(f"WorkerProcessTransport: worker {await self.exit_reason()}")
+            reason = await self.exit_reason()
+            logger.warning(f"WorkerProcessTransport: worker {reason}")
+            return reason
+        return None
 
     async def wait_exited(self) -> None:
         """Returns once the worker's stdout has closed (it died, or was
@@ -344,6 +427,7 @@ class WorkerCommTransport(TransportBase):
         self._writer: Optional[asyncio.StreamWriter] = None
         self._callback: Optional[Callable[[Dict[str, Any]], Any]] = None
         self._connected = False
+        self._callback_tasks: set = set()     # RK-8: callbacks run off the read loop
 
     async def connect(self) -> None:
         loop = asyncio.get_running_loop()
@@ -374,14 +458,31 @@ class WorkerCommTransport(TransportBase):
         self._callback = callback
 
     async def run(self) -> None:
+        """Read the supervisor's frames until stdin closes.  An undecodable
+        request is answered with the error (RK-3); callbacks run as tasks
+        (RK-8), so a request that arrives while a handler is busy -- a
+        re-ask, say -- is read at once.  Handlers on this worker are
+        synchronous today, so they still run one at a time."""
         assert self._reader is not None
-        while self._connected:
-            message = await _read_frame(self._reader)
-            if message is None:
-                self._connected = False
-                break
-            if self._callback is not None:
-                await self._callback(message)
+        try:
+            while self._connected:
+                try:
+                    message = await _read_frame(self._reader)
+                except FrameDecodeError as e:
+                    logger.error(f"WorkerCommTransport: a frame could not be decoded "
+                                 f"({e.reason})")
+                    message = undecodable_message(e, "the worker")
+                    if message is None:
+                        continue
+                if message is None:
+                    break
+                if self._callback is not None:
+                    _tasks.dispatch(self._callback_tasks, self._callback(message), message,
+                                    owner="WorkerCommTransport")
+        finally:
+            # Requests still being handled send their replies first.
+            await _tasks.drain(self._callback_tasks, timeout=30.0)
+            self._connected = False
 
     async def close(self) -> None:
         self._connected = False

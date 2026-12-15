@@ -238,8 +238,12 @@ def plotter():
     import warnings
     warnings.filterwarnings("ignore")
     from cubevis.toolbox.visplot import VisibilityPlotter
-    return VisibilityPlotter(ms=_ms_path(), backend="auto", field="3c279",
-                             correlation="XX,YY", layout="side")
+    # Closed at the end of the module, so its data and cache go with it
+    # (2026-12-11: left open, they stayed for the rest of the run).
+    vp = VisibilityPlotter(ms=_ms_path(), backend="auto", field="3c279",
+                           correlation="XX,YY", layout="side")
+    yield vp
+    vp.close()
 
 
 def _run(coro):

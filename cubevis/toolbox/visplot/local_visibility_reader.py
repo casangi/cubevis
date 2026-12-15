@@ -131,9 +131,11 @@ class LocalVisibilityReader:
         polarization: Optional[str] = None,
         max_cells: int = 2_000_000,
     ) -> tuple[xr.DataArray, tuple[float, float], tuple[float, float], bool]:
-        """Delegate to ``backend.query_raster`` (in the selection's flag view)."""
+        """Delegate to ``backend.query_raster`` (in the selection's flag view),
+        through the backend's raster cache where it has one (2026-12-13)."""
+        query = getattr(self._backend, "query_raster_cached", None) or self._backend.query_raster
         with self._backend.flag_view(getattr(selection, "flag_view", None)):
-            return self._backend.query_raster(
+            return query(
                 y_dim=y_dim,
                 x_dim=x_dim,
                 quantity=quantity,
@@ -155,6 +157,7 @@ class LocalVisibilityReader:
         height: int = 600,
         probe_grid_max_cells: int = 3072,
         ref_scale: Optional[float] = None,
+        x_runs: Optional[list] = None,
     ):
         """Delegate to ``backend.query_columns``.
 
@@ -169,7 +172,7 @@ class LocalVisibilityReader:
                 x_range=x_range, y_range=y_range, color_mode=color_mode,
                 width=width, height=height,
                 probe_grid_max_cells=probe_grid_max_cells,
-                ref_scale=ref_scale,
+                ref_scale=ref_scale, x_runs=x_runs,
             )
 
     def probe_scatter_region(
@@ -289,6 +292,12 @@ class LocalVisibilityReader:
 
     def baselines_with_rows(self, selection=None):
         return self._backend.baselines_with_rows(selection)
+
+    def scans_with_rows(self, selection=None):
+        return self._backend.scans_with_rows(selection)
+
+    def axis_runs(self, selection=None, dim="time"):
+        return self._backend.axis_runs(selection, dim)
 
     def __repr__(self) -> str:  # pragma: no cover
         return f"LocalVisibilityReader({self._backend!r})"

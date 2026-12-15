@@ -640,8 +640,12 @@ class TestGui:
     def test_no_sidebar_section_is_cut_to_the_window(self, vp):
         # Bokeh caps each child of a column at max-height 100%; a section
         # taller than the window was cut and the next one drawn over it.
-        for child in vp._sidebar_col.children:
-            assert (child.styles or {}).get("max-height") == "none", type(child).__name__
+        # Issue #55: the sections are in the drawers, which are the
+        # sidebar's children (with the drawers' header row).
+        for drawer in vp._drawers.values():
+            assert (drawer.styles or {}).get("max-height") == "none"
+            for child in drawer.children:
+                assert (child.styles or {}).get("max-height") == "none", type(child).__name__
 
     def test_saved_flag_files_are_listed_for_loading(self, vp, tmp_path, monkeypatch):
         import json, time as _t
@@ -685,7 +689,9 @@ class TestGui:
 
     def test_every_flag_control_shows_help_in_the_status_area(self, vp):
         from cubevis.bokeh.models import EvHover
-        wraps = [m for m in vp._sidebar_col.references() if isinstance(m, EvHover)]
+        # Issue #55: reach, reason and Undo are in the strip under the plots.
+        wraps = [m for m in (vp._sidebar_col.references() | vp._flag_strip.references())
+                 if isinstance(m, EvHover)]
 
         def inside(layout, target):
             if layout is target:
@@ -720,6 +726,9 @@ class TestGui:
             h = getattr(vp, f"_hint_flagf_{n}")
             f = vp._flags.registry.get(n)
             assert f.label in h.text.replace("&amp;", "&")
+            # The whole text is shown (cut off at a narrow window, where
+            # ? opens the filter's documentation entry: help_text.py).
+            assert any(isinstance(t, dict) and t.get("cv_help") for t in (h.tags or []))
             for spec in f.params:
                 if spec.gui and spec.help:
                     assert (spec.label or spec.name) in h.text

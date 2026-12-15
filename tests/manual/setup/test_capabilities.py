@@ -102,30 +102,49 @@ def test_your_configuration_is_reported(tmp_path):
     assert d["files"] == [str(home / ".casa" / "config.py")]
 
 
-@needs_casa
-@pytest.mark.skipif(not HAS_CASADATA, reason="casadata")
-def test_setups_site_configuration_gives_the_private_copy(tmp_path):
-    """What setup writes for a private copy, as the kernel's CASASITECONFIG:
-    casadata's directory, no updates."""
-    import casadata
+HAS_CASACONFIG = importlib.util.find_spec("casaconfig") is not None
+
+
+@pytest.mark.skipif(not HAS_CASACONFIG, reason="casaconfig")
+def test_the_hook_gives_setups_copy_over_your_configuration(tmp_path):
+    """Notes section 85, with the real casaconfig: casaconfig reads
+    ~/.casa/config.py after any site configuration, so only the hook (run
+    as the .pth runs it) can make a kernel use the environment's copy; the
+    rest of your configuration stays, auto-updates go off."""
     home = tmp_path / "home"
-    home.mkdir()
-    site = tmp_path / C.SITE_CONFIG_FILE
-    site.write_text(C.SITE_CONFIG_TEXT)
-    rep = probe(sys.executable, tmp_path, clean_env(home, CASASITECONFIG=str(site)))
-    d = rep["casa_data"]
-    assert d["ready"] is True and d["measurespath"] == os.path.abspath(casadata.datapath)
-    assert d["files"] == [str(site)] and d["site"] == str(site) and d["auto_update"] is False
-    # Your own measurespath still wins over the site's (casaconfig's order).
-    mine = tmp_path / "mine"
-    (mine / "geodetic").mkdir(parents=True)
-    (home / ".casa").mkdir()
-    (home / ".casa" / "config.py").write_text(f"measurespath = {str(mine)!r}\n")
-    d = probe(sys.executable, tmp_path, clean_env(home, CASASITECONFIG=str(site)))["casa_data"]
-    assert d["measurespath"] == str(mine) and d["files"] == [str(site), str(home / ".casa" / "config.py")]
+    (home / ".casa").mkdir(parents=True)
+    (home / ".casa" / "config.py").write_text(
+        "measurespath = '/home/jo/mine'\nmeasures_auto_update = True\nlog2term = True\n")
+    hook = tmp_path / "hook"
+    hook.mkdir()
+    (hook / C.HOOK_MODULE).write_text(C.HOOK_TEXT)
+    d = tmp_path / "envdata"
+    (d / "geodetic").mkdir(parents=True)
+    code = (C.HOOK_PTH_TEXT.strip() + "\nfrom casaconfig import config as c\n"
+            "print(c.measurespath, c.datapath, c.measures_auto_update, c.data_auto_update, c.log2term)")
+    env = clean_env(home, PYTHONPATH=str(hook), CUBEVIS_CASA_DATA=str(d))
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                         cwd=str(tmp_path)).stdout.split()
+    assert out == [str(d), f"['{d}',", "'/home/jo/mine']", "False", "False", "True"]
+    env.pop("CUBEVIS_CASA_DATA")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, env=env,
+                         cwd=str(tmp_path)).stdout.split()
+    assert out[0] == "/home/jo/mine" and out[-3] == "True"
 
 
-def test_the_launcher_sets_casasiteconfig_for_a_private_copy():
+def test_the_launcher_points_kernels_at_setups_copy():
+    d = "/c/envs/x/" + C.DATA_DIR
+    e = {"python": "/c/envs/x/bin/python", "prefix": "/c/envs/x", "kind": "conda",
+         "marker": {"schema": 1, "casa_data": {"dir": d}},
+         "casa_site_config": "/c/envs/x/" + C.SITE_CONFIG_FILE}      # an earlier casadata too
+    text = L.text("k", {}, e, "/home/jo", "gui1")
+    assert f"export {C.DATA_VAR}={d}" in text and "CASASITECONFIG" not in text
+    assert text.index(C.DATA_VAR) < text.index("exec ")
+    text = L.text("k", {"env": {C.DATA_VAR: ""}}, e, "/home/jo", "gui1")    # the kernel's wins
+    assert text.count(C.DATA_VAR) == 1 and f"export {C.DATA_VAR}=''" in text
+
+
+def test_the_launcher_sets_casasiteconfig_for_an_earlier_casadata_copy():
     e = {"python": "/c/envs/x/bin/python", "prefix": "/c/envs/x", "kind": "conda",
          "casa_site_config": "/c/envs/x/" + C.SITE_CONFIG_FILE}
     text = L.text("k", {}, e, "/home/jo", "gui1")

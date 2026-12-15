@@ -542,11 +542,20 @@ class TestRealPlotter:
     def test_control_has_help_in_the_status_area(self, plotter):
         from cubevis.bokeh.models import EvHover
         hint = plotter._hint_bcombine
-        text = hint.text
-        assert text.startswith("<b>Baselines combined</b>")
-        for word in ("<b>Mean</b>", "<b>Median</b>", "<b>Maximum</b>", "<b>Coherent</b>",
+        assert hint.text.startswith("<b>Baselines combined</b>")
+        # The status area shows a short form; the rest is in the
+        # documentation entry the ? key opens (help_text.py, reworked
+        # 2026-11-19).  Together they say all of this.
+        from test_help_labels import doc_section
+        label = next(t["cv_help"] for t in hint.tags if isinstance(t, dict))
+        assert label == "vp-bcombine"
+        text = hint.text + doc_section(label)
+        # "Vector (coherent)": renamed from "Coherent" (2026-11-18,
+        # pre-preview feedback) and offered only with Vector averaging.
+        for word in ("<b>Mean</b>", "<b>Median</b>", "<b>Maximum</b>",
+                     "<b>Vector (coherent)</b>", "Offered only with Vector averaging",
                      "every selected baseline"):
-            assert word in text
+            assert word in text or word.replace("<b>", "**").replace("</b>", "**") in text
         assert hint in plotter._hint_divs()
         # each raster gear tab's control sits in a hover wrapper that
         # shows this hint
@@ -571,7 +580,7 @@ class TestRealPlotter:
         code = plotter._do_plot_js
         assert "baseline_combine: rm_sel ? rm_sel.value : null" in code
         assert "panel0_rc_sel, panel0_rb_sel, panel0_rm_sel," in code
-        assert "panel1_sd_sel, panel1_st_sel, panel1_sc_sel, panel1_rk_sel);" in code
+        assert "panel1_sd_sel, panel1_st_sel, panel1_sc_sel, panel1_rk_sel," in code
 
     def test_plot_request_changes_it_and_requeries(self, plotter):
         vp = plotter

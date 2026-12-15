@@ -18,7 +18,7 @@
 #   timeout     seconds (default 900)
 #   after       a suite this one needs (skipped unless that one passed)
 #
-# In "command" and "args", {tmp} is a temporary directory shared by the
+# In "command", "args" and "env", {tmp} is a temporary directory shared by the
 # suites of one run, {python} this Python, {root} the repository.
 
 [[suite]]
@@ -65,6 +65,17 @@ pytest = ["tests/manual/iclean-imaging/test_remote_session.py",
 args = ["-q"]
 
 [[suite]]
+name = "xarray-image"
+# cubevis.xarray.image (CASA images through arcae as xarray datasets, in
+# xradio's image layout) on images written here, ImageReader over CASA, Zarr
+# and in-memory images, and XarrayImageStore, interactive clean's default
+# image store.  No CASA needed; where casatools is installed the same tests
+# compare with it value by value, and where xradio is, read its images.
+pytest = ["tests/manual/xarray-image"]
+args = ["-q"]
+requires = ["arcae", "xarray", "zarr"]
+
+[[suite]]
 name = "iclean-parity"
 # interactive clean with real tclean (design step 6): the GUI's handlers give
 # the same replies with the imaging on a kernel as in this process; a kernel
@@ -78,6 +89,31 @@ requires = ["casatasks", "casatools", "jupyter_client", "ipykernel"]
 optional = true     # skipped without them, even under --strict (the workflow has no CASA)
 
 [[suite]]
+name = "visplot-grid"
+# visplot's Grid layout without a browser (gridplot, cubevis issue 9): the
+# iteration values, compound iteration, color scopes, the grid's own panel,
+# drill-down, plotfile= pages, rows held in memory (and counted in the frame
+# cache) drawing the same pixels as cells read alone, scatter grids, and the
+# grid following flags added or committed after it was drawn.  Makes its own
+# tiny MS (make_tiny_ms.py).  The browser half: tests/manual/gridplot/
+# visplot_grid_check.py (Playwright, not run here)
+pytest = ["tests/manual/gridplot/test_vis_grid.py"]
+args = ["-q"]
+requires = ["xradio", "arcae", "xarray_ms"]
+
+[[suite]]
+name = "visplot-help"
+# visplot's in-window help: every documentation entry the h key opens is
+# defined in docs/source (test_help_labels: a label in the code with no
+# entry would land on the help index instead), and the key handler, the
+# help specs and the status area's warning handling (test_help_text; its
+# JavaScript tests need node, which GitHub's runners have)
+pytest = ["tests/manual/visplot/test_help_labels.py",
+          "tests/manual/visplot/test_help_text.py"]
+args = ["-q"]
+env = {CUBEVIS_SRC = "{root}/cubevis"}
+
+[[suite]]
 name = "tiny-ms"
 # a 3 MB MSv2 for the next suite
 command = ["{python}", "tests/ci/make_tiny_ms.py", "{tmp}/ci.ms"]
@@ -89,6 +125,35 @@ name = "visplot-remote"
 # driven through the GUI's handlers and compared step by step
 command = ["{python}", "tests/manual/visplot/remote_visplot_check.py", "--ms", "{tmp}/ci.ms"]
 requires = ["xradio", "arcae", "ipykernel", "xarray_ms"]
+after = "tiny-ms"
+
+[[suite]]
+name = "visplot-panels"
+# issue #55 (2026-12-10): the drawers, the rail, the toolbar's stepping
+# chips and View menu, the flag strip and the keys (test_drawers.py).
+# issue #50 / #48 (2026-12-07): each panel's gear column beside its plot
+# (the toolbar's Plot in it, the gear sending nothing, vispanel built by the
+# same code) and a zoomed raster keeping its picture through Plot, on the
+# tiny MS.  The browser half was checked with devel/tools/visplot_headless.
+pytest = ["tests/manual/visplot/test_gear_columns.py",
+          "tests/manual/visplot/test_plot_keeps_zoom.py",
+          "tests/manual/visplot/test_drawers.py"]
+args = ["-q"]
+env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
+requires = ["xradio", "arcae", "xarray_ms"]
+after = "tiny-ms"
+
+[[suite]]
+name = "visplot-open-ms"
+# issue #49 (2026-12-09): "Open MS..." -- another MS in a new plotter and
+# tab: its arguments, where it is offered, the handler's refusals and a
+# second tab served on the same loop, visplot() waiting for every tab, and
+# a remote one's second worker on the same kernel.  The browser half was
+# checked with devel/tools/visplot_headless.
+pytest = ["tests/manual/visplot/test_open_ms.py"]
+args = ["-q"]
+env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
+requires = ["xradio", "arcae", "xarray_ms"]
 after = "tiny-ms"
 
 [[suite]]

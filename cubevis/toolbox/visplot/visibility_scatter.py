@@ -66,12 +66,15 @@ import xarray as xr
 from bokeh.models import ColumnDataSource
 
 import dataclasses
-from .visibility_plot import _composite_flag_mask
+from .visibility_plot import _composite_flag_mask, _gaps_closed
+from ..gridplot.raster_grid import GapAxis, normalize_time_gaps
+from .visibility_plot import _CV_SET_BUSY_JS
 from .visibility_plot import (
     VisibilityPlot, _img_to_uint32, _json_num, wrap_title,
 )
 from ..gridplot.panel_spec import ColorBand, PanelSpec, CATEGORY_PRIORITY_CAPTIONS
 from ..gridplot import colormap_scaling as _cms
+from . import colormap_sync as _csync
 from .data.reader import (ScatterLayerSpec, ScatterLayerReference, CATEGORY_PRIORITIES,
                           DEFAULT_CATEGORY_PRIORITY, EXCLUDED_DISPLAYS,
                           DEFAULT_EXCLUDED_DISPLAY,
@@ -137,7 +140,16 @@ _DEFAULT_SCALING = "eq_hist"
 # redraw after every flag / undo), while the Level-2 round trip it was meant
 # to avoid costs ~0.3 s.  Remote now uses 1.0: panning and zooming out stay
 # local, zooming in re-queries.
-_REF_SCALE_LOCAL_DEFAULT  = 2.0
+#
+# 2026-12-13: local 2.0 -> 3.0.  A preset that changes the layout (stacked to
+# side by side) draws at the figure's old size and the browser then asks for
+# the new one; on the ngVLA-shaped benchmark MS the side-by-side scatter
+# needed 1.31x the detail a 2x reference holds, so that redraw re-binned
+# 88 M samples (3.4 s on a 24 GB Mac).  Locally the reference never leaves
+# the process: 3x costs 2.25x the cells (MB, not the GiB of the frames) and
+# a little binning time, and also keeps zooms up to 3x local.  Remote
+# stays at 1.0 for the transport cost measured above.
+_REF_SCALE_LOCAL_DEFAULT  = 3.0
 _REF_SCALE_REMOTE_DEFAULT = 1.0
 
 # Default color maps for successive layers
@@ -377,6 +389,18 @@ class ScatterLayer:
 # VisibilityScatter
 # ---------------------------------------------------------------------------
 
+
+def _close(a, b) -> bool:
+    """Equal coordinates, allowing for a round trip through the browser."""
+    a, b = float(a), float(b)
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+
+
+def _same_view(last, now) -> bool:
+    """*last* (x0, x1, y0, y1, width, height, ...) shows *now*'s view."""
+    return all(_close(a, b) for a, b in zip(last[:4], now[:4])) and \
+        tuple(last[4:6]) == tuple(now[4:6])
+
 class VisibilityScatter(VisibilityPlot):
     """Multi-layer Datashader scatter plot for visibility data.
 
@@ -466,8 +490,19 @@ class VisibilityScatter(VisibilityPlot):
         avg_time=None,
         avg_chan=None,
         averaging=None,
+        time_gaps: str = "shown",
+        freq_gaps: str = "shown",
+        uv_mirror=None,
         **kwargs,
     ) -> None:
+        # Time gaps (#36): with X = Time, "closed" lays the selection's
+        # runs side by side (raster_grid.GapAxis, as the raster does);
+        # frequency gaps the same with X = Frequency (the spectral
+        # windows side by side).  _x_gap_axis is that axis while one
+        # applies, else None.
+        self._time_gaps = normalize_time_gaps(time_gaps)
+        self._freq_gaps = normalize_time_gaps(freq_gaps, "freq_gaps")
+        self._x_gap_axis: Optional[GapAxis] = None
         # HRS H2 slice 4 (2026-10): this scatter's own Phase RMS /
         # Coherence settings -- slope removal and the two windows.  None
         # means "whatever the selection carries" (the plotter's
@@ -484,6 +519,9 @@ class VisibilityScatter(VisibilityPlot):
         self._avg_time = None if avg_time is None else normalize_avg_time(avg_time)
         self._avg_chan = None if avg_chan is None else normalize_avg_chan(avg_chan)
         self._averaging = None if averaging is None else normalize_averaging(averaging)
+        # uv coverage (uvcoverage slice 2): draw the mirror points (-u, -v)
+        # when U and V are on the axes.  None: the selection's (on).
+        self._uv_mirror = None if uv_mirror is None else bool(uv_mirror)
         if not layers:
             raise ValueError("VisibilityScatter: layers must be non-empty")
 
@@ -542,6 +580,9 @@ class VisibilityScatter(VisibilityPlot):
         self._layer_continuous_cmap_backup: dict[int, tuple] = {}
         self._canvas_width, self._canvas_height           = width, height
         self._full_canvas_width, self._full_canvas_height = width, height
+        # Sample spacing along X of the last render (ScatterRenderResult.
+        # x_step), or None: caps the canvas at a column per sample.
+        self._x_step: Optional[float] = None
 
         # Hover-probe redesign piece 2 (2026-09): coarse per-bin
         # native-coordinate-range + value grid, one entry per layer,
@@ -1071,6 +1112,27 @@ class VisibilityScatter(VisibilityPlot):
             )
         return counts, edges
 
+    def colormap_state(self, layer_index: int = 0) -> dict:
+        """What layer *layer_index*'s color-scaling controls should show
+        now (``colormap_sync``): its histogram and scaling settings."""
+        lyr = self._layers[layer_index]
+        counts, edges = self.histogram(layer_index)
+        return _csync.colormap_state(
+            counts, edges, scaling=lyr.scaling,
+            alpha=lyr.scaling_alpha, gamma=lyr.scaling_gamma,
+            vmin=lyr.scaling_vmin, vmax=lyr.scaling_vmax)
+
+    def colormap_states(self) -> list:
+        """:meth:`colormap_state` for every layer, in layer order (what the
+        Plot response sends for a scatter panel)."""
+        out = []
+        for i in range(len(self._layers)):
+            try:
+                out.append(self.colormap_state(i))
+            except (IndexError, AttributeError):
+                out.append(None)
+        return out
+
     def colormap_controls(self, layer_index: int = 0):
         """Return a Bokeh widget column for one layer's scaling controls.
 
@@ -1204,6 +1266,12 @@ class VisibilityScatter(VisibilityPlot):
         # button has no label above it, unlike the TextInputs).
         reset_button_col = column(Spacer(height=19), reset_button)
 
+        # Threshold: one cutoff line and field (colormap_sync, 2026-11-18).
+        if lyr.scaling == "threshold":
+            max_span.visible = False
+            max_input.visible = False
+            min_input.title = "cutoff"
+
         controls = column(
             scaling_select,
             equation,
@@ -1211,6 +1279,25 @@ class VisibilityScatter(VisibilityPlot):
             hist_fig,
             row(reset_button_col, min_input, max_input),
         )
+
+        # Sync source (colormap_sync): see VisibilityRaster.colormap_controls.
+        # One per layer, indexed like the layers, so the Plot response's
+        # per-layer states land on the right controls.
+        cmap_sync = _csync.sync_source()
+        if not hasattr(self, "_cmap_sync") or self._cmap_sync is None:
+            self._cmap_sync = []
+        while len(self._cmap_sync) <= layer_index:
+            self._cmap_sync.append(None)
+        self._cmap_sync[layer_index] = cmap_sync
+        cmap_sync.js_on_change("data", CustomJS(
+            args={"hist_source": hist_source, "min_span": min_span,
+                  "max_span": max_span, "min_input": min_input,
+                  "max_input": max_input, "scaling_select": scaling_select,
+                  "alpha_input": alpha_input, "gamma_input": gamma_input,
+                  "equation": equation,
+                  "equations": {k: _cms.scaling_equation_label(k)
+                                for k in _cms.ALL_SCALINGS}},
+            code=_csync.APPLY_JS))
 
         if self._comm is None:
             # No comm channel -- controls render but are inert, matching
@@ -1244,7 +1331,7 @@ class VisibilityScatter(VisibilityPlot):
     } else {
         console.warn('[visplot colormap] response had no image:', resp);
     }
-"""
+""" + _csync.APPLY_REPLY_JS
 
         scaling_js = CustomJS(
             args={
@@ -1252,14 +1339,26 @@ class VisibilityScatter(VisibilityPlot):
                 "equation": equation, "alpha_input": alpha_input,
                 "gamma_input": gamma_input, "equations": equations,
                 "layer_index": layer_index,
+                "cmap_sync": cmap_sync, "min_span": min_span,
+                "max_span": max_span, "min_input": min_input,
+                "max_input": max_input,
             },
             code=f"""
 const s = cb_obj.value;
 alpha_input.visible = (s === 'log' || s === 'power');
 gamma_input.visible = (s === 'gamma');
 equation.text = equations[s] || s;
+{_csync.THRESHOLD_JS}
+// A reply that only shows the layer's scaling (colormap_sync): nothing
+// to send.
+{_csync.QUIET_GUARD_JS}
 console.log('[visplot colormap] sending:', {{layer_index: layer_index, scaling: s}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{layer_index: layer_index, scaling: s}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1269,12 +1368,17 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, scaling: s}}, func
         def _numeric_submit_js(field_key: str) -> "CustomJS":
             return CustomJS(
                 args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
-                      "layer_index": layer_index},
+                      "layer_index": layer_index, "cmap_sync": cmap_sync},
                 code=f"""
 const v = parseFloat(cb_obj.value);
 if (isNaN(v)) return;
 console.log('[visplot colormap] sending:', {{layer_index: layer_index, {field_key}: v}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{layer_index: layer_index, {field_key}: v}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1292,7 +1396,7 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, {field_key}: v}}, 
                 args={"paired_input": paired_input},
                 code="""
 if (cb_obj.location == null || isNaN(cb_obj.location)) return;
-paired_input.value = cb_obj.location.toFixed(6);
+paired_input.value = String(parseFloat(Number(cb_obj.location).toPrecision(6)));
 """,
             )
 
@@ -1303,14 +1407,20 @@ paired_input.value = cb_obj.location.toFixed(6);
             from a non-Plot origin)."""
             return CustomJS(
                 args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
-                      "layer_index": layer_index, "paired_input": paired_input},
+                      "layer_index": layer_index, "paired_input": paired_input,
+                      "cmap_sync": cmap_sync},
                 code=f"""
 if (cb_obj.dragging) return;  // only act when the drag just ENDED
 const v = cb_obj.location;
 if (v == null || isNaN(v)) return;
-paired_input.value = v.toFixed(6);
+paired_input.value = String(parseFloat(Number(v).toPrecision(6)));
 console.log('[visplot colormap] sending (span release):', {{layer_index: layer_index, {field_key}: v}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{layer_index: layer_index, {field_key}: v}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1324,13 +1434,19 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, {field_key}: v}}, 
         def _range_submit_js(field_key: str, paired_span) -> "CustomJS":
             return CustomJS(
                 args={"comm": comm, "image_source": image_source, "colorbar_div": colorbar_div,
-                      "layer_index": layer_index, "paired_span": paired_span},
+                      "layer_index": layer_index, "paired_span": paired_span,
+                      "cmap_sync": cmap_sync},
                 code=f"""
 const v = parseFloat(cb_obj.value);
 if (isNaN(v)) return;
 paired_span.location = v;
 console.log('[visplot colormap] sending (field submit):', {{layer_index: layer_index, {field_key}: v}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{layer_index: layer_index, {field_key}: v}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1344,14 +1460,16 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, {field_key}: v}}, 
                   "layer_index": layer_index,
                   "min_span": min_span, "max_span": max_span,
                   "min_input": min_input, "max_input": max_input,
-                  "hist_lo": hist_lo, "hist_hi": hist_hi},
+                  "hist_source": hist_source, "cmap_sync": cmap_sync},
             code=f"""
-min_span.location = hist_lo;
-max_span.location = hist_hi;
-min_input.value = hist_lo.toFixed(6);
-max_input.value = hist_hi.toFixed(6);
+{_csync.RESET_EDGES_JS}
 console.log('[visplot colormap] sending (reset):', {{layer_index: layer_index, reset_range: true}});
+{_CV_SET_BUSY_JS}
+// Busy until the reply lands (2026-11-18): live scaling changes
+// used to show no busy state, inviting more changes mid-flight.
+window.__cvSetBusy(true);
 comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}}, function(resp) {{
+window.__cvSetBusy(false);
 {_apply_image_js}
 }});
 """,
@@ -1377,6 +1495,8 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             over["avg_chan"] = self._avg_chan
         if self._averaging is not None:
             over["averaging"] = self._averaging
+        if self._uv_mirror is not None:
+            over["uv_mirror"] = self._uv_mirror
         return dataclasses.replace(selection, **over) if over else selection
 
     def scatter_average(self):
@@ -1402,6 +1522,9 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         avg_time=None,
         avg_chan=None,
         averaging=None,
+        time_gaps=None,
+        freq_gaps=None,
+        uv_mirror=None,
     ) -> None:
         """Change the x-axis or layer list and re-render.
 
@@ -1476,6 +1599,18 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             am = normalize_averaging(averaging)
             if am != self._averaging:
                 self._averaging = am;  changed = True
+        # Mirror points (uvcoverage slice 2): None leaves it as it is.
+        if uv_mirror is not None and bool(uv_mirror) != self._uv_mirror:
+            self._uv_mirror = bool(uv_mirror);  changed = True
+        # Time gaps (#36): None leaves it as it is.
+        if time_gaps is not None:
+            tg = normalize_time_gaps(time_gaps)
+            if tg != self.time_gaps:
+                self._time_gaps = tg;  changed = True
+        if freq_gaps is not None:
+            fg = normalize_time_gaps(freq_gaps, "freq_gaps")
+            if fg != self.freq_gaps:
+                self._freq_gaps = fg;  changed = True
         # The base class labels the y axis from _y_dim, which was set
         # once, from the first layer, at construction -- so after the Y
         # quantity was changed here the axis went on saying what it said
@@ -1526,11 +1661,99 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         try:
             avg = self.scatter_average()
             if avg is not None and any(_averages(lyr.y_axis) for lyr in self._layers):
-                title = f"{title}  ({avg.describe()})"
+                # Only uv-plane positions averaged: a plain mean, so the
+                # vector / scalar word would mislead (uvcoverage).
+                from .axes import UV_PLANE_AXES
+                plain = all(lyr.y_axis in UV_PLANE_AXES for lyr in self._layers
+                            if _averages(lyr.y_axis))
+                title = f"{title}  ({avg.describe(plain=plain)})"
         except Exception:
             pass
         # Long default titles go on two lines (see wrap_title).
-        return wrap_title(title)
+        return wrap_title(self._titled(title))
+
+    # ------------------------------------------------------------------
+    # Time gaps (#36)
+    # ------------------------------------------------------------------
+
+    @property
+    def uv_mirror(self) -> bool:
+        """Draw the mirror points (-u, -v) with U and V on the axes
+        (uvcoverage slice 2); on unless set off."""
+        return True if self._uv_mirror is None else bool(self._uv_mirror)
+
+    @property
+    def uv_plot(self) -> bool:
+        """U / V on both axes (every layer): a uv-coverage plot, drawn on
+        equal scales (uvcoverage slice 2)."""
+        from .axes import UV_PLANE_AXES
+        return (self._x_dim in UV_PLANE_AXES and bool(self._layers)
+                and all(l.y_axis in UV_PLANE_AXES for l in self._layers))
+
+    @property
+    def time_gaps(self) -> str:
+        """``"shown"`` or ``"closed"`` (applies with X = Time)."""
+        return getattr(self, "_time_gaps", "shown")
+
+    @property
+    def freq_gaps(self) -> str:
+        """``"shown"`` or ``"closed"`` (applies with X = Frequency)."""
+        return getattr(self, "_freq_gaps", "shown")
+
+    @property
+    def _time_axis(self) -> Optional[GapAxis]:
+        """The closed X axis while X = Time (``_x_gap_axis``), else
+        ``None``."""
+        from .axes import Axis
+        ax = getattr(self, "_x_gap_axis", None)
+        return ax if ax is not None and self._x_dim == Axis.TIME else None
+
+    def _gap_axis_name(self) -> str:
+        """``"time"`` or ``"frequency"``: what the closed X axis is, for
+        messages."""
+        from .axes import Axis
+        return "frequency" if self._x_dim == Axis.FREQUENCY else "time"
+
+    def _make_time_axis(self, selection) -> Optional[GapAxis]:
+        """The closed axis for X = Time or X = Frequency with that axis's
+        gaps closed: the selection's runs from the reader
+        (``axis_runs``), as the raster lays them out -- or ``None`` (gaps
+        shown, X neither, or a reader that cannot say, which then draws
+        real values)."""
+        from .axes import Axis
+        if self._x_dim == Axis.TIME and self.time_gaps == "closed":
+            dim = "time"
+        elif self._x_dim == Axis.FREQUENCY and self.freq_gaps == "closed":
+            dim = "frequency"
+        else:
+            return None
+        fn = getattr(self._backend, "axis_runs", None)
+        if fn is None:
+            return None
+        try:
+            runs = fn(selection, dim)
+        except Exception:                                 # noqa: BLE001
+            log.debug("axis_runs failed", exc_info=True)
+            return None
+        return GapAxis.from_runs(runs) if runs else None
+
+    def _x_runs_kw(self) -> dict:
+        """``{"x_runs": ...}`` for ``query_columns`` while the gaps are
+        closed, else ``{}`` (so a shown axis asks an older kernel
+        nothing new)."""
+        ta = getattr(self, "_x_gap_axis", None)
+        if ta is None:
+            return {}
+        return {"x_runs": [[a, b] for a, b in zip(ta.lo, ta.hi)]}
+
+    def _real_x(self, a: float, b: float) -> Optional[tuple]:
+        """A closed X range as real times (``GapAxis.real_span``), or the
+        range itself when the gaps are shown; ``None`` if it is all
+        blank."""
+        ta = getattr(self, "_x_gap_axis", None)
+        if ta is None:
+            return (a, b)
+        return ta.real_span(a, b)
 
     def _panel_spec(self) -> PanelSpec:
         """Describe this scatter: one color band per ScatterLayer.
@@ -1631,10 +1854,12 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             ]
             note = "; ".join(reasons) if reasons else "no layers with data"
 
+        ta = getattr(self, "_x_gap_axis", None)
         return PanelSpec(
             kind       = "scatter",
             title      = self._effective_title(),
-            x_label    = self.x_label,
+            x_label    = _gaps_closed(self.x_label, ta is not None),
+            x_runs     = ta.state() if ta is not None else None,
             y_label    = self.y_label,
             x_range    = (float(full_x0), float(full_x1)),
             y_range    = (float(full_y0), float(full_y1)),
@@ -1835,6 +2060,7 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         self._flag_stale = False
         t0 = time.perf_counter()
         self._current_viewport = None   # reset — new data covers full range
+        self._x_gap_axis = None if defer else self._make_time_axis(selection)
         if defer:
             n = len(self._layers)
             self._layer_images      = [None] * n
@@ -1906,7 +2132,20 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
 
+        # The view just drawn, asked for again (2026-12-13): after a Plot
+        # the browser asks for one or two redraws of the view the Plot has
+        # just drawn, and on the ngVLA-shaped benchmark MS each re-binned
+        # 88 M samples (~3 s).  Any change that alters the image pushes a
+        # new one, so the last push is current when its view and size match.
+        last = getattr(self, "_last_push", None)
+        if last is not None and _same_view(last, (x0, x1, y0, y1, self._width, self._height)):
+            self._redraw_note = "same view as drawn, not redrawn"
+            self._current_viewport = (x0, x1, y0, y1)
+            return {"image": last[6], "x0": last[0], "x1": last[1],
+                    "y0": last[2], "y1": last[3]}
+
         if self._can_resample_locally(x0, x1, y0, y1):
+            self._redraw_note = "resampled locally"
             log.debug("_do_viewport_rerender: Level-1 local resample")
             self._current_viewport = (x0, x1, y0, y1)
             img32 = self._resample_and_composite(x0, x1, y0, y1)
@@ -1918,6 +2157,25 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             }
 
         log.debug("_do_viewport_rerender: Level-2 backend re-query")
+        if last is None:
+            self._redraw_note = "re-binned (nothing drawn yet)"
+        else:
+            diff = [n for n, a, b in zip(("x0", "x1", "y0", "y1", "width", "height"), last[:6],
+                                         (x0, x1, y0, y1, self._width, self._height))
+                    if not _close(a, b)]
+            why = ""
+            if self._color_mode == "local":
+                why = "local color mode"
+            else:
+                ref = next((r for r in self._layer_reference if r is not None), None)
+                try:
+                    why = _sr.level2_reason(
+                        ref, x0, x1, y0, y1, self._canvas_width, self._canvas_height,
+                        ref_covers_all_data=getattr(self, "_ref_full_extent", False))
+                except Exception:
+                    why = ""
+            self._redraw_note = ("re-binned (" + ", ".join(diff) + " changed"
+                                 + (f"; {why}" if why else "") + ")")
         self._current_viewport = (x0, x1, y0, y1)
         img32 = self._rerender(x_range=(x0, x1), y_range=(y0, y1))
         return {
@@ -1946,6 +2204,19 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             v = getattr(self, a, None)
             if isinstance(v, (int, float)) and v > 0:
                 setattr(self, a, max(10, int(round(v * f))))
+        # The scaled width keeps #36's cap (2026-11-23): on X = Time,
+        # Frequency or Channel no more columns than samples in view.
+        # Scaling alone undid it -- a wider figure (a preset's layout, the
+        # sidebar, the window) gave two columns per channel, and the
+        # stripes of empty columns #36 removed came back.
+        step = getattr(self, "_x_step", None)
+        if step:
+            view = getattr(self, "_current_viewport", None)
+            vx = (view[0], view[1]) if view else self._x_range
+            for a, (x0, x1) in (("_canvas_width", vx), ("_full_canvas_width", self._x_range)):
+                v = getattr(self, a, None)
+                if isinstance(v, (int, float)) and v > 0 and x1 > x0:
+                    setattr(self, a, min(v, max(1, int((x1 - x0) / step))))
 
     def _can_resample_locally(
         self, x0: float, x1: float, y0: float, y1: float,
@@ -2370,9 +2641,16 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         x_centre = (cell_x_range[0] + cell_x_range[1]) / 2.0
         y_centre = (cell_y_range[0] + cell_y_range[1]) / 2.0
 
+        # Closed time gaps (#36): the readout names real times.
+        shown_x_range = cell_x_range
+        ta = getattr(self, "_x_gap_axis", None)
+        if ta is not None:
+            rx = ta.real_of(list(cell_x_range))
+            if np.isfinite(rx).all():
+                shown_x_range = (float(rx[0]), float(rx[1]))
         info = {
             "value": raw_value if np.isfinite(raw_value) else None,
-            "x_range": cell_x_range, "y_range": cell_y_range,
+            "x_range": shown_x_range, "y_range": cell_y_range,
             **identity,
         }
 
@@ -2410,6 +2688,14 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         readings = [
             self._layer_reading_html(e) for e in layer_results if e["visible"]
         ]
+        if self.uv_plot:
+            # uvcoverage slice 3: one U, V pair in the axis unit, not
+            # "V <corr>" per layer in bare wavelengths -- a uv position
+            # is the same for every correlation.
+            readings = [self._uv_reading_html(
+                x_centre, y_centre, cell_w, cell_h,
+                [(self._layers[e["index"]].polarization, e["value"])
+                 for e in layer_results if e["visible"]])]
 
         _, _, remainder = self._format_probe(
             info, lyr.label
@@ -2482,6 +2768,20 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
                         ),
                     }
 
+            # Closed time gaps (#36): the box as real times, for the
+            # reader and for what the page says.
+            real = self._real_x(*x_range)
+            if real is None:
+                return {
+                    "status": "no_data",
+                    "info_html": self._probe_region_page(
+                        f"No data {self._rect_title(x_range, y_range)}",
+                        "<p>That is outside the data on the "
+                        f"{self._gap_axis_name()} axis.</p>",
+                    ),
+                }
+            x_range = real
+
             visible = [lyr for lyr in self._layers if lyr.alpha > 0.0]
             if not visible:
                 return {
@@ -2514,7 +2814,12 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
                     # what a Flag box with the same extent would flag.
                     from .axes import Axis
                     from .flag_controls import scatter_layer_entries, _plotted_axis
-                    req = {"selection": self._selection,
+                    # The panel's own settings, as the FlagTool sends them
+                    # (flag_controls.build_request): averaging, and for a
+                    # uv plot the window level and the mirror points
+                    # (uvcoverage slice 2) -- else the InfoTool resolved
+                    # an averaged plot's box against the samples.
+                    req = {"selection": self._with_stat_settings(self._selection),
                            "x_axis": _plotted_axis(self, "x").name,
                            "x0": x_range[0], "x1": x_range[1],
                            "y0": y_range[0], "y1": y_range[1],
@@ -2675,8 +2980,12 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
 
         scans = identity.get("scan_names") or []
         if scans:
+            # Sorted, consecutive scans as ranges, never cut (a summary
+            # table: complete, but not one entry per scan) -- see
+            # selection_text.format_scan_list.
+            from .selection_text import format_scan_list
             rows.append(("Scan" + ("s" if len(scans) > 1 else ""),
-                         ", ".join(_html_escape(s) for s in scans)))
+                         _html_escape(format_scan_list(scans, limit=None))))
 
         pairs = identity.get("antenna_pairs") or []
         if pairs:
@@ -2762,6 +3071,35 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             return f"<b>{entry['label']}:</b> <i>&mdash;</i>"
         return f"<b>{entry['label']}:</b> {entry['value']:.6g}"
 
+    def _uv_reading_html(self, u: float, v: float, cell_w: float,
+                         cell_h: float, corrs: list) -> str:
+        """The uv readout (uvcoverage slice 3): ``U, V: 12.3, -45.6 Mλ``
+        plus which correlations have data in the hovered cell.
+
+        *u*, *v* are the coarse cell's centre, so the digits shown stop
+        at the cell size.  The prefix is chosen from the full extent of
+        both axes, as the axis labels are, so U and V read in one unit.
+        """
+        from ..gridplot.tick_format import si_prefix
+        unit = self._x_dim.unit
+        lo = min(self._x_range[0], self._y_range[0])
+        hi = max(self._x_range[1], self._y_range[1])
+        div, punit = si_prefix(lo, hi, unit)
+        cell = min(abs(cell_w), abs(cell_h)) / div
+        dec = 0
+        if np.isfinite(cell) and cell > 0:
+            dec = int(min(6, max(0, -np.floor(np.log10(cell)))))
+        # + 0.0 turns a rounded -0 into 0.
+        uu, vv = round(u / div, dec) + 0.0, round(v / div, dec) + 0.0
+        txt = (f"<b>U, V:</b> \u2248{uu:.{dec}f}, {vv:.{dec}f} {punit}"
+               .replace("-", "\u2212"))
+        have = [str(p) for p, val in corrs if val is not None]
+        miss = [str(p) for p, val in corrs if val is None]
+        if have or miss:
+            c = ", ".join(have + [f"{m} <i>&mdash;</i>" for m in miss])
+            txt += f"{self._PROBE_SEP}<b>Corr:</b> {c}"
+        return txt
+
     def _register_extra_comm_handlers(self) -> None:
         self._comm.register(self._msg_set_alpha,   self._handle_set_alpha)
         self._comm.register(self._msg_color_mode,  self._handle_set_color_mode)
@@ -2829,6 +3167,7 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             width=self._width, height=self._height,
             probe_grid_max_cells=self._probe_grid_max_cells,
             ref_scale=None if self._skip_ref_once else self._ref_scale,
+            **self._x_runs_kw(),
         )
         self._skip_ref_once = False
 
@@ -2848,6 +3187,7 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
         self._y_range = result.y_range
         self._canvas_width  = result.canvas_width
         self._canvas_height = result.canvas_height
+        self._x_step = getattr(result, "x_step", None)
         if x_range is None and y_range is None:
             # Only a full-extent call updates the reference size
             # _panel_spec's agg_n_x/agg_n_y reports -- see that
@@ -3176,6 +3516,9 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
                 spread_sparse(img32, float(self._width) / img32.shape[1])
         except Exception:                                   # display only
             log.debug("spread_sparse failed", exc_info=True)
+        # What the browser now shows, for _do_viewport_rerender to answer
+        # a request for exactly this view without drawing it again.
+        self._last_push = (x0, x1, y0, y1, self._width, self._height, img32)
         new_data = {
             "image": [img32],
             "x":     [x0],
@@ -3189,6 +3532,7 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             self._image_source.data = new_data
 
     _skip_ref_once = False
+    _redraw_current_view_on_resize = True
 
     def _prepare_stale_render(self, x0, x1, y0, y1) -> bool:
         """Zoomed in after a flag change: skip the full-extent re-read.
@@ -3244,7 +3588,8 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
                 res = self._backend.query_columns(
                     self._x_dim, specs, dataclasses.replace(sel, flag_view=view),
                     x_range=tuple(x_range), y_range=tuple(y_range),
-                    color_mode=self._color_mode, width=w, height=h)
+                    color_mode=self._color_mode, width=w, height=h,
+                    **self._x_runs_kw())
                 mask = None
                 for lr in res.layers:
                     im = getattr(lr, "image", None)
@@ -3565,6 +3910,7 @@ comm.send('{msg_update_scaling}', {{layer_index: layer_index, reset_range: true}
             scaling_gamma = lyr.scaling_gamma,
             scaling_vmin  = lyr.scaling_vmin,
             scaling_vmax  = lyr.scaling_vmax,
+            cmap          = self.colormap_state(idx),
         )
 
     def _legend_html(self, layer_index: int) -> str:

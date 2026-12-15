@@ -196,6 +196,7 @@ def __plot_antennas(telescope, names, ids, xpos, ypos, antindex, stations, title
     source.data = dict(x=xpos, y=ypos, labels=names)
     labels = LabelSet(x="x", y="y", text="labels", x_offset=5, y_offset=5, source=source, text_font_size="10pt")
     plot = figure(plot_height=_FIGURE_PLOT_HEIGHT, plot_width=_FIGURE_PLOT_WIDTH)
+    plot.toolbar.logo = None
     plot.scatter("x", "y", source=source, size=5, line_color="red", fill_color="red", fill_alpha=0.5)
     plot.title.text = title
     plot.xaxis[0].axis_label = labelx

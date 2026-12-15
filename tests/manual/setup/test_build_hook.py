@@ -35,13 +35,13 @@ class _Ctx:
 
 def test_the_description_is_stamped_with_the_code_being_built():
     h = _hook()
-    c = _Ctx(ROOT, "README.rst")
+    c = _Ctx(ROOT, "README.md")
     h.pdm_build_initialize(c)
     r = c.config.metadata["readme"]
-    assert r["content-type"] == "text/x-rst"
-    readme = (ROOT / "README.rst").read_text()
+    assert r["content-type"] == "text/markdown"
+    readme = (ROOT / "README.md").read_text()
     assert r["text"].startswith(readme.rstrip("\n"))
-    assert r["text"].endswith(f"\n\n{h.MARK} {F.fingerprint(root=str(ROOT))}\n")
+    assert r["text"].endswith(f"\n\n{h.MARK} {F.fingerprint(root=str(ROOT))}{h.END}\n")
     assert r["text"].count(h.MARK) == 1
 
 
@@ -49,19 +49,36 @@ def test_a_wheel_from_the_sdist_is_stamped_again_not_twice(tmp_path):
     """The sdist's pyproject carries the stamped text; the wheel built from it
     stamps that text with its own tree's fingerprint, once."""
     h = _hook()
-    c = _Ctx(ROOT, {"text": "Doc.\n\n.. cubevis-kernel-fingerprint: k2-stale\n",
-                    "content-type": "text/x-rst"})
+    c = _Ctx(ROOT, {"text": "Doc.\n\n<!-- cubevis-kernel-fingerprint: k2-stale -->\n",
+                    "content-type": "text/markdown"})
     h.pdm_build_initialize(c)
     t = c.config.metadata["readme"]["text"]
     assert "k2-stale" not in t and t.count(h.MARK) == 1 and t.startswith("Doc.\n")
+
+
+def test_an_old_rst_stamp_is_replaced_not_kept():
+    h = _hook()
+    t = h.stamped("Doc.\n\n.. cubevis-kernel-fingerprint: k2-old\n", "k2-new")
+    assert "k2-old" not in t and h.RST_MARK not in t
+    assert t.endswith(f"{h.MARK} k2-new{h.END}\n")
+
+
+def test_the_readme_is_markdown():
+    """PyPI stopped rendering reStructuredText (2026-12-07): it shows it as
+    plain text.  The README is Markdown, which it renders."""
+    text = (ROOT / "pyproject.toml").read_text()
+    assert 'readme = "README.md"' in text and not (ROOT / "README.rst").exists()
 
 
 def test_the_stamp_is_what_setup_reads(tmp_path):
     from cubevis.setup import releases
     h = _hook()
     assert h.MARK == releases.MARK
-    text = h.stamped("Some *rst*.\n", "k2-abc")
+    assert h.RST_MARK == releases.RST_MARK
+    text = h.stamped("Some *markdown*.\n", "k2-abc")
     assert releases.published_fingerprint(text) == "k2-abc"
+    rst = h.stamped("Some *rst*.\n", "k2-old", "text/x-rst")
+    assert releases.published_fingerprint(rst) == "k2-old"
     assert releases.published_fingerprint("no stamp here") is None
 
 

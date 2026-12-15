@@ -22,7 +22,7 @@ dependencies = [
 #      requires-python = ">=3.12,<3.14"
 #
 requires-python = ">=3.12"
-readme = "README.rst"
+readme = "README.md"
 license = {text = "LGPL"}
 
 [project.optional-dependencies]
@@ -67,19 +67,34 @@ xarray = [
     "datashader"
 ]
 
+# xradio reading MSv4 Processing Sets for MSv4Backend -- opt-in for now
+# (issue #5: RADPS wants MSv4 on disk read through xradio rather than by
+# opening the Zarr store directly).  Chosen per backend with
+# MSv4Backend(reader="xradio") or for every one with
+# CUBEVIS_VISPLOT_MSV4_READER=xradio; xarray's Zarr engine stays the
+# default until this becomes it (then: fold this into [xarray]).
+# Install alongside [visplot]: pip install "cubevis[visplot,xradio]".
+# Its [zarr] extra is what open_processing_set needs (zarr 3, s3fs,
+# toolviper); xradio itself needs no python-casacore.  xradio declares
+# requires-python "<3.15,>=3.11" (1.3.1): the marker keeps this extra
+# resolvable (and pdm.lock lockable) for cubevis's open-ended ">=3.12".
+xradio = ["xradio[zarr]>=1.3; python_version < '3.15'"]
+
 # --- App-named extras -------------------------------------------------------
 # What a user actually installs cubevis for. Document/recommend these in
 # the README and quickstart rather than the backend extras above.
 #
 # iclean is casatasks-only on the data side; [remote] for kernels on another
 # computer (the laptop starts them, the kernel's environment serves them),
-# as for visplot.  CASA's data (casadata, or a measurespath of your own) is
-# not an extra: setup offers a private copy per environment.
+# as for visplot.  CASA's data (a measurespath of your own, or setup's copy
+# downloaded by casaconfig) is not an extra: setup offers a private copy per
+# environment, updated only by python -m cubevis.setup update-data.
 #
-# visplot is xarray-ms/arcae-only for BOTH its MSv2 and MSv4 backends - arcae
-# reads MSv2 tables directly, no casatasks involved - so "I have old-format
-# data" is NOT a reason to reach for [casa6]; [visplot] (or [xarray]) is
-# still correct even for MSv2 data.
+# visplot needs no casatasks for either backend - MSv2 is read by
+# xarray-ms/arcae (arcae reads MSv2 tables directly), MSv4 by zarr (or,
+# opted into, xradio: [xradio] above) - so
+# "I have old-format data" is NOT a reason to reach for [casa6]; [visplot]
+# (or [xarray]) is still correct even for MSv2 data.
 #
 # Self-referential extras (a package listing itself[other-extra]) are
 # standard PEP 621/pip behavior and resolve fine at install time. If
@@ -90,18 +105,21 @@ xarray = [
 # ssh from the computer the plots are on; ipykernel and jupyter_client are
 # what a kernel's environment needs there (python -m cubevis.setup HOST).
 remote = ["sshpyk>=1.23", "ipykernel", "jupyter_client"]
-iclean = ["cubevis[casa6,remote]"]
+# cubevis.xarray.image: CASA images through arcae, as xarray datasets
+# (zarr besides, to read xradio images)
+image = ["arcae>=0.5.9,<0.6.0", "xarray"]
+iclean = ["cubevis[casa6,remote,image]"]
 visplot = ["cubevis[xarray,remote]"]
 
 
-# xarray backends (cubevis/xarray): arcae-based, no Bokeh and no CASA.
-#   xr.open_datatree("cal.G", engine="casa-caltab")   a CASA calibration table
-# They need arcae and xarray, which the [xarray] / [visplot] extras bring.
+# xarray engines.  Each is a package of its own under cubevis/xarray that
+# imports nothing else of cubevis.
 [project.entry-points."xarray.backends"]
-casa-caltab = "cubevis.xarray.caltab._backend:CaltabBackendEntrypoint"
+casa-image = "cubevis.xarray.image._backend:CasaImageBackendEntrypoint"
 
 [project.urls]
 "Homepage" = "https://github.com/casangi/cubevis?tab=readme-ov-file#cubevis---visualization-tools-for-casa-images"
+"Documentation" = "https://casangi.github.io/cubevis/"
 "Source" = "https://github.com/casangi/cubevis"
 "Bug Tracker" = "https://github.com/casangi/cubevis/issues"
 
@@ -110,7 +128,7 @@ casa-caltab = "cubevis.xarray.caltab._backend:CaltabBackendEntrypoint"
 [tool.pdm.build]
 # The readme goes into the metadata as text (pdm_build.py stamps it), so the
 # sdist would no longer carry the file by itself.
-source-includes = ["README.rst"]
+source-includes = ["README.md"]
 excludes = [ "cubevis/toolbox/iclean/*.mustache", "cubevis/private/casashell/*.mustache", "cubevis/private/casatasks/*.mustache", "**/*.xml", "**/*.py-*", "**/*~" ]
 
 [tool.pdm.version]
@@ -130,3 +148,8 @@ build-backend = "pdm.backend"
 #capture-js = {call = "scripts.capture_js_versions:main"}
 build = {composite = ["capture-js", "pdm build"]}
 
+
+[tool.pytest.ini_options]
+# pytest-asyncio warns when this is unset; no test defines an async fixture,
+# so "function" (pytest-asyncio's future default) changes nothing today.
+asyncio_default_fixture_loop_scope = "function"

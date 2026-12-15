@@ -71,10 +71,14 @@ def test_response_handler_resets_the_replotted_panel(n):
     assert f'"panel{n}_raster_cursor":' in src
     assert f'"panel{n}_scatter_cursor":' in src
     assert '"cursor_placeholder":' in src
+    # ...each panel's Divs reach cvApplyPanel (2026-12-05: the per-panel
+    # part of the answer, shared with vispanel's Apply)...
+    assert re.search(rf"cvApplyPanel\(p{n}, \{{[^}}]*raster_cursor: panel{n}_raster_cursor,"
+                     rf"\s*scatter_cursor: panel{n}_scatter_cursor", src)
     # ...and the reset picks the Div for the kind that rendered, only when
     # the response has a title for this panel.
-    pat = (rf"if \(p{n} && p{n}\.title != null\) \{{\s*"
-           rf"const cur{n} = \(p{n}_kind === 'raster'\) \? panel{n}_raster_cursor\s*"
-           rf": panel{n}_scatter_cursor;\s*"
-           rf"if \(cur{n}\) cur{n}\.text = cursor_placeholder;")
+    pat = (r"if \(p\.title != null\) \{\s*"
+           r"const cur0 = \(kind === 'raster'\) \? h\.raster_cursor\s*"
+           r": h\.scatter_cursor;\s*"
+           r"if \(cur0\) cur0\.text = h\.cursor_placeholder;")
     assert re.search(pat, src), "reset block missing or changed"

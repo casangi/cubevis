@@ -1,5 +1,7 @@
 #!/bin/bash
 # usage: runtests.sh <outdir> [file-glob]
+# (Superseded by tests/manual/visplot/run_suite.py, which reads its setup
+# from a TOML file; kept for the headless sandbox notes that name it.)
 # Runs each tests/manual/visplot test file in its OWN process: the whole
 # suite in one process exceeds an 8 GB sandbox once the TW Hya MS is
 # present.  Writes <outdir>/<file>.log and <outdir>/summary.txt, which

@@ -91,3 +91,24 @@ the repository.
 contributing
 historical/index
 ```
+
+## Acknowledgments
+
+`cubevis` is built on [Bokeh](https://bokeh.org), an open source Python
+library for interactive visualization in the browser, developed by the
+Bokeh Development Team and distributed under the BSD 3-Clause license.
+Bokeh is a fiscally sponsored project of [NumFOCUS](https://numfocus.org).
+`visplot`, `vispanel` and `iclean` draw every plot, control and toolbar
+with Bokeh.
+
+If you use `cubevis` in work that you publish, please also cite Bokeh, as
+the Bokeh project asks:
+
+> Bokeh Development Team. *Bokeh: Python library for interactive
+> visualization*. <https://bokeh.org>
+
+See [bokeh.org/citation](https://bokeh.org/citation/) for the current
+citation and BibTeX entry.
+
+The licenses of the third-party code included in `cubevis` are in
+[`THIRD_PARTY_NOTICES.md`](https://github.com/casangi/cubevis/blob/main/THIRD_PARTY_NOTICES.md).

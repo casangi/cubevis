@@ -3349,6 +3349,111 @@ class XArrayReader(abc.ABC):
         cache[key] = out
         return out
 
+    def values_with_rows(self, axis, selection=None):
+        """Return iteration-axis values that have at least one visibility row
+        within the supplied selection.
+
+        The filter for the axis being queried is cleared, while all other
+        selection filters remain active.
+
+        Returns:
+            A list of available values.
+            [] if the selection was checked and no values have rows.
+            None if availability cannot be determined.
+        """
+        import dataclasses
+        sel = selection if selection is not None else SelectionSpec()
+        # --------------------------------------------------------------
+        # Field and scan are coordinates along the time dimension.
+        # Clear only the axis being queried, then check which time
+        # positions have at least one finite UVW row.
+        # --------------------------------------------------------------
+        if axis in ("field", "scan"):
+            if axis == "field":
+                sel = dataclasses.replace(sel, field_names=None)
+                coord_name = "field_name"
+            else:
+                sel = dataclasses.replace(sel, scan=None)
+                coord_name = "scan_name"
+            found = []
+            seen_coordinate = False
+            seen_uvw = False
+            for raw_ds in self._iter_visibility_partitions(sel):
+                if coord_name not in raw_ds.coords:
+                    return None
+                if "UVW" not in raw_ds.data_vars:
+                    return None
+                sub = self._apply_selection(raw_ds, sel)
+                seen_coordinate = True
+                seen_uvw = True
+                if sub.sizes.get("time", 0) == 0:
+                    continue
+                if coord_name not in sub.coords:
+                    return None
+                uvw = sub["UVW"]
+                first = (
+                    uvw.isel(uvw_label=0)
+                    if "uvw_label" in uvw.dims
+                    else uvw
+                )
+                other_dims = [d for d in first.dims if d != "time"]
+                finite = np.isfinite(first)
+                if other_dims:
+                    present = np.asarray(
+                        finite.any(dim=other_dims).values,
+                        dtype=bool,
+                    )
+                else:
+                    present = np.asarray(finite.values, dtype=bool)
+                names = np.asarray(
+                    sub.coords[coord_name].values
+                ).astype(str)
+                if names.shape != present.shape:
+                    return None
+                found.extend(names[present].tolist())
+            if not seen_coordinate or not seen_uvw:
+                return None
+            # Preserve the order in which values occur in the data.
+            values = list(dict.fromkeys(found))
+            if axis == "scan":
+                values.sort(key=_scan_sort_key)
+            return values
+        # --------------------------------------------------------------
+        # SPW is a partition property rather than a dimension within
+        # a partition. Clear only the SPW filter and inspect each
+        # matching partition.
+        # --------------------------------------------------------------
+        if axis == "spw":
+            sel = dataclasses.replace(sel, spw=None)
+            found = []
+            seen_partition = False
+            seen_uvw = False
+            for raw_ds in self._iter_visibility_partitions(sel):
+                seen_partition = True
+                if "UVW" not in raw_ds.data_vars:
+                    return None
+                # Both backends implement this helper and report the
+                # partition's SPW identity (numeric ID or name).
+                ident, _kind = self._partition_spw_ident(raw_ds)
+                if ident is None:
+                    return None
+                sub = self._apply_selection(raw_ds, sel)
+                seen_uvw = True
+                if sub.sizes.get("time", 0) == 0:
+                    continue
+                uvw = sub["UVW"]
+                first = (
+                    uvw.isel(uvw_label=0)
+                    if "uvw_label" in uvw.dims
+                    else uvw
+                )
+                if bool(np.isfinite(first).any().compute().item()):
+                    found.append(ident)
+            if not seen_partition or not seen_uvw:
+                return None
+            return list(dict.fromkeys(found))
+        raise ValueError(f"Unsupported iteration axis: {axis!r}")
+
     def scatter_time_step(self, selection=None) -> Optional[float]:
         """How far apart a scatter's samples are along X = Time, for
         ``_scatter_render.compute_canvas_size`` (``x_step``): the

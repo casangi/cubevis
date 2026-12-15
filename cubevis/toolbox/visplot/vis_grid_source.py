@@ -369,6 +369,20 @@ class VisGridSource:
             pairs = [p for p in pairs if p[0] in want or p[1] in want]
         return pairs
 
+    def _values_with_rows(self, axis, sel=None):
+        """Values of an iteration axis that have visibility rows
+        within the current selection.
+
+        Returns None when the reader cannot determine availability.
+        """
+        sel = self._selection if sel is None else sel
+
+        try:
+            return self._p._reader.values_with_rows(axis, sel)
+        except Exception:
+            log.debug("values_with_rows(%s) failed", axis, exc_info=True)
+            return None
+
     @property
     def axes(self) -> tuple:
         """The iteration axes, outer first."""
@@ -427,24 +441,38 @@ class VisGridSource:
                 vals.append({"baselines": mine, "antenna_names": None})
             return vals, names
         if by == "spw":
-            ids = list(sel.spw) if sel.spw else [s.spw_id for s in meta.spws]
-            return [{"spw": [i]} for i in ids], [f"SPW {i}" for i in ids]
+            ids = self._values_with_rows("spw", sel)
+            if ids is None:
+                ids = (list(sel.spw) if sel.spw
+                    else [s.spw_id for s in meta.spws])
+            return (
+                [{"spw": [i]} for i in ids],
+                [f"SPW {i}" for i in ids]
+            )
         if by == "field":
-            names = list(sel.field_names) if sel.field_names else [f.name for f in meta.fields]
-            return [{"field_names": [n]} for n in names], list(names)
+            names = self._values_with_rows("field", sel)
+            if names is None:
+                names = (list(sel.field_names) if sel.field_names
+                        else [f.name for f in meta.fields])
+            return (
+                [{"field_names": [n]} for n in names],
+                list(names)
+            )
         if by == "scan":
-            if sel.scan:
-                scans = list(sel.scan)
-            else:
-                scans, seen = [], set()
-                for s in meta.scans:
-                    if sel.field_names and s.field_name not in set(sel.field_names):
-                        continue
-                    name = str(s.name)
-                    if name not in seen:
-                        seen.add(name)
-                        scans.append(name)
-            return [{"scan": [s]} for s in scans], [f"scan {s}" for s in scans]
+            scans = self._values_with_rows("scan", sel)
+            if scans is None:
+                if sel.scan:
+                    scans = list(sel.scan)
+                else:
+                    scans = list(dict.fromkeys(
+                        str(s.name) for s in meta.scans
+                        if not sel.field_names or
+                        s.field_name in set(sel.field_names)
+                    ))
+            return (
+                [{"scan": [s]} for s in scans],
+                [f"scan {s}" for s in scans]
+            )
         # correlation
         if sel.correlation:
             corrs = list(sel.correlation)

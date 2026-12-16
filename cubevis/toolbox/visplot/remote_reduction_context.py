@@ -207,7 +207,8 @@ DEFAULT_CALL_TIMEOUT = 30.0
 DEFAULT_DATA_CALL_TIMEOUT = 600.0
 DATA_METHODS = frozenset({
     "query_raster", "query_columns", "probe_scatter_region",
-    "identity_tables", "baselines_with_rows", "scans_with_rows", "axis_runs",
+    "identity_tables", "baselines_with_rows", "scans_with_rows",
+    "values_with_rows", "axis_runs",
     "axis_info", "evaluate_flag_request", "probe_flag_region",
     "set_pending_flags", "sync_pending_flags", "preload",
 })
@@ -219,7 +220,8 @@ DATA_METHODS = frozenset({
 #: -- fail saying the connection was interrupted (Scenario A, 2026-11-10).
 REPEATABLE_METHODS = frozenset({
     "query_raster", "query_columns", "probe_scatter_region", "probe_flag_region",
-    "identity_tables", "baselines_with_rows", "scans_with_rows", "axis_runs",
+    "identity_tables", "baselines_with_rows", "scans_with_rows",
+    "values_with_rows", "axis_runs",
     "axis_info", "available_axes",
     "evaluate_flag_request", "metadata", "backend_kind", "spw_casa_ids", "flag_spw_table",
     "flag_commit_capabilities", "list_flag_backups", "software_versions", "runtime_info",
@@ -746,6 +748,20 @@ class RemoteReductionContext(ReductionContext):
         out = self._memo_call("scans_with_rows", selection, (),
                               dict(selection=selection, timeout=timeout))
         return None if out is None else [str(n) for n in out]
+
+    def values_with_rows(self, axis: str, selection=None,
+                         timeout: Optional[float] = None):
+        # Iteration-axis values that have visibility rows.
+        # Coordinates only (UVW presence), not visibility data.
+        # Memoised like baselines_with_rows and scans_with_rows. The answer
+        # depends on the requested axis and selection, so both are included
+        # in the memo key; repeated grid configuration then requires no
+        # additional remote round trip.
+        out = self._memo_call(
+            "values_with_rows", selection, (str(axis),),
+            dict(axis=str(axis), selection=selection, timeout=timeout)
+        )
+        return None if out is None else list(out)
 
     def axis_runs(self, selection=None, dim: str = "time",
                   timeout: Optional[float] = None):

@@ -445,6 +445,15 @@ class VisGridSource:
             if ids is None:
                 ids = (list(sel.spw) if sel.spw
                     else [s.spw_id for s in meta.spws])
+            else:
+                have = set(ids)
+                order = [s.spw_id for s in meta.spws]
+                ids = [i for i in order if i in have]
+                ids += sorted(have - set(order))
+            # Keep only SPWs selected by the user.
+            if sel.spw:
+                selected = set(sel.spw)
+                ids = [i for i in ids if i in selected]
             return (
                 [{"spw": [i]} for i in ids],
                 [f"SPW {i}" for i in ids]
@@ -454,6 +463,15 @@ class VisGridSource:
             if names is None:
                 names = (list(sel.field_names) if sel.field_names
                         else [f.name for f in meta.fields])
+            else:
+                have = set(names)
+                order = [f.name for f in meta.fields]
+                names = [n for n in order if n in have]
+                names += sorted(have - set(order))
+            # Keep only fields selected by the user.
+            if sel.field_names:
+                selected = set(sel.field_names)
+                names = [n for n in names if n in selected]
             return (
                 [{"field_names": [n]} for n in names],
                 list(names)
@@ -469,6 +487,17 @@ class VisGridSource:
                         if not sel.field_names or
                         s.field_name in set(sel.field_names)
                     ))
+            else:
+                have = set(scans)
+                order = list(dict.fromkeys(
+                    str(s.name) for s in meta.scans
+                ))
+                scans = [s for s in order if s in have]
+                scans += sorted(have - set(order))
+            # Keep only scans selected by the user.
+            if sel.scan:
+                selected = set(sel.scan)
+                scans = [s for s in scans if s in selected]
             return (
                 [{"scan": [s]} for s in scans],
                 [f"scan {s}" for s in scans]

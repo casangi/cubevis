@@ -180,3 +180,4 @@ class VisibilityReader(Protocol):
     def values_with_rows(self, axis, selection=None):
         """Return iteration-axis values that have visibility rows."""
         ...
+        

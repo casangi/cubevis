@@ -1217,7 +1217,17 @@ parameter by parameter).
   with visplot**: plotms has the same `showatm`, `showtsky` and
   `showimage`, so `cubevis/atmosphere` (an engine protocol, CASA's
   `atmosphere` tool first) is drawn on the same overlay layer in both
-  applications. Plan C3 (comparing tables) becomes P2. **ALMA B and Tsys
+  applications. Plan C3 (comparing tables) becomes P2.
+  *2026-12-16*: plotbandpass's curves come from Pardo's ATM library
+  (standard C++ only, no casacore, LGPL 2.1), which casatools wraps; not
+  from `air_casawvr`/`bnmin1` (libAIR, for `wvrgcal`). AstroVIPER has no
+  model: its `find_continuum` takes the transmission as an input.
+  Measured: wet opacity is exactly proportional to PWV; ground
+  temperature moves the curves most (up to 0.05 in transmission, 15 K in
+  sky temperature for ±15 K). Recommended engine: ATM built unchanged as
+  a small package of its own (bindings and wheels), shared with
+  AstroVIPER; casatools' tool kept to check it
+  (`plotbandpass_replacement.md` section 3.4.1). **ALMA B and Tsys
   tables with their MS are needed** before P1: every table at hand is
   VLBA.
 

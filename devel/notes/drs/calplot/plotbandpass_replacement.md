@@ -194,7 +194,7 @@ Proposed shape, as for calibration in proposal section 7.2:
 |---|---|
 | `cubevis/atmosphere/` | No Bokeh, no CASA at import. casatools is used only inside the CASA engine, to compute the model; everything read from the MS is read with arcae (the data access rule, proposal section 7.2) |
 | `AtmosphereModel` (protocol) | `transmission(freqs, pwv, airmass, weather)` and `sky_temperature(...)`, as arrays |
-| `resolve_model(name)` | `"CASA"`: casatools' `atmosphere` tool (the ATM model plotbandpass uses **[recall]**); any other NAME a module `_atm_NAME`. A second engine could be a pure-Python ATM, if one appears, so visplot would not need casatools for it |
+| `resolve_model(name)` | `"ATM"`: Pardo's ATM library built as a package of its own, without casatools (the default once it exists; section 3.4.1). `"CASA"`: casatools' `atmosphere` tool, which wraps the same library **[code]**. Any other NAME: a module `_atm_NAME` |
 | Inputs from the MS, read with arcae | PWV (`auto`): **[recall: ALMA keeps it in ASDM_CALWVR or the WEATHER table]**; temperature, pressure and humidity from `WEATHER`; elevation from the pointing or the field and time; LO1 for the image sideband |
 | Drawing | The overlay layer of proposal 7.1: a line on a second y axis (percent transmission, or K), drawn with native glyphs in single panels and by the rasterizer in grid cells |
 
@@ -204,6 +204,90 @@ amplitude-against-frequency panel), which is plotms's `showatm`,
 
 Exit: curves match plotbandpass's on the same ALMA table and PWV, within
 plotting precision.
+
+#### 3.4.1 An engine without casatools (2026-12-16)
+
+Darrell asked whether the atmosphere can be had without casatools' C++,
+and what AstroVIPER and RADPS do.
+
+**What plotbandpass calls** **[code, casa6 `task_plotbandpass.py`]**:
+casatools' `atmosphere` tool. It calls `initAtmProfile` with the MS's
+ground temperature, pressure and humidity, the antenna's height and
+"mid-latitude winter". It then calls `initSpectralWindow` with at most
+512 channels (`MAX_ATM_CALC_CHANNELS`) and `setUserWH2O` with the PWV,
+and reads back the dry and wet opacity and the sky temperature.
+Transmission is exp(−airmass · (dry + wet)). The image sideband is the
+same curve at 2·LO1 − f.
+
+**What that tool wraps** **[code, `casatools/src/code/atmosphere/ATM`]**:
+Pardo's **ATM** library. It is about 25,000 lines of C++ that use **only
+the C++ standard library** (no casacore), under the **LGPL 2.1**. Its
+spectral-line catalogue is compiled into `ATMRefractiveIndex.cc`, and its
+own tests are in `ATM/test`.
+
+**Not this**: `air_casawvr` and `bnmin1`. They are libAIR, the model of
+the 183 GHz water line that `wvrgcal` fits to ALMA's water-vapor
+radiometers, and the minimizer it uses. libAIR does not compute the
+broadband transmission and sky temperature that plotbandpass and plotms
+draw.
+
+**AstroVIPER** **[code, `casangi/astroviper` at `219a942`]** has no
+model. Its `find_continuum` takes `atmospheric_transmission` and
+`atmospheric_sky_temperature` as inputs, documented as "as CASA's
+atmosphere model gives it for the observation". So the same question is
+open there. A casatools-free ATM would serve AstroVIPER's caller as well
+as calplot and visplot. No RADPS code for this was found.
+
+**What the inputs do** (measured with casatools 6.7.6, ATM 1.0.0;
+`devel/tools/calplot/atm_sensitivity.py`; PWV 1 mm, airmass 1.2; the
+largest change over the band):
+
+| Input changed | ALMA B3 | B6 | B7 | B9 | VLA Q |
+|---|---|---|---|---|---|
+| Ground temperature ±15 K: transmission / sky temperature | 0.032 / 4 K | 0.019 / 3 K | 0.039 / 13 K | 0.048 / 15 K | 0.020 / 2 K |
+| Pressure ±10 mbar | 0.007 / 2 K | 0.002 / 0.5 K | 0.008 / 2 K | 0.007 / 2 K | 0.006 / 1.5 K |
+| Humidity 5 % or 60 % (PWV held) | 0.000 | 0.000 | 0.002 / 0.6 K | 0.002 / 0.4 K | 0.000 |
+| Atmosphere type (tropical, summer, winter) | 0.005 | 0.016 | 0.014 | 0.024 | 0.001 |
+| PWV: wet opacity scaled from 1 mm, against computed at 0.7, 1.5, 3 mm | 0 | 0 | 0 | 0 | 0 |
+
+- **Wet opacity is exactly proportional to PWV** in ATM: `setUserWH2O`
+  scales the water profile. PWV needs no grid.
+- **Ground temperature matters most.** A table computed at a site's
+  typical conditions would differ from plotbandpass by up to 0.05 in
+  transmission and 15 K in sky temperature on a cold or warm night.
+  That would show on a 0 to 1 scale. Pressure and humidity matter far
+  less.
+- **Speed**: about 0.9 s for 512 channels and 0.1 s for 64, a call. One
+  call per SPW and scan, cached, is enough.
+
+**Ways to have it without casatools:**
+
+| Way | What | Match with plotbandpass | Cost |
+|---|---|---|---|
+| **A. ATM as a small package of its own** | Build the ATM sources unchanged into a Python extension (nanobind or pybind11, a few hundred lines of binding), with wheels from cibuildwheel. No casacore, no casatools. Bind only what plotbandpass uses (profile, spectral window, PWV, dry and wet opacity, sky temperature) | Exact: the same source | S–M. A C++ build, but the simplest one at NRAO: the standard library only. Its own repository and release, usable by AstroVIPER and RADPS too |
+| B. ATM ported to numpy | Port the part used: profile (`ATMProfile`), absorption (`ATMRefractiveIndex`, `ATMRefractiveIndexProfile`) and the sky temperature (part of `ATMSkyStatus`), about 10,000 of the 25,000 lines; vectorized over frequency | To a tolerance, checked against A or casatools over all bands | L. The catalogue and line shapes have to be carried over exactly; a port is also under the LGPL |
+| C. Tables made with ATM | Dry and wet-per-mm opacity and sky temperature, per site, on a grid of ground temperature and pressure; interpolated with numpy | Within about 0.005 if the grid covers temperature well; the sky temperature is the hard part, since it is not linear in PWV | M, plus tens of MB of data for ALMA's 35–950 GHz at a resolution that keeps the ozone lines |
+| D. Another model | `am` (SAO, C, free use with credit), or PyRTlib (pure Python, built for weather radiometry) | Different physics, so the curves differ from plotbandpass's | — |
+
+**Recommendation: A**, with the engine protocol unchanged.
+
+- `resolve_model("ATM")` is the standalone package and the default when
+  it is installed.
+- `"CASA"` is casatools' tool, for checking A against it. A test compares
+  the two over every ALMA band and the VLA's.
+- `_atm_NAME` stays open for B, C or `am` later.
+
+A is the only way that matches plotbandpass exactly without casatools.
+Its build has no dependency beyond a C++ compiler. It is the piece
+AstroVIPER's `find_continuum` also lacks, so it is worth proposing as a
+shared package (casangi) rather than a cubevis module. B remains possible
+later, behind the same protocol, if a compiled wheel becomes a burden.
+
+**Inputs from the MS, read with arcae** (as plotbandpass reads them
+**[code]**): PWV from `ASDM_CALWVR` (`water`, by time and antenna), else
+`ASDM_CALATMOSPHERE`, else the ASDM's `CalWVR.xml`; ground weather from
+`WEATHER`; the site's height from `ANTENNA` positions; elevation from the
+field direction and time (astropy); LO1 from `ASDM_RECEIVER`.
 
 ### 3.5 P3: diagnostics
 
@@ -241,7 +325,7 @@ and the same plots.
 | P1 reader | C1a; the ALMA data | M |
 | P2 comparison | C1c | M |
 | P3 diagnostics | C1c | M |
-| P4 atmosphere | P1 (MS link); proposal 7.1 overlay layer | L |
+| P4 atmosphere | P1 (MS link); proposal 7.1 overlay layer; the standalone ATM package (3.4.1) | L |
 | P5 output, wrapper | C1e, P2–P4 | S–M |
 
 P2 and P3 are independent of each other and of P4. P4 is the one to

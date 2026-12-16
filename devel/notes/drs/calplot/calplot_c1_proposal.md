@@ -1,0 +1,418 @@
+# calplot C1: how other tools plot calibration tables, and a proposal
+
+*2026-12-15, branch `calplot` at `d5b4af00` (the visplot UI refactor,
+Open MS, the uv-coverage view and the benchmark harness merged in).
+Follows `devel/docs/gridplot/grid_and_calplot_plan.md` (sections 4, 6,
+9.4 to 9.6) and the C0 handoff
+(`devel/notes/drs/calplot/calplot_handoff_2026-11-16.md`).*
+
+Confidence markers, as in the plan:
+
+- **[doc]** from the documentation of the tool named (sources at the end).
+- **[code]** read in this repository at `d5b4af00`.
+- **[recall]** general knowledge, not re-checked in this session.
+
+---
+
+## 0. Short answer
+
+1. **The survey confirms the plan's shape, and adds six things to it.**
+   Every tool shows one antenna per small plot, several per page, with
+   polarizations and windows in color. What the better tools add, and the
+   plan did not have yet:
+   - **re-referencing phase** to another antenna after the fact (LoSoTo,
+     H5plot);
+   - **differences**: polarization difference or ratio, first difference
+     along time or frequency, and one table against another (plotcal,
+     LoSoTo, H5plot, plotbandpass);
+   - **other x axes**: elevation, hour angle, azimuth (SNPLT), antenna (K
+     tables), and a time axis with the gaps between scans removed (SPLOT);
+   - **a stacked view**: every antenna in one plot, each offset vertically
+     (SPLOT);
+   - **a time × frequency waterfall** per antenna for bandpass and Tsys
+     tables (H5plot, LoSoTo);
+   - **flagging the way EDITA does it**: one antenna large, others small
+     for context, and switches for whether a flag reaches all windows,
+     polarizations, antennas or sources.
+2. **calplot should look and work like the refactored visplot**: the same
+   rail with Data, View and Flag drawers, the toolbar chips with ◀ ▶,
+   View ▾ with per-type views, the flag bar, the keys, the status line,
+   and Open… in a new tab. Its default layout is **Grid, one cell per
+   antenna**, because that is what every cal plotter opens with (section 3).
+3. **George's reply settles four of the schema items** waiting from C0
+   (section 2). Two need code: the EPowerCurve as receptor × coefficient
+   (plotted as gain against elevation, not as coefficients), and the
+   fringe delay's units, which CASA is changing from ns to s (CAS-14723),
+   so the reader must tell old tables from new ones.
+4. **Five decisions before C1a** (section 6). The largest: whether to
+   build calplot's window shell as a shared module now, or to copy
+   visplot's while its refactor is still being evaluated. I recommend a
+   shared module, built for calplot first, with visplot moved onto it
+   after the evaluation round.
+
+---
+
+## 1. What changed since C0
+
+| Item | Where | Effect on calplot |
+|---|---|---|
+| Open MS in a new tab (#49) | `visplot/open_ms.py` | The pattern for "Open cal table…" and for opening calplot from visplot: `WindowGroup`, `sibling_arguments`, `list_dir`, one worker per tab on the same kernel **[code]** |
+| Grid in service | `toolbox/gridplot`, `visplot/vis_grid_source.py` | `CalGridSource` follows `VisGridSource` |
+| UI refactor (#55) | `visibility_plotter.py` `_build_sidebar`, `_build_toolbar`, `_build_views`, `_build_step_strip`, `_HOTKEYS` | The look calplot should match (section 3.1). It is under evaluation, so it may still change |
+| Benchmark harness | `tests/manual/visplot/run_bench.py`, `bench_remote_overhead.py` | calplot's page and remote timings can use it |
+| George's reply (2026-11-18) | email | Section 2 |
+
+`visibility_plotter.py` is now 15,034 lines **[code]**. The shell (rail,
+drawers, toolbar chips, keys, theme variables, status line, Bokeh mark)
+lives inside `VisibilityPlotter`, so calplot cannot import it today.
+
+---
+
+## 2. George's answers against the waiting schema items
+
+From the C0 handoff's list ("Waiting for the schema, or for George and
+Des") and the document's questions. George says his answers are
+provisional and that Des owns the schema's details.
+
+| Item | Answer | What to do |
+|---|---|---|
+| How a calibration set is arranged (we use a node per window) | Still under discussion. It may reach beyond the axes processing sets are indexed by (SPW, scan). Associating calibration with data is a bookkeeping job still to come | Nothing. The node per window stays; `CalTableReader` hides it from calplot |
+| Where flags live | Under discussion: the same shape as the data arrays, or only some of the world-coordinate axes | Nothing yet. One flag per receptor per solution, as built |
+| Missing versus flagged | A missing solution will nominally be a flagged one. How to say *why* a solution is flagged is not settled. Des may comment | The tree already knows: `SOURCE_ROW` is -1 where there is no row. calplot should draw "flagged" and "no solution" differently (section 3.5). Worth sending to Des as a concrete proposal: a reason code, or keeping the source-row map |
+| EPowerCurve's 16 values | Yes: two polarizations of eight polynomial coefficients (CAS-8548). Plotting the coefficients is not interesting; plot the evaluated polynomials | `_schema.py`: receptor × coefficient. Reader: `evaluate("gain")` against elevation. The polynomial's variable (elevation or zenith angle, degrees) must be checked in CAS-8548 or the CASA source before coding **[recall: VLA gain curves are in zenith angle]** |
+| Units of the fringe table's dispersive delay | s⁻¹ (phase = 2π·D/ν, so D is in Hz). No change coming | `_schema.py`: units `Hz` (or `s-1`) on `CALPARAM_DISP_DELAY` |
+| K delay phase reference | Confirmed: the table's own frequency is authoritative; never the centroid of a later channel selection | Nothing: already how `evaluate("phase")` works |
+| (new) Fringe-fit table contents change soon (CAS-14723) | Ordinary delay will be stored in s, not ns | **Reader must tell old tables from new ones**, or it will scale new delays by 10⁻⁹. Ask George or Des how a table records which it is (a keyword, a table version, or only the CASA version that wrote it). Until then, a sanity check on magnitude is a fallback, not a fix |
+
+Each change to `_schema.py` changes the tree, so it needs your go. None
+blocks C1a.
+
+---
+
+## 3. The survey
+
+### 3.1 The tools, feature by feature
+
+| Tool | Layout | Color | Axes | Special | Flagging |
+|---|---|---|---|---|---|
+| **AIPS SNPLT** | One antenna per plot, several per page, more pages as needed; or the most discrepant value over all antennas in one plot **[doc]** | IFs and polarizations separate or together, optionally by color; or sources by color **[doc]** | Against time, elevation, hour angle, azimuth or sidereal time **[doc]**; amplitude, phase, delay, rate, SNR, Tsys (`OPTYPE`) **[recall]** | Several parameter types in one run **[doc]** | None (plot only) |
+| **AIPS SPLOT** (31DEC26) | One plot, each IF or antenna offset vertically **[doc]** | | Time on a regular or irregular axis **[doc]** | Differences from the average **[doc]** | None |
+| **AIPS SNIFS / SNRMS / SNBLP** | | | SNIFS: the IF on the x axis; SNBLP: solutions per baseline, as they affect the data **[doc]** | SNRMS: statistics of a table **[doc]** | None |
+| **AIPS POSSM, BPLOT** | POSSM plots BP tables (`APARM(8)=2`); BPLOT across times or antennas **[doc]** | | Frequency | | None |
+| **AIPS EDITA / SNEDT** | The antenna being edited large, with smaller plots of other antennas around it; a time range ("frame") can be edited on its own **[doc]** | With `CROWDED` and `DO3COL`, polarizations and IFs together in colors **[doc]** | A second observable below (`DOTWO`), e.g. phase with amplitude for comparison **[doc]** | Limited to one antenna in the edit window at a time **[doc]** | Switches for whether the next flag applies to all IFs, times, antennas, polarizations, sources; flag a time, a time range, points above or below a level, single points; Exit applies, Abort discards **[doc]**. EDITA writes uv-data flags to an FG table; SNEDT edits the table itself **[doc]** |
+| **CASA plotcal** (removed in 6.2) | `subplot` rows × cols, Next button; iterate over antenna, time, SPW, field in a fixed order **[doc]** | | x: time, scan, channel, frequency, antenna, …; y: amp, phase, real, imag, SNR, Tsys, delay, rate, disp, spgain **[doc]** | Polarization `"/"`: amplitude ratio and phase difference **[doc]**; `overplot` of two runs **[doc]** | `showflags` **[doc]** |
+| **CASA plotms** | `gridrows`, `gridcols`, `iteraxis`, shared axes, `exprange` (plan section 1.1) | `coloraxis` **[recall]** | Calibration axes: gain amp, phase, real, imag; delay, delay rate, dispersive delay; SwPower, Tsys, opacity, SNR, TEC; antenna position **[doc]** | Antenna selection matches ANTENNA1; ANTENNA2 is the reference antenna **[doc]**. Parameterised tables plotted as stored parameters only **[doc]** | Locate and flag work on most cal tables **[doc]**; not on BPOLY or GSPLINE **[doc]** |
+| **plotbandpass** | `subplot` 11 to 81, or 22, 32, 42 **[doc]** | `overlay` by antenna, time, SPW, baseband, or time and antenna **[doc]** | Channel or frequency; amp, phase, both, Tsys; dB **[doc]** | A second and third table overlaid (`caltable2/3`), `zoom='intersect'`; atmospheric transmission and sky temperature overlays; platforming detection with statistics **[doc]** | `showflagged` (display only) **[doc]** |
+| **Miriad gpplt** | | | Gains against time; bandpass against frequency; leakages against antenna number; amp, phase, real, imag **[doc]** | X/Y gain ratio and X·Y product **[doc]** | None (`gpedit` edits) **[recall]** |
+| **difmap corplot** | One telescope per page **[doc]** (plan 1.1) | | | | Click to flag or unflag self-cal corrections **[doc]** |
+| **ragavi-gains** (Bokeh, MeerKAT) | All antennas overlaid, one legend; a click on a legend entry hides that antenna **[doc]** | A colormap over antennas **[doc]** | x chosen per table type; amp and phase, real and imag, or all **[doc]** | Several tables in one HTML page; checkboxes for fields, SPWs, correlations; hover readouts **[doc]**. Above 30,000 points, static images are made as well, because the HTML stops responding **[doc]** | None |
+| **LoSoTo PLOT** (LOFAR) | `axisInTable`: one plot per value (e.g. antenna); `NColFig` **[doc]** | `axisInCol`: values of an axis in colors (e.g. polarization) **[doc]** | 1 or 2 axes: a line plot or a 2-D image (e.g. time × frequency) **[doc]** | `axisDiff` (e.g. XX − YY); `refAnt` for phases; `doUnwrap`; `soltabsToAdd` (clock or TEC added to phase); antenna positions colored by value; a movie of the plots **[doc]** | `plotFlag` draws flagged points in red **[doc]** |
+| **H5plot** (LOFAR GUI over LoSoTo) | A list of antennas; Next/Previous antenna in each plot window **[doc]** | Polarizations together in 1-D plots **[doc]** | Against time, frequency, or a waterfall (time × frequency, color the value) **[doc]** | A Ref. Ant. menu re-references phase-like quantities; time, frequency and polarization differences; step through time or frequency slots with a scroll bar **[doc]** | Shows weights as flags **[doc]** |
+| **Pipeline weblogs** (ALMA, VLA) | A combined plot against time per SPW, then per-antenna detail plots **[doc]** | | | Phase-offset diagnostics that should scatter around zero **[doc]** | None (static) |
+
+### 3.2 What every tool does
+
+- **One antenna per cell, a page of cells, more pages.** Every plot-only
+  tool opens this way. calplot's default is Grid, iterate by antenna.
+- **Polarizations and windows in color**, not in separate cells, unless
+  asked. Two receptors in one cell is the norm.
+- **The reference antenna is part of the picture.** plotms treats
+  ANTENNA2 as the reference; LoSoTo and H5plot let you change it.
+- **Flagged solutions are shown only on request**, and then in another
+  color (LoSoTo red, plotbandpass `showflagged`, plotcal `showflags`).
+
+### 3.3 What the better tools add, and calplot should
+
+| Feature | From | How in calplot | Cost |
+|---|---|---|---|
+| Re-reference phase to another antenna | LoSoTo `refAnt`, H5plot Ref. Ant. | View option "Phase relative to: as solved / *antenna*": φ(ant) − φ(ref) per time, receptor and channel, from the same table; no solution for the reference means no point | Small, in the reader (`read(..., refant=)`) |
+| Polarization difference or ratio | plotcal `"/"`, LoSoTo `axisDiff`, H5plot Pol. diff., gpplt `xygains` | Receptor choice "R / L" (amplitude ratio, phase difference) beside R, L, both | Small, in the reader |
+| First difference along time or frequency | H5plot | View option; shows jumps | Small |
+| One table against another | plotbandpass `caltable2`, plotcal `overplot` | Overlay, difference or ratio of two tables of the same type (plan C3) | Medium |
+| Elevation, hour angle, azimuth on x | SNPLT | Needs the antenna positions and field directions (the cal table's subtables) and a sidereal-time calculation: astropy, no CASA | Medium |
+| Time with the gaps removed | SPLOT's irregular axis | "Scan index" or "solution index" x axis, with the scan boundaries marked. VLBI calibrator scans are short and far apart, so most of a time axis is empty | Small |
+| Antenna on x | plotms, ragavi `--k-xaxis` | Delay against antenna, one point per solution: a whole K table in one plot | Small |
+| Stacked view | SPLOT | Layout "Stack": every antenna in one plot, offset vertically, with its name at the left | Medium (a new panel kind) |
+| Waterfall | H5plot, LoSoTo 2-D | A raster cell: time × frequency per antenna for B and Tsys; visplot's raster cells already do this | Small to medium |
+| The most discrepant antenna | SNPLT, SNRMS | Cell badges, outlines and sort-by-statistic (plan 9.4 items 7 and 8, assigned to C1) | Medium |
+| Evaluated values | plotms lacks it **[doc]**; George asks for it | K as phase against frequency (built); gain curve as gain against elevation (new); fringe as phase over time and frequency (later) | Small to medium |
+| EDITA-style flag reach | EDITA | The flag bar's reaches: this cell / all windows / all receptors / all antennas at that time / all fields | Small; FlagDB has the idea already |
+
+### 3.4 Defaults by table type
+
+What opens when a table is loaded. Each line is a View ▾ entry; the
+first is the default.
+
+| Type | Default view | Other views |
+|---|---|---|
+| G, T | Grid by antenna: phase against time, receptors in color; amplitude in a second panel (Side) | Amplitude only; overlay of all antennas per SPW (the weblog's summary); phase against scan index |
+| B | Grid by antenna: amplitude against frequency, receptors in color, SPWs side by side on one frequency axis | Phase against frequency; waterfall time × frequency (several solution times); play through solution times |
+| K | One plot: delay (ns) against antenna, receptors in color | Grid by antenna, delay against time; evaluated phase against frequency |
+| Fringe | Grid by antenna: delay (ns) against time | Rate (mHz) against time; phase against time; dispersive delay; SNR against time |
+| Tsys | Grid by antenna: Tsys against time, receptors in color | Against frequency, when it has channels; waterfall |
+| Accor | Grid by antenna: amplitude against time | |
+| EPowerCurve | One plot: gain against elevation, a curve per antenna and receptor | The coefficients as a table |
+| Unknown type | One plot of each stored parameter against antenna | |
+
+### 3.5 Flagged and missing
+
+George's answer leaves "why is it flagged" open. calplot can still show
+the difference, because the tree has `SOURCE_ROW`:
+
+- **Flagged**: hidden by default; "Show flagged" draws them in the
+  flag color (as visplot does), on the same scale.
+- **No solution** (no row; Tsys tables are ragged): nothing is drawn;
+  the readout says "no solution", and a line plot breaks there instead
+  of joining across.
+- **Fully flagged antenna**: the cell is drawn empty with the note
+  "all flagged" (the grid already supports a note on an empty cell
+  **[code]**), and a badge counts it.
+
+`CalSamples` has no "missing" today: it returns solutions with a row
+**[code]**. The reader needs a way to ask for the gaps (a count per cell
+at least).
+
+---
+
+## 4. calplot's window
+
+### 4.1 Same shell as visplot
+
+| visplot (refactored) | calplot |
+|---|---|
+| Rail: Data, View, Flag | The same three |
+| Data drawer: MS, field, SPW, scan, correlation, antenna, baseline tables | Table (path, type, reference antenna, CASA version that wrote it), antennas, SPWs, fields, scans, receptors, time range |
+| View drawer: grouped presets, Layout, Row height, Export PNG, theme | Per-type views (section 3.4); Layout One / Side / Over / **Grid** / Stack; phase options (wrap, unwrap, relative to); Show flagged; Export PNG; theme |
+| Flag drawer and flag bar | The same; reaches as in section 3.3; Commit writes the table's `FLAG` with backup and read-back (`commit_flags`, built in C0) |
+| Toolbar chips (Field, SPW, Corr, Scan, Ant, BL) with ◀ ▶ | Ant, SPW, Field, Receptor, Quantity, with ◀ ▶ |
+| Keys | The same keys where they mean the same; `←` `→` step antennas (there are no baselines) |
+| Open MS… in a new tab | Open cal table… in a new tab; and from visplot, "Open cal table…" opens calplot in a new tab of the same `WindowGroup` |
+| Gear per panel; grid panel | The same idea, with fewer settings: quantity, x axis, color by, marker size, lines on/off, error bars on/off |
+| Status line, Bokeh mark, `?` help | The same |
+
+### 4.2 How a cell is drawn
+
+The grid's cells are RGBA images rendered on the Python side (decided
+2026-11-10). That stays for calplot: it is what makes 64 cells cheap and
+the PNG pages identical to the screen. A cal cell needs what visplot's
+scatter path does not draw: **markers of a fixed size, lines joining
+solutions in time order, and error bars**. Cal cells hold tens to
+thousands of points, so density shading adds nothing.
+
+Recommendation:
+
+- **Grid cells**: images, from a small point-and-line rasterizer in
+  `toolbox/gridplot` (markers, lines broken at gaps, vertical error bars,
+  a color per receptor or SPW). Probe answers from Python with the
+  nearest solution, as visplot's does.
+- **One, Side, Over** (a drill-down from a cell, or a single plot):
+  native Bokeh glyphs, so each solution can be hovered and clicked, and
+  box- or point-flagged as in difmap and EDITA. A panel above about
+  50,000 points falls back to an image (ragavi's lesson at 30,000,
+  with headroom).
+
+This keeps decision 1 of the plan for the grid, and puts EDITA's "one
+antenna large" in the drill-down, with the other antennas still visible
+in the grid beside it if the layout allows.
+
+### 4.3 What the reader needs for C1
+
+`CalTableReader` gives names and flat arrays (handoff rule: calplot talks
+to it only). C1 needs it to add:
+
+1. the **reference antenna per solution** (ANTENNA2), for titles when it
+   varies and for re-referencing;
+2. **gaps**: where an antenna has no solution (section 3.5);
+3. **re-referenced phase** and **receptor ratio or difference**;
+4. **elevation, hour angle, azimuth** per solution (later slice);
+5. **gain-curve evaluation** after the schema change (section 2).
+
+---
+
+## 5. Slices
+
+| Slice | What | Exit (in the browser) |
+|---|---|---|
+| **C1a** | `CalGridSource` over `CalTableReader`; the rasterizer (markers, lines, gaps, error bars, color by receptor/SPW); shown in `GridApp` with no application around it | G, B, K, Fringe and Tsys from TL016B as grids by antenna, with the right units (ns, mHz) and receptor names |
+| **C1b** | The window: rail, drawers, toolbar chips, keys, status, theme (shared shell or copy: decision 1); `calplot(caltable=...)` task wrapper; detection in `data_format.py` | A table opens to its default view; ◀ ▶ step antennas; Light/Dark |
+| **C1c** | Views per type (section 3.4); drill-down to a native-glyph panel; Show flagged; gaps | Every default view of section 3.4 on the TL016B tables and the simulated set |
+| **C1d** | Phase options (wrap, unwrap, relative to an antenna); receptor ratio and difference; antenna and scan-index x axes; cell badges and sort by statistic | A K table in one plot; a phase re-referenced to another antenna matches the table re-solved with that reference (checked against a `gaincal` run) |
+| **C1e** | PNG pages (`plotfile=`, `exprange`); remote kernels; Open cal table… from calplot and from visplot | Same pixels local and remote; PNG pages match the screen |
+| **C2** | Flagging in the drill-down: point and box, EDITA reaches, FlagDB undo, commit | Flag, undo, commit, reopen in plotms: the same flags; `applycal` flags the data |
+| Later | Elevation and HA axes; gain curve evaluated; stack layout; waterfall; two-table compare (C3); fringe evaluation | |
+
+---
+
+## 6. Decisions to settle
+
+1. **The window's shell.** *(a)* Build `cubevis/toolbox/appshell` (rail,
+   drawers with pins, toolbar chips with ◀ ▶, the keys, theme variables,
+   status line, Bokeh mark, help) for calplot first, and move visplot onto
+   it after its evaluation round. *(b)* Copy what calplot needs from
+   `visibility_plotter.py` now, and merge the two later. *(c)* Move
+   visplot's shell out first, then build calplot on it.
+   **Recommendation: (a).** (c) changes the code the team is evaluating;
+   (b) leaves two copies to keep in step while feedback is still changing
+   them. (a) costs a later move for visplot, but it is a move onto
+   something already proven by calplot.
+2. **How cells are drawn**: images with a point-and-line rasterizer in the
+   grid, native glyphs in single panels (section 4.2). **Recommendation:
+   yes.**
+3. **Defaults per type** as in section 3.4, in particular K as one plot
+   of delay against antenna rather than a grid. **Recommendation: yes;**
+   it is what plotms users of K tables do **[recall]**.
+4. **The schema changes of section 2** (EPowerCurve as receptor ×
+   coefficient; units for the dispersive delay; detecting the fringe
+   delay's units). **Recommendation: the units now; EPowerCurve when the
+   gain curve is evaluated; ask George or Des how a table records
+   CAS-14723's change.**
+5. **What goes back to Des**: the missing-versus-flagged proposal
+   (section 2, row 3). **Recommendation: a short note with the C1a
+   pictures of a ragged Tsys table**, which show the difference better
+   than prose.
+6. **Calibration applied on the fly** (section 7.2): an independent
+   `cubevis/calibration` API with a CASA harness, as `cubevis/imaging`
+   does for gclean, staged as A0 to A2 after C1b. **Recommendation:
+   yes; ask Des what AstroVIPER's apply will look like before fixing the
+   protocol.**
+
+---
+
+## 7. Cross support with visplot (added 2026-12-15)
+
+People have asked for plotms's "cal table lines over MS plots". plotms
+does three different things that fit that description:
+
+1. **Two plots in one panel, each from its own file.** `plotindex`
+   addresses a plot within a panel, `yaxislocation` puts its data on the
+   left or right axis, and `vis` may be an MS or a cal table **[doc]**.
+   So gain amplitude can be drawn on the right axis over visibility
+   amplitude on the left **[recall: the case itself is not shown in the
+   docs read]**.
+2. **Atmosphere curves** (`showatm`, `showtsky`, `showimage`), computed
+   from a model, not read from a cal table **[doc]**.
+3. **Calibration applied while plotting** (`callib`, the Cal Library),
+   in plotms and mstransform since CASA 4.5 **[doc]**.
+
+### 7.1 Cal-table layer in visplot (cheap; C1e)
+
+A visplot time-series or spectrum panel for one antenna or baseline gets
+an optional cal-table layer on a right-hand axis: that antenna's gain,
+or, for a baseline *i-j*, gᵢ·gⱼ\* (or each antenna's gain). The layer
+reads through `CalTableReader`, which imports no GUI, and is drawn with
+native Bokeh glyphs over the panel's image. The data are few points. Its
+probe names the solution. What it needs in visplot is a slot for an
+overlay layer on a panel. The layer exists as soon as calplot's reader
+does.
+
+### 7.2 Calibration applied on the fly: an independent API, as for imaging
+
+`cubevis/imaging` already has the shape to copy **[code]**:
+
+- a protocol shaped to what the engine offers (`Deconvolver`, gclean's
+  surface);
+- `resolve_deconvolver(iclean_backend)`: `"PROD"` is casatasks' gclean,
+  and any other NAME is a module `_gclean_NAME` (an alternate or a stub);
+- `LocalImagingSession` runs it in this process, and
+  `RemoteImagingSession` is a proxy in front of the same class on a
+  kernel.
+
+**Proposal: `cubevis/calibration/`, beside `cubevis/imaging/`.** No
+Bokeh, and no CASA at import.
+
+| Piece | What it is |
+|---|---|
+| `ApplySpec` | What to apply, independent of CASA: an ordered list of entries (table, time and frequency interpolation, field map, SPW map, `calwt`, the data selection the entry applies to). It reads and writes CASA's Cal Library text, so a pipeline's callib file is accepted as it is. It can be checked against the tables (`describe()`: which tables, which fields and windows each reaches, what is missing) before anything is run |
+| `CalibrationEngine` (protocol) | `corrected(vis, spec, selection) -> CorrectedData`: the corrected visibilities, flags and weights for a selection, as **something visplot's existing readers open** (an MS path, or an MSv4/xarray dataset). Optional `capabilities()`: `"jones"` if the engine can also evaluate the antenna Jones terms at given times and frequencies, which plots of "what the table applies" (calplot's evaluate) could then use |
+| `resolve_engine(name)` | `"CASA"` (the default) is the harness below; any other NAME is a module `_calengine_NAME`, as `_gclean_NAME` is. The obvious second engine is AstroVIPER's apply, if RADPS gives it one |
+| `CasaCalibrationEngine` (the harness) | Runs **CASA's own code**: `mstransform` with the Cal Library, on the selection, into a scratch MS (`datacolumn="corrected"`), then hands back its path. Because applycal's own code does the interpolation and the field and SPW mapping, the result is what `applycal` will write. That is the point of a harness: we do not reimplement those rules |
+| `CalibrationSession` local and remote | Runs the engine in the kernel worker beside the data, as `LocalImagingSession` and `RemoteImagingSession` do |
+
+How visplot uses it: a data column **"corrected (on the fly)"** beside
+DATA and CORRECTED_DATA, given an `ApplySpec` (`callib=` in the task, or
+a file picked in the Data drawer). The scratch result is cached by
+(spec, its tables' modification times, selection). It is redone only
+when one of those changes.
+
+The workflow it enables, and why it is worth the cost: **flag a solution
+in calplot, commit, and see the corrected data change in visplot.** The
+commit changes the table's modification time, so the cache knows.
+
+Rules to keep from the start:
+
+- **Never write the user's MS.** The harness writes only scratch data.
+  `applycal` into the user's CORRECTED_DATA is not a way to "plot on the
+  fly".
+- **Flags seen are not flags to commit.** With `calflag`, flagged
+  solutions flag data **[doc]**. Those flags are shown, but visplot's
+  flag commit writes only the user's own edits to the original MS. Data
+  flagged only because a solution is flagged are drawn in their own
+  color, so the cause is visible.
+- **Selection first.** The harness runs on the view's selection
+  (fields, windows, time, antennas), not the whole MS. A whole VLA or
+  ALMA MS through mstransform is minutes; a selection is seconds
+  **[recall; to be measured with the benchmark harness]**.
+- **Same answers checked.** A test compares the harness's corrected data
+  with `applycal` into a copy, for G, B, K and Fringe, as C0 checked
+  `write_caltab`.
+
+**What is not known yet:**
+
+- Whether casatools offers corrected data for a selection **in memory**
+  (plotms does it in C++ **[recall]**). If not, the scratch MS is the
+  cost of using CASA's code, and the engine protocol allows a faster
+  engine later.
+- What AstroVIPER's calibration apply looks like, and whether RADPS
+  plans one. Worth asking Des. A Jones-level engine fits the protocol's
+  optional capability.
+
+**Staging.** Not part of C1. Proposed as its own stages after C1b, since
+it is useful to visplot without calplot:
+
+| Stage | What | Exit |
+|---|---|---|
+| A0 | `ApplySpec` (with Cal Library text in and out), the protocol, `resolve_engine`, the CASA harness, local session | Harness output equals `applycal` into a copy, for G, B, K, Fringe on the simulated MS and TL016B |
+| A1 | visplot: "corrected (on the fly)", `callib=`, cache, flags-by-solution color; remote session | TW Hya with the pipeline's callib: the same plots as after `applycal` |
+| A2 | calplot ↔ visplot: commit in calplot, visplot redraws | Flag a solution; the data it calibrates turn flagged in visplot |
+
+---
+
+## 8. Needed to start C1a
+
+- `caltables.tgz`: received 2026-12-15 (the nine TL016B tables). The
+  simulated set still has to be rebuilt with `make_caltables.py` (needs
+  casatools).
+- `calplot` on GitHub is at `d5b4af00` (confirmed 2026-12-15).
+- Darrell's answers to section 6.
+
+---
+
+## Sources
+
+- AIPS CookBook 6.3 (SNPLT, SPLOT, SNIFS, SNBLP, POSSM, BPLOT):
+  https://www.aips.nrao.edu/CookHTML/CookBookse35.html
+- AIPS CookBook 4.3.11 (EDITA) and 4.3.12 (SNPLT example):
+  https://aips.nrao.edu/CookHTML/CookBookse23.html
+- AIPS Memo 121 (EDITA, SNEDT, EDITR limited to one antenna or baseline):
+  https://www.aips.nrao.edu/TEXT/PUBL/AIPSMEM121.PDF
+- AIPS task list (SNRMS, SNIFS, SNPLT): https://www.aips.nrao.edu/CookHTML/CookBookse112.html
+- plotcal (6.2): https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.visualization.plotcal.html
+- plotms cal-table axes and antenna selection:
+  https://casadocs.readthedocs.io/en/stable/notebooks/data_examination.html
+- plotms on parameterised tables, BPOLY/GSPLINE:
+  https://casadocs.readthedocs.io/en/v4.7-v6.1/tasks540/plotms.xml.html
+- plotbandpass: https://casadocs.readthedocs.io/en/latest/api/tt/casatasks.visualization.plotbandpass.html
+- Miriad gpplt: https://astro.uni-bonn.de/~sysstw/lfa_html/miriad/gpplt.html
+- ragavi-gains: https://ragavi.readthedocs.io/en/dev/gains.html
+- LoSoTo operations (PLOT): https://revoltek.github.io/losoto/losoto.operations.html
+- H5plot: https://tikk3r.github.io/lofar-h5plot/docs/plotting.html
+- ALMA pipeline heuristics (combined gain plots per SPW): https://arxiv.org/pdf/2306.07420
+- hifa_timegaincal (weblog plots): https://pipe-docs.readthedocs.io/en/latest/_autosummary/pipeline.hifa.cli.hifa_timegaincal.html
+- plotms parameters (`plotindex`, `yaxislocation`, `callib`, `showatm`, `showtsky`, `showimage`):
+  https://casadocs.readthedocs.io/en/v4.7-v6.1/tasks540/plotms.xml.html ;
+  https://casadocs.readthedocs.io/en/v4.7-v6.1/tasks610/plotms.xml.html
+- Cal Library (plotms and mstransform on the fly since CASA 4.5):
+  https://casadocs.readthedocs.io/en/stable/_sources/notebooks/cal_library_syntax.ipynb.txt ;
+  https://casadocs.readthedocs.io/en/stable/notebooks/synthesis_calibration.html
+- applycal `calflag`: https://casadocs.readthedocs.io/en/v6.2.0/api/tt/casatasks.calibration.applycal.html
+- George Moellenbrock, email "Re: CASA calibration tables as xarray", 2026-11-18 (CAS-8548, CAS-14723)

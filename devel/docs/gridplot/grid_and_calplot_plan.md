@@ -412,6 +412,8 @@ weeks of sessions. Each stage has an exit test you run in the browser.
 | **C2** | Solution flagging: box in drill-down panel, FlagDB list/undo, commit to `FLAG` with a backup copy | M | Flag, undo, commit, reopen in plotms and see the same flags |
 | G4 / C3 (optional) | Flag-in-cell with the shared tool (3.6 v2) | M | — |
 | C4 (when xradio merges) | xradio calset backend | S–M | Parity with the CASA backend on a converted table |
+| A0–A2 (2026-12-15, section 25) | Calibration applied on the fly: `cubevis/calibration` API, a CASA harness, visplot's "corrected (on the fly)", calplot → visplot | M–L | Harness output equals `applycal`; a flagged solution flags its data in visplot |
+| P1–P5 (2026-12-16, section 25) | Replacing plotbandpass: reader (BPOLY, MS link, basebands), table comparison (was C3), diagnostics, atmosphere curves (shared with visplot), a compatibility wrapper; PNG output only | L | plotbandpass's plots, files and returned result reproduced on ALMA B and Tsys tables |
 
 ---
 
@@ -1170,6 +1172,54 @@ other way reversed and marked; `frequency`'s MSv4 attributes, with
 axis on gains; the gain curve as receptor by polynomial coefficient;
 units for the dispersive delay.  The application is behind
 `CalTableReader`, so C1 does not wait for them.
+
+## 25. C1 proposal, cross support with visplot, replacing plotbandpass (2026-12-15/16, base `d5b4af00`)
+
+Records: `devel/notes/drs/calplot/calplot_c1_proposal.md` (survey of
+cal-table plotters, George's answers of 2026-11-18, calplot's window,
+slices C1a–C1e, decisions) and
+`devel/notes/drs/calplot/plotbandpass_replacement.md` (plotbandpass,
+parameter by parameter).
+
+- **calplot looks like the refactored visplot**: the same rail and
+  drawers, toolbar chips, keys and Open… in a new tab. It opens in Grid,
+  one cell per antenna; a K table opens as one plot of delay against
+  antenna. Grid cells stay images (a point-and-line rasterizer is added);
+  single panels use native glyphs so solutions can be hovered and
+  flagged.
+- **George's answers** settle the dispersive delay's units (s⁻¹) and the
+  EPowerCurve (two receptors × eight coefficients; plot the evaluated
+  curve). CASA will store fringe-fit delays in s instead of ns
+  (CAS-14723), so the reader must tell old tables from new.
+- **Cross support with visplot** (proposal section 7):
+  - *A cal-table layer* on visplot's time-series and spectrum panels: a
+    line on a second y axis (an antenna's gain, or gᵢ·gⱼ\* for a
+    baseline), read through `CalTableReader`. visplot needs a slot for an
+    overlay layer on a panel. Planned with C1e.
+  - *Calibration applied on the fly* (stages A0–A2): `cubevis/calibration`
+    with an engine protocol, as `cubevis/imaging` has for gclean
+    (`"CASA"` or a module `_calengine_NAME`). The CASA harness runs
+    mstransform with the Cal Library on the view's selection into a
+    scratch MS, so what is shown is what `applycal` writes. visplot gains
+    a "corrected (on the fly)" column; a commit in calplot makes visplot
+    redraw. The user's MS is never written, and flags that come from
+    flagged solutions are shown but never committed.
+- **Data access rule** (Darrell, 2026-12-16): calplot and visplot read
+  data without casatools, as xarray-ms does: arcae stages it into xarray.
+  CASA is used only inside an engine behind a protocol (the calibration
+  harness, the atmosphere model), and what it produces is read back with
+  arcae. casatools cannot give corrected data for a selection in memory,
+  so the calibration harness writes a scratch MS that visplot's own
+  reader opens.
+- **Replacing plotbandpass** (agreed as the goal, 2026-12-16): about 20 of
+  its 49 parameters are covered by C0 and C1, 7 more are small additions
+  to C1, and stages P1–P5 do the rest. **P4, atmosphere curves, is shared
+  with visplot**: plotms has the same `showatm`, `showtsky` and
+  `showimage`, so `cubevis/atmosphere` (an engine protocol, CASA's
+  `atmosphere` tool first) is drawn on the same overlay layer in both
+  applications. Plan C3 (comparing tables) becomes P2. **ALMA B and Tsys
+  tables with their MS are needed** before P1: every table at hand is
+  VLBA.
 
 ## Sources
 

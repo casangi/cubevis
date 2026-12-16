@@ -320,12 +320,23 @@ does.
 **Proposal: `cubevis/calibration/`, beside `cubevis/imaging/`.** No
 Bokeh, and no CASA at import.
 
+**Data access rule** (Darrell, 2026-12-16): where calplot and visplot
+read data themselves, they do not depend on casatools. They follow
+xarray-ms: arcae stages the data into xarray (as `casa-caltab` already
+does for cal tables, and visplot's MSv2 backend for visibilities). CASA
+appears only inside an engine behind a protocol, for what our own code
+should not reimplement (applying calibration here; the atmosphere model in
+`plotbandpass_replacement.md` section 3.4), and what such an engine
+produces is read back the same way.
+
 | Piece | What it is |
 |---|---|
 | `ApplySpec` | What to apply, independent of CASA: an ordered list of entries (table, time and frequency interpolation, field map, SPW map, `calwt`, the data selection the entry applies to). It reads and writes CASA's Cal Library text, so a pipeline's callib file is accepted as it is. It can be checked against the tables (`describe()`: which tables, which fields and windows each reaches, what is missing) before anything is run |
 | `CalibrationEngine` (protocol) | `corrected(vis, spec, selection) -> CorrectedData`: the corrected visibilities, flags and weights for a selection, as **something visplot's existing readers open** (an MS path, or an MSv4/xarray dataset). Optional `capabilities()`: `"jones"` if the engine can also evaluate the antenna Jones terms at given times and frequencies, which plots of "what the table applies" (calplot's evaluate) could then use |
 | `resolve_engine(name)` | `"CASA"` (the default) is the harness below; any other NAME is a module `_calengine_NAME`, as `_gclean_NAME` is. The obvious second engine is AstroVIPER's apply, if RADPS gives it one |
-| `CasaCalibrationEngine` (the harness) | Runs **CASA's own code**: `mstransform` with the Cal Library, on the selection, into a scratch MS (`datacolumn="corrected"`), then hands back its path. Because applycal's own code does the interpolation and the field and SPW mapping, the result is what `applycal` will write. That is the point of a harness: we do not reimplement those rules |
+| `CasaCalibrationEngine` (the harness) | Runs **CASA's own code**: `mstransform` with the Cal Library, on the selection, into a scratch MS (`datacolumn="corrected"`), then hands back its path. visplot reads that MS with its own arcae
+(xarray-ms) reader, as it reads any MSv2: casatasks runs the task,
+but no casatools call reads the result. Because applycal's own code does the interpolation and the field and SPW mapping, the result is what `applycal` will write. That is the point of a harness: we do not reimplement those rules |
 | `CalibrationSession` local and remote | Runs the engine in the kernel worker beside the data, as `LocalImagingSession` and `RemoteImagingSession` do |
 
 How visplot uses it: a data column **"corrected (on the fly)"** beside
@@ -356,12 +367,13 @@ Rules to keep from the start:
   with `applycal` into a copy, for G, B, K and Fringe, as C0 checked
   `write_caltab`.
 
+**Answered** (Darrell, 2026-12-16): casatools cannot give corrected
+data for a selection in memory. The scratch MS is the cost of using
+CASA's code, and the engine protocol leaves room for a faster engine
+later.
+
 **What is not known yet:**
 
-- Whether casatools offers corrected data for a selection **in memory**
-  (plotms does it in C++ **[recall]**). If not, the scratch MS is the
-  cost of using CASA's code, and the engine protocol allows a faster
-  engine later.
 - What AstroVIPER's calibration apply looks like, and whether RADPS
   plans one. Worth asking Des. A Jones-level engine fits the protocol's
   optional capability.
@@ -384,6 +396,34 @@ it is useful to visplot without calplot:
   casatools).
 - `calplot` on GitHub is at `d5b4af00` (confirmed 2026-12-15).
 - Darrell's answers to section 6.
+
+---
+
+## 9. Replacing plotbandpass (added 2026-12-16)
+
+Darrell, 2026-12-16: replacing plotbandpass completely would be a good
+outcome. The assessment, parameter by parameter, is
+`plotbandpass_replacement.md` beside this file. In brief:
+
+- **About 20 of its 49 parameters** need nothing beyond what C0 built and
+  C1 plans; **7 more are small additions to C1**: solution-time grouping
+  with a threshold (each SPW has its own time axis), selection by
+  solution-time index, overlay by time and by time and antenna, dB,
+  autoscaling on a channel range, and a per-panel y range for "both".
+- **New stages P1 to P5**: P1 the reader (BPOLY, an optional MS beside
+  the table, basebands: the cal table's `SPECTRAL_WINDOW` has no
+  `BBC_NO`); P2 comparing tables (plan C3, moved forward); P3 bandpass
+  diagnostics (derivative, outliers, platforming, a returned result);
+  P4 atmosphere curves; P5 sequential file names, `showfdm`, and a
+  `plotbandpass(...)` compatibility wrapper. Output is PNG only;
+  `buildpdf` is not carried over (2026-12-16).
+- **P4 is shared with visplot.** plotms has the same `showatm`,
+  `showtsky` and `showimage` switches, so `cubevis/atmosphere/` (an
+  engine protocol, CASA's `atmosphere` tool first) serves both, drawn on
+  the overlay layer of section 7.1.
+- **ALMA data are the prerequisite.** Every table at hand is VLBA; a
+  plotbandpass replacement is judged on ALMA B and Tsys tables with their
+  MS.
 
 ---
 

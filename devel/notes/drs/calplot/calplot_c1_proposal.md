@@ -234,11 +234,13 @@ to it only). C1 needs it to add:
 | Slice | What | Exit (in the browser) |
 |---|---|---|
 | **C1a** | `CalGridSource` over `CalTableReader`; the rasterizer (markers, lines, gaps, error bars, color by receptor/SPW); shown in `GridApp` with no application around it | G, B, K, Fringe and Tsys from TL016B as grids by antenna, with the right units (ns, mHz) and receptor names |
-| **C1b** | The window: rail, drawers, toolbar chips, keys, status, theme (shared shell or copy: decision 1); `calplot(caltable=...)` task wrapper; detection in `data_format.py` | A table opens to its default view; ◀ ▶ step antennas; Light/Dark |
+| **M0a, M0b** | The window's shared objects moved out of visplot into `toolbox/window` (section 10); visplot unchanged in behavior | visplot's tests and browser checks unchanged; `visibility_plotter.py` smaller by the moved code |
+| **C1b** | The window, built from those shared objects: rail, drawers, toolbar chips, keys, status, theme; `calplot(caltable=...)` task wrapper; detection in `data_format.py` | A table opens to its default view; ◀ ▶ step antennas; Light/Dark |
 | **C1c** | Views per type (section 3.4); drill-down to a native-glyph panel; Show flagged; gaps | Every default view of section 3.4 on the TL016B tables and the simulated set |
 | **C1d** | Phase options (wrap, unwrap, relative to an antenna); receptor ratio and difference; antenna and scan-index x axes; cell badges and sort by statistic | A K table in one plot; a phase re-referenced to another antenna matches the table re-solved with that reference (checked against a `gaincal` run) |
 | **C1e** | PNG pages (`plotfile=`, `exprange`); remote kernels; Open cal table… from calplot and from visplot | Same pixels local and remote; PNG pages match the screen |
-| **C2** | Flagging in the drill-down: point and box, EDITA reaches, FlagDB undo, commit | Flag, undo, commit, reopen in plotms: the same flags; `applycal` flags the data |
+| **M0c** | The flag bar and FlagDB's command list moved to `toolbox/flagging`, with a committer per application (the MS commit; `commit_flags` for cal tables) | visplot's flagging unchanged |
+| **C2** | Flagging in the drill-down, on M0c: point and box, EDITA reaches, FlagDB undo, commit | Flag, undo, commit, reopen in plotms: the same flags; `applycal` flags the data |
 | Later | Elevation and HA axes; gain curve evaluated; stack layout; waterfall; two-table compare (C3); fringe evaluation | |
 
 ---
@@ -275,6 +277,90 @@ to it only). C1 needs it to add:
    does for gclean, staged as A0 to A2 after C1b. **Recommendation:
    yes; ask Des what AstroVIPER's apply will look like before fixing the
    protocol.**
+
+### Settled (Darrell, 2026-12-16)
+
+- **The first version of calplot is built on what is known now.** No
+  further answers from George or Des are waited for; questions still
+  open go out, but the work does not stop for them.
+- **#55 (visplot's UI refactor) is taken as settled.** What calplot and
+  visplot both need is **moved out of visplot into two subpackages of
+  cubevis that both import, `toolbox/window` and `toolbox/flagging`**
+  (section 10), **before calplot's window is built**. They are sets of
+  objects inside cubevis, not packages of their own. This replaces decision 1's recommendation (a) with (c): one copy
+  from the start, no later move.
+- **Decisions 2 to 6** go as recommended unless Darrell says otherwise.
+  For decision 4, the fringe delay's units cannot wait for an answer:
+  the reader takes ns (all tables so far), and gives a `delay_unit=`
+  argument and a warning when delays look a factor of 10⁹ off, until
+  CASA says how a table records CAS-14723's change.
+- **Atmosphere** (`plotbandpass_replacement.md` 3.4.1): ATM with a
+  pybind11 interface is accepted as the first engine, without
+  enthusiasm for the C++ dependency.
+
+**Order**: C1a (it needs no window), then M0a and M0b, then C1b to C1e;
+M0c before C2.
+
+---
+
+## 10. Shared objects for both applications (M0, added 2026-12-16)
+
+What calplot and visplot both use, moved out of visplot into **two
+subpackages of cubevis**, beside `toolbox/gridplot`, which already holds
+the shared grid and PNG code. They are sets of objects both applications
+import, with no API promised outside cubevis and no release of their own.
+They are split because they change for different reasons (names agreed
+2026-12-16):
+
+- **`cubevis/toolbox/window`**: the window every cubevis application
+  opens. The frame (rail, drawers with pins, toolbar slots, plot area,
+  status line, Bokeh mark); toolbar parts (chips with ◀ ▶ steppers, Plot
+  and Reload, the View ▾ menu filled with the application's presets);
+  keys (the handler and map, with each application's own keys added);
+  the light and dark theme; the help overlay (the text stays per
+  application); preferences (the store, grouped by application); and
+  Open … in a new tab (`WindowGroup` and the file dialog, with a filter
+  for what can be opened).
+- **`cubevis/toolbox/flagging`**: edits to flags, whatever holds them.
+  FlagDB's command list, undo and preview state; the flag bar and its
+  reach controls; a committer interface, with visplot's MS commit and
+  calplot's `commit_flags` as its two implementations; listing and
+  restoring flag backups.
+
+**What stays in each application**: readers, selection, plot kinds and
+their axes, the presets' contents, the help text. **Already shared**:
+`toolbox/gridplot` (grid, PNG export, palettes, ticks, color scaling) and
+`cubevis.setup` (remote kernels).
+
+**Rule for what moves**: only what both applications use now, when
+calplot needs it. Nothing is made general in case.
+
+**Rule**: a move, not a rewrite. The code is lifted from visplot as it
+is after #55, made generic only where calplot needs it to be, and visplot
+calls it from its new place. visplot's look and behavior do not change.
+
+What is where today **[code, `573a2344`]**:
+
+| Part | Where now | Moves in |
+|---|---|---|
+| CSS and JS for the rail, drawers, chips, View menu, keys, theme, icon buttons, hints (about 1,300 lines of module constants: `_RAIL_BTN_CSS`, `_DRAWER_JS`, `_VIEW_MENU_JS`, `_HOTKEYS_JS`, `_CHIP_CSS`, `_DARK_WIDGET_CSS`, …) | `visibility_plotter.py` | M0a → `window` |
+| Preferences (already grouped: "visplot", and interactive clean in its own group) | `prefs.py` | M0a → `window` |
+| Help overlay | `help_text.py` | M0a → `window` (the text stays per application) |
+| Open … in a new tab (`WindowGroup`, `list_dir`, the file dialog) | `open_ms.py`, `_list_dir`, `_wire_open_ms` | M0a → `window`, with a filter for what can be opened (an MS, a cal table) |
+| ◀ ▶ steppers | `iteration_step.py` | M0a → `window` |
+| Rail, drawers with pins, toolbar skeleton, status line, Bokeh mark, the theme switch | `_build_sidebar` (1,031 lines), `_build_toolbar` (1,782), `_build_status_bar`, parts of `wire` | M0b → `window`: the skeleton moves; visplot's own chips, pickers and presets are passed in |
+| Flag bar, FlagDB's command list and undo | `flag_db.py`, `flag_model.py`, `flag_controls.py` (2,042 lines, 23 references to visplot's data) | M0c → `flagging`: the bar and the list move; a committer interface takes the MS commit and calplot's `commit_flags` |
+| Grid view, PNG export, palettes, ticks | `toolbox/gridplot` | Already shared |
+| Remote kernels, sessions | `cubevis.setup` and visplot's remote modules | Shared as they are; calplot registers its own handlers |
+
+**Risk.** `_build_toolbar` and `_build_sidebar` mix the skeleton with
+visplot's own widgets, so M0b is the hard part. It is split by what is
+passed in: the shared objects lay out drawers and toolbar slots, and each
+application fills them.
+
+**Exit for each M slice**: visplot's test suite unchanged; the browser
+checks of #55 repeated, both themes, local and remote; a reproducing
+call gives the same plot.
 
 ---
 

@@ -271,6 +271,13 @@ largest change over the band):
 
 **Recommendation: A**, with the engine protocol unchanged.
 
+*Decided (Darrell, 2026-12-16)*: A, with a **pybind11** interface,
+accepted as the first engine without enthusiasm for the C++ dependency.
+So the binding is kept to the calls plotbandpass makes (profile, spectral
+window, PWV, dry and wet opacity, sky temperature). That way a numpy port
+(B) can replace it behind `resolve_model` without anything above
+noticing, if a port is ever made.
+
 - `resolve_model("ATM")` is the standalone package and the default when
   it is installed.
 - `"CASA"` is casatools' tool, for checking A against it. A test compares

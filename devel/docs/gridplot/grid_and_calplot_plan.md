@@ -412,6 +412,7 @@ weeks of sessions. Each stage has an exit test you run in the browser.
 | **C2** | Solution flagging: box in drill-down panel, FlagDB list/undo, commit to `FLAG` with a backup copy | M | Flag, undo, commit, reopen in plotms and see the same flags |
 | G4 / C3 (optional) | Flag-in-cell with the shared tool (3.6 v2) | M | — |
 | C4 (when xradio merges) | xradio calset backend | S–M | Parity with the CASA backend on a converted table |
+| M0a–M0c (2026-12-16, section 25) | Objects both applications use, moved out of visplot into `toolbox/window`: CSS/JS, prefs, help, Open in a new tab, steppers (M0a); rail, drawers, toolbar, status (M0b); and into `toolbox/flagging`: flag bar and FlagDB with a committer per application (M0c) | M–L | visplot unchanged in behavior; calplot's window (C1b) built on them; M0c before C2 |
 | A0–A2 (2026-12-15, section 25) | Calibration applied on the fly: `cubevis/calibration` API, a CASA harness, visplot's "corrected (on the fly)", calplot → visplot | M–L | Harness output equals `applycal`; a flagged solution flags its data in visplot |
 | P1–P5 (2026-12-16, section 25) | Replacing plotbandpass: reader (BPOLY, MS link, basebands), table comparison (was C3), diagnostics, atmosphere curves (shared with visplot), a compatibility wrapper; PNG output only | L | plotbandpass's plots, files and returned result reproduced on ALMA B and Tsys tables |
 
@@ -1230,6 +1231,13 @@ parameter by parameter).
   (`plotbandpass_replacement.md` section 3.4.1). **ALMA B and Tsys
   tables with their MS are needed** before P1: every table at hand is
   VLBA.
+- **Settled 2026-12-16** (proposal section 6): the first calplot is built
+  on what is known now; #55 is taken as settled, and what calplot and
+  visplot share is moved out of visplot into two cubevis subpackages both
+  import, `toolbox/window` and `toolbox/flagging` (stages M0a–M0c,
+  proposal section 10), before calplot's window. Order: C1a, M0a, M0b,
+  C1b–C1e, M0c, C2. The atmosphere engine is ATM with a pybind11
+  interface, kept to the calls plotbandpass makes.
 
 ## Sources
 

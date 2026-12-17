@@ -47,21 +47,19 @@ from . import help_text
 import logging
 import os
 import time
-import threading
 import uuid
 from dataclasses import dataclass, field as dc_field
 from typing import Any, Mapping, Optional
 
 from .axes import Axis
 from .flag_db import FlagDB
+from ..flagging.menu import FlagFileMenu, NOTIFY_OK, NOTIFY_WARN
 from .visibility_plot import _CV_SET_BUSY_JS
 from .flag_filters import FilterRegistry, FlagFilter
 from .flag_model import FlagCounts, FlagDelta, SpwKey, time_to_datetime
 
 log = logging.getLogger(__name__)
 
-NOTIFY_OK = "#a6e3a1"
-NOTIFY_WARN = "#f38ba8"
 PROPOSAL_COLOR = "#fab387"       # orange: proposal under review
 DEFAULT_PENDING_COLOR = "#ff00ff"
 DISPLAY_MODES = ("hide", "color")
@@ -151,9 +149,11 @@ def _hex_to_rgba(color: str, alpha: float = 0.85) -> tuple:
     return (r, g, b, int(round(255 * alpha)))
 
 
-class FlagController:
+class FlagController(FlagFileMenu):
     """Owns the ``FlagDB``, the filter registry and the flag GUI state of
-    one ``VisibilityPlotter``.
+    one ``VisibilityPlotter``.  The Export / commit menu's logic is the
+    shared ``flagging.menu.FlagFileMenu`` (M0c2); the hooks below it say
+    what is visplot's.
 
     Parameters
     ----------
@@ -200,21 +200,12 @@ class FlagController:
         self.set_reach(parse_reach(reach))
         self.set_reason(reason)
         self.proposal: Optional[Proposal] = None
-        self._commit_pending: Optional[dict] = None
-        self._restore_pending: Optional[dict] = None
-        self._caps: Optional[dict] = None
         self.state_version = 0
         self._widgets: dict = {}
         self.db.add_listener(lambda _v: self.push_state())
-        # Remote sessions only: pending flags live in this process, but the
-        # kernel/worker they depend on can die with the remote host or link.
-        # Keep a JSON Lines copy on THIS machine after every change (in a
-        # background thread, debounced), offered back by the Export /
-        # commit menu.  Local sessions skip it (no overhead).
-        self._autosave_timer = None
-        self._autosave_lock = threading.Lock()
-        if self.is_remote:
-            self.db.add_listener(lambda _v: self._schedule_autosave())
+        # The Export / commit menu's state; in a remote session, the
+        # autosave of pending flags (flagging.menu).
+        self._init_menu()
 
     # ================================================================== #
     # State pushed to the data backend and the panels                     #
@@ -578,38 +569,11 @@ class FlagController:
         try:
             if action == "config":
                 return self.configure(msg)
-            if action == "undo":
-                op = self.db.undo()
-                return self.response("Undone." if op else "Nothing to undo.", NOTIFY_OK,
-                                     refresh=bool(op))
-            if action == "redo":
-                op = self.db.redo()
-                return self.response("Redone." if op else "Nothing to redo.", NOTIFY_OK,
-                                     refresh=bool(op))
-            if action == "clear":
-                n = self.db.clear()
-                return self.response(f"Cleared {n} pending operation(s) (undo restores them).",
-                                     NOTIFY_OK, refresh=bool(n))
-            if action == "accept" and self._commit_pending is not None \
-                    and msg.get("id") == self._commit_pending["id"]:
-                return await self._do_commit()
-            if action == "reject" and self._commit_pending is not None:
-                self._commit_pending = None
-                return self.response("Commit cancelled; nothing was written.", NOTIFY_OK,
-                                     refresh=False, preview_closed=True)
-            if action == "accept" and getattr(self, "_restore_pending", None) is not None \
-                    and msg.get("id") == self._restore_pending["id"]:
-                pend, self._restore_pending = self._restore_pending, None
-                resp = await self._export_action({"kind": "restore", "path": pend["path"],
-                                                  "confirmed": True})
-                resp["preview_closed"] = True
+            # undo / redo / clear, a write or restore confirmed or
+            # cancelled, an export (flagging.menu)
+            resp = await self.menu_action(action, msg)
+            if resp is not None:
                 return resp
-            if action == "reject" and getattr(self, "_restore_pending", None) is not None:
-                self._restore_pending = None
-                return self.response("Restore cancelled; nothing was changed.", NOTIFY_OK,
-                                     refresh=False, preview_closed=True)
-            if action == "export":
-                return await self._export_action(msg)
             if action == "accept":
                 if self.proposal is None or msg.get("id") not in (None, self.proposal.proposal_id):
                     return self.response("⚠ No such proposal.", NOTIFY_WARN, preview_closed=True)
@@ -623,9 +587,6 @@ class FlagController:
             if action == "export_flagdata":
                 return self.response("⚠ flagdata export was removed; use JSON or "
                                      "Write flags (Export / commit).", NOTIFY_WARN, refresh=False)
-            if action == "export_jsonl":
-                path = self.export(fmt="jsonl")
-                return self.response(f"Wrote {html.escape(path)}", NOTIFY_OK, refresh=False)
         except Exception as exc:
             log.exception("flag action %r failed", action)
             return self.response(f"⚠ {html.escape(action)} failed: {html.escape(str(exc))}",
@@ -779,118 +740,39 @@ class FlagController:
     # Export / Python API                                                  #
     # ================================================================== #
 
-    def export(self, path: Optional[str] = None, fmt: str = "jsonl") -> str:
-        """Write the pending operations as JSON Lines; returns the path.
-        (``fmt="flagdata"`` was removed on 2026-09-30 -- see flag_export.)"""
-        from .flag_export import to_jsonl
-        if fmt != "jsonl":
-            raise ValueError(f"unknown export format {fmt!r}: only 'jsonl' is supported "
-                             "(flagdata export was removed; write flags with the exact "
-                             "Export / commit path instead)")
-        src = getattr(self._plotter, "_source_path", "") or "visplot"
-        path = path or self._default_path(".flags.jsonl")
-        text = to_jsonl(self.db.deltas(), self._json_header(src))
-        with open(path, "w") as fh:
-            fh.write(text)
-        return os.path.abspath(path)
-
-
     # ================================================================== #
-    # Export / commit / load                                               #
+    # Export / commit: visplot's side of flagging.menu.FlagFileMenu        #
     # ================================================================== #
 
-    # ---------------- autosave (remote sessions) ----------------------- #
+    APP_NAME = "visplot"
+    DEFAULT_FORMAT = "msv2"
+    BACKUP_EXT = ".npz"
+    EXPORT_HELP = "vp-flag-export"
+    EXPORT_FORMAT_NOTE = (" (flagdata export was removed; write flags with the exact "
+                          "Export / commit path instead)")
+    COMMIT_KINDS = {"commit": (None, "write", "write_reason"),
+                    # Secondary, CASA-native path (flag_casa).
+                    "commit_casa": ("casa", "casa", "casa_reason")}
 
-    AUTOSAVE_DELAY_S = 1.0
+    def flag_source(self) -> str:
+        return getattr(self._plotter, "_source_path", "") or ""
 
-    def autosave_path(self) -> str:
-        import hashlib
-        src = os.path.normpath(getattr(self._plotter, "_source_path", "") or "visplot")
-        tag = hashlib.sha1(src.encode()).hexdigest()[:10]
-        root = os.path.join(os.path.expanduser("~"), ".cache", "cubevis", "visplot", "autosave")
-        return os.path.join(root, f"{os.path.basename(src) or 'visplot'}-{tag}.flags.jsonl")
+    def write_label(self, caps: dict) -> str:
+        return "Write flags to the MS" if caps.get("format") != "msv4" else \
+            "Write flags to the PS"
 
-    def _schedule_autosave(self) -> None:
-        with self._autosave_lock:
-            if self._autosave_timer is not None:
-                self._autosave_timer.cancel()
-            self._autosave_timer = threading.Timer(self.AUTOSAVE_DELAY_S, self._autosave_now)
-            self._autosave_timer.daemon = True
-            self._autosave_timer.start()
+    def extra_commit_options(self, caps: dict) -> list:
+        # Secondary, CASA-native path -- only when CASA is installed.
+        if caps.get("format") != "msv4" and caps.get("casa"):
+            return [("commit_casa", "Write flags with CASA flagdata (CASA-like)")]
+        return []
 
-    def _autosave_now(self) -> None:
-        """Write (or, with nothing pending, remove) the autosave file."""
-        from .flag_export import to_jsonl
-        path = self.autosave_path()
-        try:
-            deltas = self.db.deltas()
-            if not deltas:
-                if os.path.exists(path):
-                    os.remove(path)
-                return
-            os.makedirs(os.path.dirname(path), exist_ok=True)
-            src = getattr(self._plotter, "_source_path", "") or ""
-            tmp = path + ".tmp"
-            with open(tmp, "w") as fh:
-                fh.write(to_jsonl(deltas, self._json_header(src)))
-            os.replace(tmp, path)                 # atomic: never a half-written file
-        except Exception:
-            log.warning("pending-flag autosave failed", exc_info=True)
-
-    def autosaved(self) -> Optional[dict]:
-        """``{"path", "operations", "saved"}`` of a recoverable autosave."""
-        path = self.autosave_path()
-        if not (self.is_remote and os.path.exists(path)):
-            return None
-        try:
-            with open(path) as fh:
-                n = sum(1 for _ in fh) - 1
-            return {"path": path, "operations": max(0, n), "saved": os.path.getmtime(path)} \
-                if n > 0 else None
-        except Exception:
-            return None
-
-    def capabilities(self) -> dict:
-        """Cached ``flag_commit.capabilities`` of the data (remote-aware)."""
-        if self._caps is None:
-            fn = getattr(self.reader, "flag_commit_capabilities", None)
-            try:
-                self._caps = fn() if fn else {"format": "msv2", "write": False,
-                                              "write_reason": "reader cannot commit"}
-            except Exception as exc:
-                self._caps = {"format": "?", "write": False,
-                              "write_reason": str(exc)}
-        return self._caps
-
-    def export_options(self) -> list:
-        """``[(value, label)]`` for the Export / commit menu of this data."""
-        caps = self.capabilities()
-        msv2 = caps.get("format") != "msv4"
-        opts = [("json", "Save flags as JSON")]
-        label = "Write flags to the MS" if msv2 else "Write flags to the PS"
-        if not caps.get("write"):
-            label += " -- unavailable"
-        opts.append(("commit", label))
-        if msv2 and caps.get("casa"):
-            # Secondary, CASA-native path -- only when CASA is installed.
-            opts.append(("commit_casa", "Write flags with CASA flagdata (CASA-like)"))
-        opts.append(("load", "Load flags from JSON (as pending)"))
-        auto = self.autosaved()
-        if auto:
-            opts.append(("recover", f"Recover autosaved flags ({auto['operations']} operation(s), "
-                                    + time.strftime("%Y-%m-%d %H:%M",
-                                                    time.localtime(auto["saved"])) + ")"))
-        opts.append(("restore", "Restore flags from a commit backup (.npz)"))
-        return opts
-
-    def _json_header(self, src: str) -> dict:
-        hdr = {"source": src, "exported": time.time(),
-               "data_format": self.capabilities().get("format")}
+    def json_header_extra(self) -> dict:
+        hdr = {}
         try:
             hdr["spw_table"] = self.reader.flag_spw_table()
         except Exception:
             pass
-        sel = getattr(self._plotter, "_selection", None) or None
         dc = getattr(self._plotter, "_datacolumn", None)
         if dc:
             hdr["data_column"] = dc
@@ -901,12 +783,9 @@ class FlagController:
             pass
         return hdr
 
-    def load_jsonl(self, path: str) -> int:
-        """Add the operations of an exported JSON Lines file as pending
-        flags (in order).  Refuses a file whose spectral windows do not
-        exist in the open data."""
-        with open(path) as fh:
-            header, deltas = FlagDB.parse_jsonl(fh.read())
+    def check_loaded(self, header: dict, deltas: list) -> None:
+        """Refuses a file whose spectral windows do not exist in the open
+        data."""
         current = [SpwKey.from_dict(k) for k in self.reader.flag_spw_table()]
 
         def known(k):
@@ -924,194 +803,30 @@ class FlagController:
         if bad:
             raise ValueError("the file refers to spectral windows not in this data: "
                              + ", ".join(sorted(bad)))
-        have = {d.delta_id for d in self.db.deltas()}
-        n = 0
-        for d in deltas:
-            if d.delta_id in have:
-                continue
-            self.db.add(d)
-            n += 1
-        return n
 
-    def list_flag_files(self) -> list:
-        """Flag files (``Save flags as JSON``) that can be loaded here,
-        newest first: ``[{"path", "modified", "operations", "source",
-        "this_data"}]``.
-
-        Looks where a save puts them by default -- the working directory
-        -- and next to the data (when the data are on this machine).
-        A file is one when its first line is a visplot flags header;
-        those saved from the data now open come first.
-        """
-        from .flag_db import JSONL_FORMAT
-        import glob
-        import json as _json
-        src = getattr(self._plotter, "_source_path", "") or ""
-        here = os.path.basename(os.path.normpath(src)) if src else ""
-        dirs = [os.getcwd()]
-        d = os.path.dirname(os.path.abspath(os.path.normpath(src))) if src else ""
-        if d and os.path.isdir(d) and d not in dirs:
-            dirs.append(d)
-        found, seen = [], set()
-        for dname in dirs:
-            for path in glob.glob(os.path.join(dname, "*.jsonl")):
-                real = os.path.realpath(path)
-                if real in seen:
-                    continue
-                seen.add(real)
-                try:
-                    with open(path) as fh:
-                        first = fh.readline()
-                        hdr = _json.loads(first) if first.strip() else {}
-                        if not isinstance(hdr, dict) or hdr.get("format") != JSONL_FORMAT:
-                            continue
-                        ops = sum(1 for line in fh if line.strip())
-                    origin = os.path.basename(os.path.normpath(hdr.get("source") or ""))
-                    found.append({"path": path, "modified": os.path.getmtime(path),
-                                  "operations": ops, "source": origin,
-                                  "this_data": bool(here) and origin == here})
-                except Exception:
-                    continue                     # unreadable or not ours
-        found.sort(key=lambda e: (not e["this_data"], -e["modified"]))
-        return found
-
-    def _default_path(self, suffix: str) -> str:
-        """``<data name>.<kind>.<YYYYmmdd-HHMMSS>.<ext>`` -- unique per export
-        (to the second) and sortable, so a later export never replaces an
-        earlier one."""
-        src = getattr(self._plotter, "_source_path", "") or "visplot"
-        base = os.path.basename(os.path.normpath(src)) or "visplot"
-        stem, ext = os.path.splitext(suffix)            # ".flags", ".jsonl"
-        stamp = time.strftime("%Y%m%d-%H%M%S")
-        path = f"{base}{stem}.{stamp}{ext}"
-        n = 2
-        while os.path.exists(path):                      # same second
-            path = f"{base}{stem}.{stamp}-{n}{ext}"
-            n += 1
-        return path
-
-    @staticmethod
-    def _refuse_existing(path: Optional[str]) -> Optional[str]:
-        """Explicit file names are never overwritten silently."""
-        if path and os.path.exists(path):
-            return (f"⚠ {html.escape(os.path.abspath(path))} already exists; nothing was "
-                    "written.  Choose another name, or leave the file box empty for a "
-                    "new time-stamped name.")
-        return None
-
-    async def _export_action(self, msg: dict) -> dict:
-        kind = msg.get("kind") or "json"
-        path = (msg.get("path") or "").strip() or None
-        deltas = self.db.deltas()
-        caps = self.capabilities()
-        if kind == "json":
-            refusal = self._refuse_existing(path)
-            if refusal:
-                return self.response(refusal, NOTIFY_WARN, refresh=False)
-        if kind == "json":
-            p = self.export(path or self._default_path(".flags.jsonl"), fmt="jsonl")
-            return self.response(f"Wrote {len(deltas)} operation(s) to {html.escape(p)}",
-                                 NOTIFY_OK, refresh=False)
-        if kind == "load":
-            if not path:
-                return self.response("⚠ Give the JSON file to load in the file box.",
-                                     NOTIFY_WARN, refresh=False)
-            n = self.load_jsonl(path)
-            return self.response(f"Loaded {n} pending operation(s) from {html.escape(path)}",
-                                 NOTIFY_OK)
-        if kind == "list_json":
-            found = await asyncio.to_thread(self.list_flag_files)
-            out = self.response("" if found else
-                                "No flag files found in the working directory or next "
-                                "to the data; type a path in the file box.",
-                                NOTIFY_OK, refresh=False)
-            out["backups"] = [
-                [e["path"], f"{time.strftime('%Y-%m-%d %H:%M', time.localtime(e['modified']))}"
-                            f" · {e['operations']} op(s) · {os.path.basename(e['path'])}"
-                            + ("" if e["this_data"] else
-                               f" (saved from {e['source'] or 'other data'})")]
-                for e in found]
-            return out
-        if kind == "list_backups":
-            fn = getattr(self.reader, "list_flag_backups", None)
-            found = (await asyncio.to_thread(fn)) if fn else []
-            out = self.response("" if found else "No commit backups found next to the data.",
-                                NOTIFY_OK, refresh=False)
-            out["backups"] = [
-                [e["path"], f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e['created']))}"
-                            f" · {e['operations']} op(s) · {os.path.basename(e['path'])}"]
-                for e in found]
-            return out
-        if kind == "recover":
-            auto = self.autosaved()
-            if not auto:
-                return self.response("No autosaved flags to recover.", NOTIFY_OK, refresh=False)
-            n = self.load_jsonl(auto["path"])
-            return self.response(f"Recovered {n} pending operation(s) from the autosave.",
-                                 NOTIFY_OK)
-        if kind == "restore" and not path:
-            fn = getattr(self.reader, "list_flag_backups", None)
-            found = fn() if fn else []
-            if not found:
-                return self.response("No commit backups found next to the data.", NOTIFY_OK,
-                                     refresh=False)
-            lines = "; ".join(
-                f"{os.path.basename(e['path'])} ({e['operations']} op(s), "
-                f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e['created']))})"
-                for e in found[:5])
-            resp = self.response(f"{len(found)} backup(s), newest first: {html.escape(lines)}. "
-                                 "The newest is in the file box -- press Go to review it.",
-                                 NOTIFY_OK, refresh=False)
-            resp["export_path"] = found[0]["path"]
-            return resp
-        if kind == "restore" and not msg.get("confirmed"):
-            if not os.path.exists(path) and not self.is_remote:
-                return self.response(f"⚠ {html.escape(path)} does not exist.", NOTIFY_WARN,
-                                     refresh=False)
-            self._restore_pending = {"id": uuid.uuid4().hex, "path": path}
-            body = (f"<div style='font-family:system-ui,sans-serif;line-height:1.35'>"
-                    f"<div style='font-size:14px;font-weight:600;margin-bottom:4px'>"
-                    f"Restore flags from this backup?</div>"
-                    f"<div>{html.escape(path)}</div>"
-                    f"<div style='margin-top:4px;opacity:0.85'>The flags the commit changed are "
-                    f"set back to their previous values; pending operations are kept.</div>"
-                    f"<div style='margin-top:6px;font-weight:600;color:#e64553'>"
-                    f"This modifies the data set on disk.</div></div>")
-            return self.response("Confirm restoring flags from the backup.", NOTIFY_OK,
-                                 refresh=False,
-                                 preview={"id": self._restore_pending["id"], "html": body})
-        if kind == "restore":
-            if not path:
-                return self.response("⚠ Give the backup (.npz) file in the file box.",
-                                     NOTIFY_WARN, refresh=False)
-            if not os.path.exists(path):
-                return self.response(f"⚠ {html.escape(path)} does not exist.", NOTIFY_WARN,
-                                     refresh=False)
-            rep = await asyncio.to_thread(self.reader.restore_flag_backup, path)
+    def _after_commit(self, rep: dict) -> None:
+        if rep.get("verified") and "frames_refreshed" in rep:
+            # Cached frames were brought up to date in place (flag_commit.
+            # refresh_cached_frames): the redraw only re-filters, like any
+            # flag change -- no re-read of every cached selection.
+            self.push_state()
+        else:
             self._after_disk_change()
-            what = (f"{rep['restored']:,} sample flag(s)" if "restored" in rep
-                    else f"the flags of {rep.get('restored_rows', 0):,} row(s)")
-            return self.response(f"Restored {what} from {html.escape(path)}", NOTIFY_OK)
-        if kind in ("commit", "commit_casa"):
-            casa = kind == "commit_casa"
-            if not caps.get("casa" if casa else "write"):
-                return self.response("⚠ Writing flags is unavailable here: "
-                                     + html.escape(caps.get("casa_reason" if casa else
-                                                            "write_reason") or "unknown reason")
-                                     + help_text.marker("vp-flag-export"),
-                                     NOTIFY_WARN, refresh=False)
-            if not deltas:
-                return self.response("Nothing to write: no pending operations.", NOTIFY_OK,
-                                     refresh=False)
-            self._commit_pending = {"id": uuid.uuid4().hex, "deltas": deltas,
-                                    "method": "casa" if casa else None}
-            return self.response("Confirm writing the pending flags.", NOTIFY_OK,
-                                 refresh=False,
-                                 preview={"id": self._commit_pending["id"],
-                                          "html": self._commit_html(deltas, caps,
-                                                                    "casa" if casa else None)})
-        return self.response(f"⚠ Unknown export kind {html.escape(str(kind))}", NOTIFY_WARN,
-                             refresh=False)
+
+    def _commit_saved_as(self, rep: dict) -> tuple:
+        parts, _ = super()._commit_saved_as(rep)
+        if rep.get("version_name"):
+            parts.append(f"CASA flag version <b>{html.escape(str(rep.get('version_name')))}</b>")
+        if rep.get("history"):
+            where_extra = " A HISTORY entry records the write."
+        else:
+            where_extra = ""
+        return parts, where_extra
+
+    def _commit_details(self, rep: dict) -> str:
+        return ((f" in {rep['rows']:,} MS row(s)" if rep.get("rows") is not None else "")
+                + (f" with CASA flagdata, {rep['commands']:,} command(s) in "
+                   f"{rep['flagdata_calls']} call(s)" if rep.get("method") == "casa" else ""))
 
     def _commit_html(self, deltas, caps, method=None) -> str:
         esc = html.escape
@@ -1172,57 +887,6 @@ class FlagController:
                            for d in deltas))
         except Exception:
             return 0
-
-    async def _do_commit(self) -> dict:
-        pend, self._commit_pending = self._commit_pending, None
-        deltas = pend["deltas"]
-        t0 = time.perf_counter()
-        opts = {"method": pend["method"]} if pend.get("method") else {}
-        rep = await asyncio.to_thread(self.reader.commit_pending_flags, list(deltas), **opts)
-        log.info("visplot commit: %.2f s in the backend %s", time.perf_counter() - t0,
-                 rep.get("timing", ""))
-        self.db.clear(record=False)
-        if rep.get("verified") and "frames_refreshed" in rep:
-            # Cached frames were brought up to date in place (flag_commit.
-            # refresh_cached_frames): the redraw only re-filters, like any
-            # flag change -- no re-read of every cached selection.
-            self.push_state()
-        else:
-            self._after_disk_change()
-        parts = []
-        if rep.get("backup"):
-            parts.append(f"backup <b>{html.escape(str(rep.get('backup')))}</b>")
-        if rep.get("version_name"):
-            parts.append(f"CASA flag version <b>{html.escape(str(rep.get('version_name')))}</b>")
-        if rep.get("history"):
-            where_extra = " A HISTORY entry records the write."
-        else:
-            where_extra = ""
-        where = " and ".join(parts) or "nowhere"
-        if not rep.get("written", rep.get("expected_changes", 1)):
-            return self.response(f"Nothing to write: the {len(deltas)} pending operation(s) "
-                                 "change no flags on disk (already in that state).",
-                                 NOTIFY_OK, preview_closed=True)
-        if rep.get("verified", True):
-            text = (f"✓ Wrote {len(deltas)} operation(s) "
-                    f"({rep.get('expected_changes', 0):,} sample changes"
-                    + (f" in {rep['rows']:,} MS row(s)" if rep.get("rows") is not None else "")
-                    + (f" with CASA flagdata, {rep['commands']:,} command(s) in "
-                       f"{rep['flagdata_calls']} call(s)" if rep.get("method") == "casa" else "")
-                    + "); verified. "
-                    f"Previous flags saved as {where}.{where_extra}")
-            color = NOTIFY_OK
-        else:
-            k = rep.get("mismatch_kinds", {})
-            text = (f"⚠ Wrote {len(deltas)} operation(s), but {rep.get('mismatches', 0):,} "
-                    f"sample(s) differ from what visplot showed "
-                    f"({k.get('should_be_flagged', 0):,} not flagged, "
-                    f"{k.get('should_be_unflagged', 0):,} not unflagged, "
-                    f"{k.get('collateral', 0):,} changed that should not have). "
-                    f"Previous flags saved as {where} -- restore them if needed."
-                    + help_text.marker("vp-flag-export"))
-            color = NOTIFY_WARN
-        return self.response(text, color, preview_closed=True)
 
     def _after_disk_change(self) -> None:
         """On-disk flags changed: every cached frame is stale."""

@@ -7,9 +7,9 @@ package of its own, and it imports neither application. Three slices:
 
 | Slice | What | Status |
 |---|---|---|
-| M0c1 | `FlagDB` (delta type supplied by the application) and `FlagCommitter` | this note, section 1 |
-| M0c2 | The Export / commit menu's logic: save, load, recover, list and restore backups, commit with its confirmation, autosave | next |
-| M0c3 | The flag strip's frame: pin, Undo / Redo / Clear, the count, the reason, how pending flags are shown | after M0c2 |
+| M0c1 | `FlagDB` (delta type supplied by the application) and `FlagCommitter` | section 1 |
+| M0c2 | The Export / commit menu's logic: save, load, recover, list and restore backups, commit with its confirmation, autosave | section 2 |
+| M0c3 | The flag strip's frame: pin, Undo / Redo / Clear, the count, the reason, how pending flags are shown | section 3 |
 
 What stays visplot's: `FlagDelta` and its evaluation (`flag_model`,
 `flag_engine`), the flag reaches, the filters, turning a drawn box into a
@@ -58,3 +58,57 @@ committer and then calls `clear(record=False)`.
   `test_raster_grid` 83 (3 skip), `test_raster_zoom` 48,
   `test_scatter_average` 35, `test_flag_commit_real` (2 skip, needs a
   real MS): the same.
+
+## 2. M0c2: the Export / commit menu's logic (2026-12-17, base `bf4c1d32`)
+
+### What moved
+
+`toolbox/flagging/menu.py`: `FlagFileMenu`, a mixin; visplot's
+`FlagController` inherits it. Moved from `FlagController` without change
+of behavior: `export`, the autosave (`autosave_path`,
+`_schedule_autosave`, `_autosave_now`, `autosaved`), `capabilities`,
+`export_options`, `_json_header`, `load_jsonl`, `list_flag_files`,
+`_default_path`, `_refuse_existing`, `_export_action`, `_do_commit`, and
+from `handle_action` the menu's and the strip's actions as `menu_action`
+(undo, redo, clear, a write or restore confirmed or cancelled, `export`,
+`export_jsonl`). `NOTIFY_OK` / `NOTIFY_WARN` moved with it; visplot
+imports them.
+
+What the menu said or did that is visplot's became class attributes and
+hooks, which `FlagController` sets:
+
+| visplot's | as |
+|---|---|
+| "visplot" in file names, the autosave folder, "what visplot showed" | `APP_NAME` |
+| the source path (`_plotter._source_path`) | `flag_source()` |
+| "Write flags to the MS / PS" | `write_label(caps)` |
+| the CASA `flagdata` write | `extra_commit_options(caps)` and `COMMIT_KINDS["commit_casa"]` |
+| "(.npz)" | `BACKUP_EXT` |
+| the help mark `vp-flag-export` | `EXPORT_HELP` |
+| the spectral-window table, data column and cubevis version in a saved file | `json_header_extra()` |
+| refusing a file whose spectral windows are not in the data | `check_loaded(header, deltas)` |
+| the commit's description (arcae, zarr, CASA) | `_commit_html` (visplot's, unchanged) |
+| "CASA flag version", "A HISTORY entry", "in N MS row(s)", "with CASA flagdata" in the report | `_commit_saved_as(rep)`, `_commit_details(rep)` |
+| redrawing after a commit (in place when the cached frames were refreshed) | `_after_commit(rep)`, `_after_disk_change()` |
+
+A saved file is written in the format of the application's `FlagDB`
+(`db.JSONL_FORMAT`): the same bytes as `flag_export.to_jsonl` for visplot.
+
+### Checks
+
+- `test_flagging_moves.py`: 9 more tests (17 in all), with a stand-in for
+  calplot (its own `FlagDB`, a committer, "Write flags to the table",
+  `.bak` backups): the menu's options; save, refuse to overwrite, list
+  and load (twice: once); write refused when unwritable; write confirmed
+  and cancelled, with the DB emptied and the redraw hook called; restore
+  listed, confirmed and done; undo / redo / clear; autosave and recover
+  in a remote session, under `~/.cache/cubevis/calplot/autosave`;
+  visplot's controller is the menu and keeps none of its logic.
+- visplot's files that cover the menu, one process each, tiny MS,
+  against an untouched `bf4c1d32`: `test_flag_commit` 19 (options, CASA
+  option, autosave and recover), `test_flagdb_v2` 53, `test_flag_reach`
+  56 (load, list of saved files), `test_flagdb_remote` 13,
+  `test_remote_flagging` 11, `test_help_text` 166, `test_help_labels` 7
+  (finds `vp-flag-export` in `EXPORT_HELP`), `test_prefs` 76 (6 skip),
+  `test_flag_filters_curated` 32, `test_view_state` 40,
+  `test_tab_transport` 19 (1 skip): the same.

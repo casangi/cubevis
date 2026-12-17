@@ -20,11 +20,14 @@ Modules
 ``commit``
     ``FlagCommitter``: the four methods an application's data offer for
     its pending flags to be written, backed up and restored.  M0c1.
+``menu``
+    ``FlagFileMenu``: the Export / commit menu's logic -- save, load,
+    recover, list and restore backups, write with its confirmation,
+    autosave in remote sessions -- as a mixin of the application's flag
+    controller, with hooks for what is the application's.  M0c2.
 
-Still visplot's, to move next: the Export / commit menu's logic (save,
-load, recover, list and restore backups, commit with its confirmation,
-autosave), M0c2; the flag strip's frame (pin, Undo / Redo / Clear, the
-count, the reason, how pending flags are shown), M0c3.  The flag reaches,
+Still visplot's, to move next: the flag strip's frame (pin, Undo / Redo /
+Clear, the count, the reason, how pending flags are shown), M0c3.  The flag reaches,
 the filters and the evaluation of a drawn box stay visplot's: they are
 about visibilities.
 
@@ -35,5 +38,6 @@ Package location
 
 from .commit import FlagCommitter
 from .db import FlagDB
+from .menu import FlagFileMenu
 
-__all__ = ["FlagCommitter", "FlagDB"]
+__all__ = ["FlagCommitter", "FlagDB", "FlagFileMenu"]

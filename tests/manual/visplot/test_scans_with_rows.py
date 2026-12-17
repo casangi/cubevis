@@ -135,10 +135,10 @@ class TestReader:
 
     def test_cached_per_data_selection(self, backend):
         backend.scans_with_rows(SelectionSpec())
-        n = len(backend._scan_rows_cache)
+        n = len(backend._values_with_rows_cache)
         for s in ("1", "2", "4"):                 # stepping: no new reads
             backend.scans_with_rows(SelectionSpec(scan=[s]))
-        assert len(backend._scan_rows_cache) == n
+        assert len(backend._values_with_rows_cache) == n
 
     def test_nothing_matched_is_empty_not_unknown(self, backend):
         assert backend.scans_with_rows(SelectionSpec(field_names=["NO-SUCH"])) == []
@@ -155,7 +155,10 @@ class TestReader:
         fake = _NoUVW(backend)
         fake._iter_visibility_partitions = (
             lambda sel: (ds.drop_vars("UVW") for ds in backend._iter_visibility_partitions(sel)))
-        fake.__dict__["_scan_rows_cache"] = {}
+        fake._values_by_baseline_with_rows = (
+            lambda axis, selection=None:
+                XArrayReader._values_by_baseline_with_rows(fake, axis, selection))
+        fake.__dict__["_values_with_rows_cache"] = {}
         assert XArrayReader.scans_with_rows(fake, SelectionSpec()) is None
 
     def test_local_reader_passes_it_through(self, backend):

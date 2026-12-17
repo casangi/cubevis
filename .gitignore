@@ -125,3 +125,4 @@ docs/build/
 .pdm-build/
 tests/manual/visplot/visplot-tests.toml
 tests/manual/visplot/visplot-bench.toml
+tests/manual/calplot/calplot-tests.toml

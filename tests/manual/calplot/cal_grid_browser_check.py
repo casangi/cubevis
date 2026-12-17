@@ -209,6 +209,14 @@ def main() -> int:
     ap.add_argument("--chrome", default=os.environ.get("CHROME"))
     ap.add_argument("--out", default=os.path.join(tempfile.gettempdir(), "cal_grid_check"))
     a = ap.parse_args()
+    import importlib.util
+    if importlib.util.find_spec("playwright") is None:
+        print("playwright is not installed: nothing run")
+        return 5                                   # pytest's "no tests ran"
+    missing = [t for t in a.tables if not os.path.exists(t)]
+    if missing:
+        print(f"no such table: {', '.join(missing)}; nothing run")
+        return 5
     results = []
 
     def check(name, ok, detail=""):

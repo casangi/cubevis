@@ -3,7 +3,7 @@
 *cubevis `calplot`, 2026-12-17. For George Moellenbrock (CASA calibration),
 Des Small (xradio calibration schema, AstroVIPER), and the RADPS people
 who would use the same data. A companion to
-[`casa_caltab_xarray.md`](casa_caltab_xarray.md) (2026-11-16), which has
+[`casa_caltab_xarray.md`](../../../docs/calplot/casa_caltab_xarray.md) (2026-11-16), which has
 the background and the reader's design.*
 
 This collects, in one place, what we have run into while building a

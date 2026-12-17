@@ -179,6 +179,13 @@ from ..window.status import (
     STATUS_TEXT_CUE_JS as _STATUS_TEXT_CUE_JS,
 )
 from ..window.page import (
+    PAGE_BACKGROUND_JS as _PAGE_BACKGROUND_JS,
+    page_css_div as _page_css_div,
+    body_row as _body_row,
+    root_column as _root_column,
+    on_document_ready as _on_document_ready,
+    MORE_BELOW_JS as _MORE_BELOW_JS,
+    VIEW_GUARD_JS as _VIEW_GUARD_JS,
     CONNECTION_STATUS_JS as _CONNECTION_STATUS_JS,
     TEXT_INPUT_VIEW_GUARD_JS as _TEXT_INPUT_VIEW_GUARD_JS,
     NO_AUTOFILL_PAGE_JS as _NO_AUTOFILL_PAGE_JS,
@@ -1069,85 +1076,6 @@ _SCATTER_Y_OPTIONS  = [("AMPLITUDE", "Amplitude"),
 # Dark-mode CSS applied to all sidebar input widgets via InlineStyleSheet.
 # Overrides Bokeh's default light component styles so widgets blend with
 # the #1e1e2e sidebar background.
-_MORE_BELOW_JS = r"""
-(function () {
-  function findArea(root) {
-    const hit = root.querySelector && root.querySelector('.cv-plot-area');
-    if (hit) return hit;
-    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-    for (const el of all) {
-      if (el.shadowRoot) { const f = findArea(el.shadowRoot); if (f) return f; }
-    }
-    return null;
-  }
-  let area = null, chip = null, chipR = null;
-  // "More to the right" (2026-10-14): plots wider than the window
-  // (column_width) scroll sideways inside the plot area, and on a Mac the
-  // scrollbar stays hidden until used, so the right-hand plot just looked
-  // cut off.  Same style, pinned to the area's right edge.
-  function ensureChipR() {
-    if (chipR) return chipR;
-    chipR = document.createElement('div');
-    chipR.textContent = 'more to the right \u25B8';
-    Object.assign(chipR.style, {
-      position: 'fixed', zIndex: 50, padding: '2px 12px', borderRadius: '10px',
-      font: '12px system-ui, sans-serif', cursor: 'pointer', display: 'none',
-      background: 'rgba(137,180,250,0.92)', color: '#11111b',
-      boxShadow: '0 1px 6px rgba(0,0,0,0.45)', transform: 'translateY(-50%)'});
-    chipR.title = 'The plots are wider than the window: click to scroll right';
-    chipR.addEventListener('click', () => {
-      if (area) area.scrollTo({left: area.scrollWidth, behavior: 'smooth'});
-    });
-    document.body.appendChild(chipR);
-    return chipR;
-  }
-  function ensureChip() {
-    if (chip) return chip;
-    chip = document.createElement('div');
-    chip.textContent = '\u25BE more below \u2014 color bars / info';
-    Object.assign(chip.style, {
-      position: 'fixed', zIndex: 50, padding: '2px 12px', borderRadius: '10px',
-      font: '12px system-ui, sans-serif', cursor: 'pointer', display: 'none',
-      background: 'rgba(137,180,250,0.92)', color: '#11111b',
-      boxShadow: '0 1px 6px rgba(0,0,0,0.45)', transform: 'translateX(-50%)'});
-    chip.title = 'The plot area scrolls: click to show what is below';
-    chip.addEventListener('click', () => {
-      if (area) area.scrollTo({top: area.scrollHeight, behavior: 'smooth'});
-    });
-    document.body.appendChild(chip);
-    return chip;
-  }
-  function update() {
-    if (!area || !area.isConnected) {
-      area = findArea(document);
-      if (area) area.addEventListener('scroll', update, {passive: true});
-    }
-    if (!area) return;
-    const c = ensureChip();
-    const hidden = area.scrollHeight - area.clientHeight - area.scrollTop;
-    const r = area.getBoundingClientRect();
-    if (hidden > 8 && r.height > 0) {
-      c.style.left = (r.left + r.width / 2) + 'px';
-      c.style.top = (r.bottom - 26) + 'px';
-      c.style.display = 'block';
-    } else {
-      c.style.display = 'none';
-    }
-    const cr = ensureChipR();
-    const hiddenR = area.scrollWidth - area.clientWidth - area.scrollLeft;
-    if (hiddenR > 8 && r.width > 0) {
-      cr.style.left = '';
-      cr.style.right = (window.innerWidth - (r.left + area.clientWidth) + 8) + 'px';
-      cr.style.top = (r.top + Math.min(r.height, area.clientHeight) / 2) + 'px';
-      cr.style.display = 'block';
-    } else {
-      cr.style.display = 'none';
-    }
-  }
-  window.addEventListener('resize', update);
-  setInterval(update, 700);   // content (color bars, info items) changes size
-})();
-"""
 
 
 def _grid_sizes(sizes, nrows, ncols) -> dict:
@@ -3989,164 +3917,6 @@ col.visible = !col.visible;
 if (col.visible) window.__cvLastGearSlot = slot_id;
 """
 
-# Orphaned-twin guards (2026-09; see test_checkbox_guard.py and the comments
-# below): with no Bokeh server, a widget's model can get a second view that
-# is never rendered yet still receives property changes; Select,
-# RadioButtonGroup, DataTable, SlickGrid and CheckboxGroup each threw on
-# that.  Seen when the gear tabs were added to a Tabs widget on a gear click
-# (2026-09).  The gear columns that replaced the tabs (issue #50) are in the
-# page from the start, but they are laid out twice (the Side by Side and the
-# Over / Under containers), so the guards are kept: installed at page load
-# (_build_layout) and again by doPlot.  Defines
-# window.__cvInstallSelectViewGuard(); idempotent.
-_VIEW_GUARD_JS = """
-if (!window.__cvInstallSelectViewGuard) {
-    window.__cvInstallSelectViewGuard = function() {
-        // Part 4/5 (2026-09): generalized to also guard RadioButtonGroup
-        // and DataTable -- see gear_click_js's identical definition
-        // (kept here too for the idempotent-either-script-first reason
-        // above) for the full rationale on each.
-        // CheckboxGroup (2026-09): the per-axis colorize checklists and
-        // the info-display "Cursor readout" checkbox are CheckboxGroups
-        // inside dynamically-added gear tabs, so they get the same
-        // orphaned twin.  Unlike the guards below, this one CANNOT patch
-        // a prototype method that runs later: CheckboxGroupView's
-        // `active` handler is an arrow function created inside
-        // connect_signals() (Bokeh 3.10), and it iterates
-        // `enumerate(this._inputs)` -- _inputs is only assigned in
-        // render(), which the orphan never runs, so a click throws
-        // "undefined is not iterable".  What CAN be patched is
-        // connect_signals() itself: give every view a harmless empty
-        // _inputs BEFORE that handler exists (render() replaces it on
-        // the real view).  That has to happen before the tab is added,
-        // so this block is synchronous, not deferred like the ones
-        // below -- possible because the permanent sidebar's
-        // correlation CheckboxGroup is always rendered, so an instance
-        // to reach the shared prototype through always exists.
-        if (!window.__cvCheckboxGroupViewGuarded) {
-            try {
-                const findCbg = function(v) {
-                    if (v.model && v.model.type === 'CheckboxGroup') return v;
-                    if (v._child_views) {
-                        for (const c of v._child_views.values()) {
-                            const f = findCbg(c);
-                            if (f) return f;
-                        }
-                    }
-                    return null;
-                };
-                const roots0 = (window.Bokeh && Bokeh.index)
-                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                    : [];
-                let cbg = null;
-                for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
-                if (cbg) {
-                    const cproto = cbg.constructor.prototype;
-                    const orig_connect = cproto.connect_signals;
-                    cproto.connect_signals = function() {
-                        if (this._inputs == null) this._inputs = [];
-                        return orig_connect.apply(this, arguments);
-                    };
-                    window.__cvCheckboxGroupViewGuarded = true;
-                }
-            } catch (e) {
-                console.warn('[visplot] CheckboxGroup view guard not installed:', e);
-            }
-        }
-        if (window.__cvSelectViewGuarded && window.__cvRadioButtonGroupViewGuarded &&
-            window.__cvDataTableViewGuarded && window.__cvSlickGridStyleGuarded &&
-            window.__cvCheckboxGroupViewGuarded) return;
-        setTimeout(function() {
-            function findView(v, want_type, predicate) {
-                if (v.model && v.model.type === want_type &&
-                    (!predicate || predicate(v))) return v;
-                if (v._child_views) {
-                    for (const c of v._child_views.values()) {
-                        const found = findView(c, want_type, predicate);
-                        if (found) return found;
-                    }
-                }
-                return null;
-            }
-            const roots = (window.Bokeh && Bokeh.index)
-                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                : [];
-            if (!window.__cvSelectViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'Select');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_value;
-                    proto._update_value = function() {
-                        if (!this.input_el) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvSelectViewGuarded = true;
-                }
-            }
-            if (!window.__cvRadioButtonGroupViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'RadioButtonGroup');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_active;
-                    proto._update_active = function() {
-                        if (!this._buttons) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvRadioButtonGroupViewGuarded = true;
-                }
-            }
-            if (!window.__cvDataTableViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto.updateSelection;
-                    proto.updateSelection = function() {
-                        if (!this.grid) return;
-                        return orig.apply(this, arguments);
-                    };
-                    const orig_render_table = proto._render_table;
-                    proto._render_table = function() {
-                        if (!this.wrapper_el) return;
-                        return orig_render_table.apply(this, arguments);
-                    };
-                    window.__cvDataTableViewGuarded = true;
-                }
-            }
-            if (!window.__cvSlickGridStyleGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable', function(v) { return !!v.grid; });
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = Object.getPrototypeOf(found.grid);
-                    const orig  = proto.getColumnCssRules;
-                    proto.getColumnCssRules = function(idx) {
-                        try {
-                            return orig.call(this, idx);
-                        } catch (e) {
-                            return {left: {style: {}}, right: {style: {}}};
-                        }
-                    };
-                    window.__cvSlickGridStyleGuarded = true;
-                }
-            }
-        }, 0);
-    };
-}
-"""
 
 
 def _image_extent(img_data) -> "Optional[list]":
@@ -6299,16 +6069,10 @@ class VisibilityPlotter:
         # connection status, the no-autofill and text-input guards were
         # all missing.  Init scripts run as the page loads, in a tab and
         # in a notebook alike, and belong to this plotter alone.
-        ctx = getattr(self, "_app_context", None)
-        if ctx is not None and hasattr(ctx, "add_init_script"):
-            ctx.add_init_script(code=cb.code, args=dict(cb.args),
-                                description="visplot: on page load")
-            return
-        from bokeh.events import DocumentReady
-        from bokeh.io import curdoc
-        curdoc().js_on_event(DocumentReady, cb)
-        if getattr(self, "_owns_window", False):
-            _TAB_DOCUMENT_READY.append(cb)
+        _on_document_ready(getattr(self, "_app_context", None), cb,
+                           description="visplot: on page load",
+                           tab_scripts=(_TAB_DOCUMENT_READY
+                                        if getattr(self, "_owns_window", False) else None))
 
     def _install_connection_status(self) -> None:
         '''For a remote session: every 2 s while the busy chip is up, ask
@@ -10192,42 +9956,13 @@ setTimeout(function () {
         # Inject page-level dark background and tool sync via add_init_script.
         # This runs at app init time in JS before anything else renders.
         self._app_context.add_init_script(
-            code="""
-document.body.style.background            = '#181825';
-document.documentElement.style.background = '#181825';
-""",
+            code=_PAGE_BACKGROUND_JS,
             description="dark page background",
         )
 
-        # CSS injection for light-mode sidebar widget overrides.
-        # When document.body gets class "cv-light", these rules activate.
-        #
-        # html/body height:100% (2026-09): needed for the root column's
-        # own sizing_mode="stretch_both" (see _build_layout()'s return
-        # statement) to have a definite ancestor height to stretch
-        # against in the first place -- verified present in the exact
-        # combination confirmed working in a real headless-browser test
-        # (see that comment for the full story of what was tried before
-        # this and why it was a real regression, not just imperfect).
-        _css_div = Div(
-            text="""<style>
-html, body { height: 100%; margin: 0; }
-.cv-light .cv-sidebar { background: #f8f8f0 !important; border-right: 1px solid #ccc !important; }
-.cv-light .cv-rail, .cv-light .cv-flag-strip { background: #f0f0e8 !important; border-color: #ccc !important; }
-.cv-light .cv-flag-strip .bk-input { background: #ffffff !important; color: #222222 !important; }
-.cv-light .cv-flag-strip label { color: #222222 !important; }
-.cv-light .cv-sidebar .bk-input { background: #ffffff !important; color: #222222 !important; border-color: #aaa !important; }
-.cv-light .cv-sidebar select.bk-input option { background: #fff; color: #222; }
-.cv-light .cv-sidebar .bk-input-group label,
-.cv-light .cv-sidebar .bk-label,
-.cv-light .cv-sidebar label { color: #222222 !important; }
-.cv-light .cv-sidebar .bk-btn { background: #f0f0f0 !important; color: #222 !important; border-color: #aaa !important; }
-.cv-light .cv-sidebar .bk-btn.bk-active { background: #2563eb !important; color: #fff !important; border-color: #2563eb !important; }
-</style>""",
-            width=0, height=0,
-            styles={"display": "none"},
-        )
-
+        # The page's CSS: the light theme's overrides for the frame, and
+        # html/body height for the root's stretch (window.page.PAGE_CSS).
+        _css_div = _page_css_div()
         status_bar               = self._build_status_bar()
         self._flag_preview_box   = self._flags.build_preview_box(
             self._pipe["flag"], self._ids["flag"])
@@ -10374,11 +10109,7 @@ html, body { height: 100%; margin: 0; }
             args=self._drawer_frame.script_args(),
             description="drawers",
         )
-        body = row(
-            self._rail, sidebar_col, plot_area, self._grid_area,
-            sizing_mode="stretch_both",
-            styles={"position": "relative"},
-        )
+        body = _body_row(self._rail, sidebar_col, plot_area, self._grid_area)
         self._body_row = body
         self._toolbar_row = toolbar
         if self._flag_strip is not None:
@@ -10388,11 +10119,10 @@ html, body { height: 100%; margin: 0; }
                           pin=self._flag_strip_pin, tools=list(self._flags.flag_tools),
                           toolbars=[pn.figure.toolbar for pn in self._all_panels]),
                 description="flag strip")
-        return column(_css_div, toolbar, body, self._grid_readout,
-                      *([self._flag_strip] if self._flag_strip is not None else []),
-                      status_bar, self._flag_preview_box,
-                      sizing_mode="stretch_both",
-                      css_classes=["cv-root", f"cv-root-{self._hotkey_scope_id}"])
+        return _root_column(_css_div, toolbar, body, self._grid_readout,
+                            *([self._flag_strip] if self._flag_strip is not None else []),
+                            status_bar, self._flag_preview_box,
+                            uid=self._hotkey_scope_id)
 
     @staticmethod
     def _cmap_states(panel) -> list:

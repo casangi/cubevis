@@ -201,3 +201,61 @@ them is unchanged.
   and checks that visplot uses it (166 pass).
 - Eight test files in **one** pytest process ran the sandbox out of
   memory; run them one per process (`run_suite.py` does).
+
+---
+
+## 3. M0b3: the page around the drawers and plots (2026-12-16, base `936c6948`)
+
+### What moved, to `window/page.py`
+
+- Two page scripts from `visibility_plotter.py`, unchanged:
+  `MORE_BELOW_JS` (the "more below" chip on an overflowing plot area) and
+  `VIEW_GUARD_JS` (the orphaned-twin view guards, at page load and in
+  doPlot). visplot imports both under their old names.
+- From `_build_layout`: `PAGE_BACKGROUND_JS` (the page's dark background
+  before anything renders) and `PAGE_CSS` with `page_css_div()` (the light
+  theme's overrides for the drawers, rail and flag strip, and html/body
+  height for the root's stretch); `body_row(*children)` (rail, drawers,
+  plot areas, side by side, `position: relative` for a floating drawer);
+  `root_column(*children, uid=)` (`stretch_both`, classes `cv-root`,
+  `cv-root-<uid>`).
+- From `_on_document_ready`: `on_document_ready(app_context, cb,
+  description=, tab_scripts=)`. visplot passes its description and, when
+  it owns a tab, its list of tab scripts (issue #49).
+
+visplot still decides what goes in the body and below it (grid area, grid
+readout, flag strip, status area, flag preview box) and installs its own
+page scripts (`_install_*`) through `on_document_ready`.
+
+### A gap in the page check, closed
+
+`page_json.py` wrote the layout only. The app context, which holds the
+**init scripts** (the page scripts and their arguments, such as
+`DRAWER_JS`'s from M0b2), was not in it, so changes to them would not have
+shown. It now adds the app context to the document it writes, and writes
+the comm manager's port (random on every run) as 0.
+
+With that, every M0 slice so far is checked against the untouched
+`f522cbb2`: **identical, layout and init scripts**, for the default page,
+`layout="grid"`, and the Data drawer open and pinned in the light theme,
+with model ids renamed (`--canonical`) and with Bokeh's own ids.
+
+### Tests
+
+- `tests/manual/window/test_window_moves.py`: the page helpers (CSS,
+  body row, root column, the two scripts), `on_document_ready` with an
+  app context and without one (curdoc and the tab scripts). 19 tests.
+- `test_checkbox_guard.py` rebuilt doPlot's JavaScript from the modules'
+  source and read `_VIEW_GUARD_JS` from `visibility_plotter.py`; it now
+  reads `VIEW_GUARD_JS` from `window/page.py`, and checks that the guards'
+  one copy is there and none is left in visplot. 2 pass.
+- visplot's files that cover the page, tabs and layout, one process each,
+  against the untouched code: `test_page_reattach` 20,
+  `test_build_layout_visibility` 6, `test_notebook_cell_display` 21,
+  `test_showable_notebook_script` 6, `test_colormap_sync` 31,
+  `test_tab_transport` 20, `test_drawers` 24, `test_help_text` 166,
+  `test_open_ms` 15, `test_startup_settings` 6, `test_custom_window` 15,
+  `test_flag_reach` 56, `test_raster_phase_stats` 323: as before.
+  `test_info_block_integration` and `test_panel_sizes` fail on the tiny MS
+  as before (they need TW Hya); the first checks the built page, not the
+  source, so the move does not touch it.

@@ -31,8 +31,10 @@ M0a (2026-12-16), moved from ``cubevis.toolbox.visplot`` unchanged:
     ``StatusArea`` builds it, the application giving the status text and
     its help rows (M0b1).
 ``page``
-    page-wide JavaScript installed once: guards on Bokeh's views, no
-    autofill, the connection status while a call waits.
+    the page around the drawers and plots: its CSS and background, the
+    body row and the root column, ``on_document_ready``, and page-wide
+    JavaScript installed once (guards on Bokeh's views, no autofill, the
+    connection status while a call waits, the "more below" cue) (M0b3).
 ``prefs``
     preferences: the user file and its layers, grouped by application.
 ``help_text``
@@ -49,8 +51,8 @@ moved constant under its old name, so existing imports keep working.
 Not yet here, still visplot's, because they name visplot's own controls:
 the key bindings and their sheet (``_HOTKEYS``, ``_HOTKEYS_JS``), the
 chips' contents (``_STEP_SUMMARY_JS``), the theme switch's restyle list
-(``_THEME_RESTYLE_JS``), the toolbar's construction (``_build_toolbar``)
-and the page around them (``_build_layout``).  They come in M0b3 and M0b4,
-split into what is shared and what each application passes in.  ``open_tab.list_dir``
+(``_THEME_RESTYLE_JS``) and the toolbar's construction
+(``_build_toolbar``).  They come in M0b4, split into what is shared and
+what each application passes in.  ``open_tab.list_dir``
 still recognizes measurement sets only; calplot adds cal tables.
 """

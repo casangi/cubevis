@@ -143,3 +143,53 @@ def test_drawers_build_the_rail_and_container():
     assert "left" not in fr2.column.styles                              # pinned: beside
     assert fr2.rail_buttons["view"].button_type == "primary"
     assert fr2.title.text == "View"
+
+
+# --------------------------------------------------------------------------
+# M0b3 (2026-12-16): the page around the drawers and plots.
+# --------------------------------------------------------------------------
+
+def test_page_frame_helpers():
+    from bokeh.models import Div
+    from cubevis.toolbox.window import page as P
+    css = P.page_css_div()
+    assert css.text == P.PAGE_CSS and css.styles["display"] == "none"
+    assert "html, body { height: 100%" in P.PAGE_CSS and ".cv-light .cv-rail" in P.PAGE_CSS
+    a, b = Div(), Div()
+    body = P.body_row(a, b)
+    assert list(body.children) == [a, b] and body.styles["position"] == "relative"
+    assert body.sizing_mode == "stretch_both"
+    root = P.root_column(css, body, uid="u9")
+    assert list(root.children) == [css, body]
+    assert root.css_classes == ["cv-root", "cv-root-u9"]
+    assert "#181825" in P.PAGE_BACKGROUND_JS
+    assert "__cvInstallSelectViewGuard" in P.VIEW_GUARD_JS
+    assert ".cv-plot-area" in P.MORE_BELOW_JS
+
+
+def test_on_document_ready_uses_the_app_context():
+    from bokeh.models import CustomJS
+    from cubevis.toolbox.window.page import on_document_ready
+
+    class Ctx:
+        def __init__(self):
+            self.added = []
+
+        def add_init_script(self, code, args=None, description=""):
+            self.added.append((code, args, description))
+
+    ctx, tabs = Ctx(), []
+    cb = CustomJS(code="x();", args={"a": 1})
+    on_document_ready(ctx, cb, description="d", tab_scripts=tabs)
+    assert ctx.added == [("x();", {"a": 1}, "d")] and tabs == []
+
+
+def test_on_document_ready_without_a_context_notes_tab_scripts():
+    from bokeh.io import curdoc
+    from bokeh.models import CustomJS
+    from cubevis.toolbox.window.page import on_document_ready
+    tabs = []
+    cb = CustomJS(code="y();")
+    on_document_ready(None, cb, description="d", tab_scripts=tabs)
+    assert tabs == [cb]
+    assert any(cb in cbs for cbs in curdoc().callbacks._js_event_callbacks.values())

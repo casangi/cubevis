@@ -52,10 +52,10 @@ def _find_plotter() -> pathlib.Path:
     raise RuntimeError("could not locate visibility_plotter.py")
 
 
-def _find_module(name: str) -> pathlib.Path:
+def _find_module(name: str, package: str = "visplot") -> pathlib.Path:
     here = pathlib.Path(__file__).resolve()
     for base in here.parents:
-        for cand in (base / "cubevis" / "toolbox" / "visplot" / name,
+        for cand in (base / "cubevis" / "toolbox" / package / name,
                      base / name):
             if cand.is_file():
                 return cand
@@ -135,8 +135,10 @@ def _do_plot_js() -> str:
                 "_APPLY_PANEL_JS": _module_level_str(
                     _find_plotter(), "_APPLY_PANEL_JS"),
                 # 2026-12-07 (issue #50): the guards are one constant, used
-                # by doPlot and by an init script at page load.
-                "_VIEW_GUARD_JS": _module_level_str(_find_plotter(), "_VIEW_GUARD_JS"),
+                # by doPlot and by an init script at page load; moved to the
+                # shared window (cubevis.toolbox.window.page, M0b3).
+                "_VIEW_GUARD_JS": _module_level_str(
+                    _find_module("page.py", "window"), "VIEW_GUARD_JS"),
             })
     raise RuntimeError("_do_plot_js not found")
 
@@ -235,11 +237,16 @@ def test_checkbox_orphan_guard():
 def test_one_copy_of_the_installer_carries_the_checkbox_guard():
     # Was two copies (gear_click_js and _do_plot_js) until the gear tabs went
     # (issue #50, 2026-12-07); now one constant, _VIEW_GUARD_JS, installed at
-    # page load and by doPlot.
+    # page load and by doPlot.  The constant is the shared window's
+    # (cubevis.toolbox.window.page.VIEW_GUARD_JS, M0b3, 2026-12-16); visplot
+    # imports it under its old name and has no copy of its own.
     src = _find_plotter().read_text()
-    assert src.count("window.__cvInstallSelectViewGuard = function()") == 1
-    assert src.count("window.__cvCheckboxGroupViewGuarded = true;") == 1
-    assert src.count("cproto.connect_signals = function()") == 1
+    page = _find_module("page.py", "window").read_text()
+    for text in ("window.__cvInstallSelectViewGuard = function()",
+                 "window.__cvCheckboxGroupViewGuarded = true;",
+                 "cproto.connect_signals = function()"):
+        assert page.count(text) == 1, text
+        assert src.count(text) == 0, text
     assert "_VIEW_GUARD_JS + \"window.__cvInstallSelectViewGuard();\"" in src
 
 

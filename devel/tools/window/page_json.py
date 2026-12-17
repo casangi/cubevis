@@ -3,7 +3,8 @@
 For moves of code that must not change the page (the shared window code,
 M0 in ``devel/notes/drs/calplot/calplot_c1_proposal.md`` section 10): run
 it before and after, then compare the two files.  Equal files mean the
-same Bokeh models with the same properties, CSS and JavaScript.
+same Bokeh models with the same properties, CSS and JavaScript, and the
+same page scripts (the app context's init scripts, with their arguments).
 
     python devel/tools/window/page_json.py MS OUT.json [--layout grid]
         [--prefs '{"app": {"sidebar_open": true, "theme": "light"}}'] [--canonical]
@@ -46,6 +47,11 @@ def page_json(ms: str, layout: str | None = None, prefs: dict | None = None) -> 
         root = vp._build_layout()
         doc = Document()
         doc.add_root(root)
+        # The app context: its init scripts (the page scripts and their
+        # arguments, added with add_init_script) are not in the layout.
+        ctx = getattr(vp, "_app_context", None)
+        if ctx is not None:
+            doc.add_root(ctx)
         ser = doc.to_json()
         content = getattr(ser, "content", ser)
         return content
@@ -94,6 +100,8 @@ def main(argv=None) -> int:
         prefs = {"format": "cubevis.visplot.prefs", "schema": 1, **json.loads(a.prefs)}
     data = page_json(a.ms, a.layout, prefs)
     text = json.dumps(data, indent=1, sort_keys=True, default=_encode)
+    # The comm manager's port is chosen at random on every run.
+    text = re.sub(r'("address": \[\s*"[^"]*",\s*)\d+', r"\g<1>0", text)
     if a.canonical:
         text = canonical_ids(text)
     with open(a.out, "w") as f:

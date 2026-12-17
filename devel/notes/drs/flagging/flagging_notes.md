@@ -112,3 +112,51 @@ A saved file is written in the format of the application's `FlagDB`
   (finds `vp-flag-export` in `EXPORT_HELP`), `test_prefs` 76 (6 skip),
   `test_flag_filters_curated` 32, `test_view_state` 40,
   `test_tab_transport` 19 (1 skip): the same.
+
+## 3. M0c3: the flag strip's frame (2026-12-17, base `bf4c1d32` + M0c2)
+
+### What moved
+
+`toolbox/flagging/strip.py`:
+
+- Unchanged scripts: `FLAG_RESPONSE_JS` (`cvApplyFlagResponse`: the
+  notice, status line, pending count, confirmation box, redrawing the
+  panels whose flags changed), `ACTION_JS` (Undo / Redo / Clear and the
+  confirmation's Accept / Reject), `EXPORT_JS` (Go), `BACKUP_LIST_JS`
+  (the list of backups or saved files for Restore and Load), from
+  `flag_controls`; `FLAG_STRIP_JS` and `FLAG_STRIP_UPDATE_JS` (the strip
+  shown only while flagging or pinned), from `visibility_plotter`.
+  visplot keeps the names it still uses (`_FLAG_RESPONSE_JS`,
+  `_ACTION_JS`, `_FLAG_STRIP_JS`, which `test_drawers` runs).
+- From `FlagController.build_widgets`: `undo_buttons(width)`,
+  `export_menu(options, width)` (menu, list, file box, Go),
+  `wire_flag_actions(export, buttons, comm=, msg_id=, response_args=,
+  prefix_js=)`, `strip_row(*children)`.
+- From the plotter: `add_strip_pin(strip, uid=, stylesheets=, hover=)`
+  (the 📌 at the strip's start; the strip starts hidden),
+  `watch_flag_tools(toolbars, uid)`, `strip_init_script(app_context,
+  ...)`.
+
+visplot still decides what is in the strip -- the flag reaches, the
+reason, Undo and the count -- with their help names, and keeps the
+confirmation box (`build_preview_box`: it needs the response args after
+the box exists), the "Describe pending flags" button and page, and
+`_CONFIG_JS` (filter, reaches, reason, how pending flags are shown).
+
+### Checks
+
+- Page JSON against an untouched `bf4c1d32` (whose page has the strip and
+  the menu): identical for the default page, `layout="grid"`, the Data
+  drawer open and pinned in the light theme (canonical ids), and with
+  Bokeh's own ids. The scripts and the widgets are created in the same
+  order as before.
+- In Chromium (`devel/tools/visplot_headless`, tiny MS), before and after,
+  same results: the strip hidden at start; G (Flag drawer) shows it, Esc
+  hides it; B pins it, B again unpins; Undo answers "Nothing to undo.";
+  Go (Save flags as JSON) writes "Wrote 0 operation(s)", and the two
+  files' headers are the same, key order included.
+- `test_flagging_moves.py`: 7 more tests (24 in all): `strip` imports no
+  application; visplot's names are the shared scripts and the ones it
+  no longer uses are gone; the buttons and the menu; the wiring; the
+  strip row, pin and tool watch; the init script; `FLAG_STRIP_JS` under
+  node (hidden; shown with the Flag drawer, a flag tool, the pin).

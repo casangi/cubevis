@@ -143,6 +143,16 @@ from .refresh import RefreshLevel as _RefreshLevel
 from .flag_db import FlagDB
 from .flag_controls import FlagController
 from .iteration_step import STEP_INDEX_JS
+# The flag strip (issue #55, revision 2) is the shared flagging frame's
+# (cubevis.toolbox.flagging.strip, M0c3): shown while flagging -- a Flag
+# or Unflag tool chosen on a panel, or the Flag drawer open -- or while
+# its pin is on.  visplot keeps the old name of its script (_FLAG_STRIP_JS).
+from ..flagging.strip import FLAG_STRIP_JS as _FLAG_STRIP_JS  # noqa: F401  (old name)
+from ..flagging.strip import (
+    add_strip_pin as _add_strip_pin,
+    strip_init_script as _strip_init_script,
+    watch_flag_tools as _watch_flag_tools,
+)
 # The window's shared pieces (M0a, 2026-12-16), under their old names.
 from ..window.keys import keys_js as _keys_js
 from ..window.theme import (
@@ -257,26 +267,6 @@ _VIEW_GROUPS = (
      ("uvcoverage",)),
 )
 
-
-# The flag strip (issue #55, revision 2): shown while flagging -- a Flag or
-# Unflag tool chosen on a panel, or the Flag drawer open -- or while its
-# pin is on; otherwise it is out of the way.  Args: uid, strip, pin, tools,
-# toolbars (each panel figure's: a tool is chosen when it is active_drag).
-# window.__cvFlagStripFor[uid].update() is called on each of those changes.
-_FLAG_STRIP_JS = r"""
-const update = function () {
-    const dr = (window.__cvDrawerFor || {})[uid];
-    const drawer = !!(dr && dr.state && dr.state.open === 'flag');
-    const tool = toolbars.some(tb => tb && tools.indexOf(tb.active_drag) >= 0);
-    const show = !!pin.active || drawer || tool;
-    if (strip.visible !== show) strip.visible = show;
-};
-window.__cvFlagStripFor = window.__cvFlagStripFor || {};
-window.__cvFlagStripFor[uid] = {update};
-update();
-"""
-_FLAG_STRIP_UPDATE_JS = ("const _f = (window.__cvFlagStripFor || {})[uid]; "
-                         "if (_f) setTimeout(_f.update, 0);")
 
 
 # The toolbar's chips (issue #55): the current value of each selection
@@ -9764,12 +9754,10 @@ setTimeout(function () {
         self._body_row = body
         self._toolbar_row = toolbar
         if self._flag_strip is not None:
-            self._app_context.add_init_script(
-                code=_FLAG_STRIP_JS,
-                args=dict(uid=self._hotkey_scope_id, strip=self._flag_strip,
-                          pin=self._flag_strip_pin, tools=list(self._flags.flag_tools),
-                          toolbars=[pn.figure.toolbar for pn in self._all_panels]),
-                description="flag strip")
+            _strip_init_script(self._app_context, uid=self._hotkey_scope_id,
+                               strip=self._flag_strip, pin=self._flag_strip_pin,
+                               tools=self._flags.flag_tools,
+                               toolbars=[pn.figure.toolbar for pn in self._all_panels])
         return _root_column(_css_div, toolbar, body, self._grid_readout,
                             *([self._flag_strip] if self._flag_strip is not None else []),
                             status_bar, self._flag_preview_box,
@@ -11248,30 +11236,15 @@ if (!r.ok) {
         self._flag_strip = self._flags.strip if self._enable_flagging else None
         # Revision 2 (Darrell, 2026-12-10): the strip shows only while
         # flagging (a Flag / Unflag tool chosen, or the Flag drawer open) or
-        # while pinned with its 📌 (_FLAG_STRIP_JS), recovering the room
+        # while pinned with its 📌 (flagging.strip), recovering the room
         # under the plots the rest of the time.
         self._flag_strip_pin = None
         if self._flag_strip is not None:
-            # Its pin is on the bar itself, as the drawer's is on the drawer
-            # (Darrell, 2026-12-10: one Flag tab, a pin for each part; a
-            # "Flag bar" tab at the bottom of the rail sat oddly above the
-            # bar it opened).  To bring the bar back when it is hidden:
-            # the Flag tab (the drawer open shows it), a Flag tool, or B.
-            self._flag_strip_pin = Toggle(label="\U0001f4cc", active=False, width=30, height=26,
-                                          button_type="default", stylesheets=[dark],
-                                          margin=(16, 6, 0, 6))
-            self._flag_strip_pin.js_on_change("active", CustomJS(
-                args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
-            self._flag_strip.children = ([column(self._hover(self._flag_strip_pin, "flag_strip_pin"),
-                                                 width=44, min_width=44)]
-                                         + list(self._flag_strip.children))
-            self._flag_strip.visible = False
-            # A Flag / Unflag tool chosen: each figure's toolbar's active_drag
-            # (a js_on_change on the FlagTool's own "active" breaks the page:
-            # "n.connect is not a function" in BokehJS 3.10).
-            for pn in self._all_panels:
-                pn.figure.toolbar.js_on_change("active_drag", CustomJS(
-                    args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
+            self._flag_strip_pin = _add_strip_pin(
+                self._flag_strip, uid=self._hotkey_scope_id, stylesheets=[dark],
+                hover=lambda w: self._hover(w, "flag_strip_pin"))
+            _watch_flag_tools([pn.figure.toolbar for pn in self._all_panels],
+                              self._hotkey_scope_id)
 
         # Whether a drawer is open at startup: the app preference
         # sidebar_open (issue 6) opens the Data drawer, pinned, so the

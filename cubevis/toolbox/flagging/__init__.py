@@ -25,11 +25,19 @@ Modules
     recover, list and restore backups, write with its confirmation,
     autosave in remote sessions -- as a mixin of the application's flag
     controller, with hooks for what is the application's.  M0c2.
+``strip``
+    The flag controls' frame: the flag strip under the plots
+    (``strip_row``, its pin ``add_strip_pin``, ``FLAG_STRIP_JS`` showing
+    it only while flagging or pinned), Undo / Redo / Clear, the Export /
+    commit menu's widgets and their wiring (``wire_flag_actions``), and
+    the browser side of a reply (``FLAG_RESPONSE_JS``).  M0c3.
 
-Still visplot's, to move next: the flag strip's frame (pin, Undo / Redo /
-Clear, the count, the reason, how pending flags are shown), M0c3.  The flag reaches,
-the filters and the evaluation of a drawn box stay visplot's: they are
-about visibilities.
+Still visplot's: what a flag operation addresses and how a drawn box
+becomes one (``FlagDelta``, ``flag_engine``, ``FlagController.
+build_request`` / ``evaluate``), the flag reaches, the reason box, the
+filters, how pending flags are shown (``_CONFIG_JS`` sends them with the
+reaches and filter), the confirmation box, the "Describe pending flags"
+page, and the writes themselves (``flag_commit``, ``flag_casa``).
 
 Package location
 ----------------

@@ -344,3 +344,123 @@ def test_visplot_controller_is_the_menu():
     for name in ("_export_action", "_do_commit", "export_options", "list_flag_files",
                  "load_jsonl", "autosave_path", "menu_action"):
         assert name not in vars(C), name
+
+
+# --------------------------------------------------------------------------
+# M0c3 (2026-12-17): the flag strip's frame and the menu's widgets
+# (flagging.strip)
+# --------------------------------------------------------------------------
+
+import shutil
+
+
+def test_strip_imports_no_application():
+    code = ("import sys, cubevis.toolbox.flagging, cubevis.toolbox.flagging.strip; "
+            "print(sorted(m for m in sys.modules if m.startswith('cubevis.toolbox.') and "
+            "m.split('.')[2] in ('visplot', 'calplot')))")
+    out = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True,
+                         timeout=120)
+    assert out.returncode == 0, out.stderr
+    assert out.stdout.strip() == "[]"
+
+
+def test_visplot_uses_the_shared_scripts():
+    from cubevis.toolbox.flagging import strip as S
+    from cubevis.toolbox.visplot import flag_controls as fc
+    from cubevis.toolbox.visplot import visibility_plotter as vp
+    assert fc._FLAG_RESPONSE_JS is S.FLAG_RESPONSE_JS and fc._ACTION_JS is S.ACTION_JS
+    assert vp._FLAG_STRIP_JS is S.FLAG_STRIP_JS
+    for name in ("_EXPORT_JS", "_BACKUP_LIST_JS", "_FLAG_STRIP_UPDATE_JS"):
+        assert name not in vars(fc) and name not in vars(vp), name
+
+
+def test_undo_buttons_and_export_menu():
+    from cubevis.toolbox.flagging.strip import export_menu, undo_buttons
+    b = undo_buttons(260)
+    assert [(k, w.label, w.width) for k, w in b.items()] == [
+        ("undo", "Undo", 82), ("redo", "Redo", 82), ("clear", "Clear", 82)]
+    m = export_menu([("json", "Save flags as JSON"), ("commit", "Write flags to the table")], 260)
+    assert m["sel"].value == "json" and m["sel"].options[1][1] == "Write flags to the table"
+    assert m["backups"].visible is False and m["go"].button_type == "primary"
+
+
+def test_wire_flag_actions():
+    from bokeh.models import Div
+    from cubevis.toolbox.flagging.strip import (ACTION_JS, BACKUP_LIST_JS, EXPORT_JS,
+                                                export_menu, undo_buttons,
+                                                wire_flag_actions)
+    b, m = undo_buttons(260), export_menu([("json", "JSON")], 260)
+    info = Div()
+    wire_flag_actions(m, b, comm="COMM", msg_id="ID", response_args={"info_div": info},
+                      prefix_js="/*p*/")
+    go = m["go"].js_event_callbacks["button_click"][0]
+    assert go.code == "/*p*/" + EXPORT_JS and go.args["exp_path"] is m["path"]
+    assert go.args["info_div"] is info and go.args["msg_id"] == "ID"
+    assert m["sel"].js_property_callbacks["change:value"][0].code == "/*p*/" + BACKUP_LIST_JS
+    assert "exp_path.value = exp_backups.value" in \
+        m["backups"].js_property_callbacks["change:value"][0].code
+    for key, w in b.items():
+        cb = w.js_event_callbacks["button_click"][0]
+        assert cb.code == "/*p*/" + ACTION_JS and cb.args["action"] == key
+
+
+def test_strip_row_pin_and_tools():
+    from bokeh.models import Div, InlineStyleSheet, Toolbar
+    from cubevis.toolbox.flagging.strip import (FLAG_STRIP_UPDATE_JS, add_strip_pin,
+                                                strip_row, watch_flag_tools)
+    a, b = Div(), Div()
+    s = strip_row(a, b)
+    assert s.css_classes == ["cv-flag-strip"] and s.styles["flex-wrap"] == "wrap"
+    css = InlineStyleSheet(css="")
+    wrapped = []
+    pin = add_strip_pin(s, uid="u1", stylesheets=[css],
+                        hover=lambda w: wrapped.append(w) or w)
+    assert wrapped == [pin] and pin.stylesheets == [css] and not pin.active
+    assert s.visible is False and list(s.children)[1:] == [a, b]
+    assert list(s.children)[0].children == [pin]
+    assert pin.js_property_callbacks["change:active"][0].code == FLAG_STRIP_UPDATE_JS
+    tbs = [Toolbar(), Toolbar()]
+    watch_flag_tools(tbs, "u1")
+    for tb in tbs:
+        cb = tb.js_property_callbacks["change:active_drag"][0]
+        assert cb.code == FLAG_STRIP_UPDATE_JS and cb.args == {"uid": "u1"}
+
+
+def test_strip_init_script():
+    from cubevis.toolbox.flagging.strip import FLAG_STRIP_JS, strip_init_script
+
+    class Ctx:
+        def add_init_script(self, **kw):
+            self.kw = kw
+    c = Ctx()
+    strip_init_script(c, uid="u1", strip="S", pin="P", tools=("T",), toolbars=("B",))
+    assert c.kw["code"] == FLAG_STRIP_JS and c.kw["description"] == "flag strip"
+    assert c.kw["args"] == {"uid": "u1", "strip": "S", "pin": "P", "tools": ["T"],
+                            "toolbars": ["B"]}
+
+
+@pytest.mark.skipif(shutil.which("node") is None, reason="node not on PATH")
+def test_strip_shows_while_flagging():
+    """FLAG_STRIP_JS under node: hidden; shown with the Flag drawer open,
+    a flag tool chosen, or pinned."""
+    from cubevis.toolbox.flagging.strip import FLAG_STRIP_JS
+    script = f"""
+const window = {{}};
+const strip = {{visible: false}}, pin = {{active: false}};
+const tool = {{}}, tb = {{active_drag: null}};
+const drawer = {{state: {{open: null}}}};
+window.__cvDrawerFor = {{u1: drawer}};
+new Function('window', 'uid', 'strip', 'pin', 'tools', 'toolbars', {json.dumps(FLAG_STRIP_JS)})(
+    window, 'u1', strip, pin, [tool], [tb]);
+const up = window.__cvFlagStripFor.u1.update, out = [strip.visible];
+drawer.state.open = 'flag'; up(); out.push(strip.visible);
+drawer.state.open = 'data'; up(); out.push(strip.visible);
+tb.active_drag = tool; up(); out.push(strip.visible);
+tb.active_drag = null; pin.active = true; up(); out.push(strip.visible);
+pin.active = false; up(); out.push(strip.visible);
+console.log(JSON.stringify(out));
+"""
+    r = subprocess.run([shutil.which("node"), "-e", script], capture_output=True, text=True,
+                       timeout=60)
+    assert r.returncode == 0, r.stderr
+    assert json.loads(r.stdout) == [False, True, False, True, True, False]

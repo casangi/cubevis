@@ -54,6 +54,14 @@ from typing import Any, Mapping, Optional
 from .axes import Axis
 from .flag_db import FlagDB
 from ..flagging.menu import FlagFileMenu, NOTIFY_OK, NOTIFY_WARN
+from ..flagging.strip import (
+    ACTION_JS as _ACTION_JS,
+    FLAG_RESPONSE_JS as _FLAG_RESPONSE_JS,
+    export_menu as _export_menu,
+    strip_row as _strip_row,
+    undo_buttons as _undo_buttons,
+    wire_flag_actions as _wire_flag_actions,
+)
 from .visibility_plot import _CV_SET_BUSY_JS
 from .flag_filters import FilterRegistry, FlagFilter
 from .flag_model import FlagCounts, FlagDelta, SpwKey, time_to_datetime
@@ -1119,20 +1127,12 @@ class FlagController(FlagFileMenu):
         info = Div(text=self.info_text(), width=width,
                    styles={"font-size": "11px", "color": "#8c8fa1"})
         self._widgets["info"] = info
-        btns = {k: Button(label=l, width=width // 3 - 4, button_type="default")
-                for k, l in (("undo", "Undo"), ("redo", "Redo"), ("clear", "Clear"))}
+        # Undo / Redo / Clear and the Export / commit menu are the shared
+        # flagging frame's (flagging.strip, M0c3).
+        btns = _undo_buttons(width)
         report_btn = Button(label="Describe pending flags", width=width)
-        exp_sel = Select(title="Export / commit", value="json", width=width,
-                         options=self.export_options())
-        exp_path = TextInput(title="File (optional; required to load / restore)",
-                             placeholder="default: <data name>.<kind>.<date-time>.<ext>",
-                             width=width)
-        exp_go = Button(label="Go", width=width, button_type="primary")
-        # Restore: a dropdown of the backups found next to the data, filled
-        # when "Restore" is chosen; picking one puts its path in the file
-        # box (which still accepts any typed path).
-        exp_backups = Select(title="Existing backups (newest first)", value="",
-                             options=[("", "—")], width=width, visible=False)
+        exp = _export_menu(self.export_options(), width)
+        exp_sel, exp_path, exp_go, exp_backups = exp["sel"], exp["path"], exp["go"], exp["backups"]
 
         cfg_js = CustomJS(args=dict(comm=comm, msg_id=msg_id, filt_sel=filt_sel,
                                     param_widgets=param_widgets, param_cols=param_cols,
@@ -1157,21 +1157,9 @@ class FlagController(FlagFileMenu):
                     "RadioButtonGroup": "active", "ColorPicker": "color",
                     "TextInput": "value"}[type(w).__name__]
             w.js_on_change(prop, cfg_js)
-        exp_go.js_on_click(CustomJS(args=dict(comm=comm, msg_id=msg_id, exp_sel=exp_sel,
-                                              exp_path=exp_path, exp_backups=exp_backups,
-                                              **self._response_args()),
-                                    code=_CV_SET_BUSY_JS + _FLAG_RESPONSE_JS + _EXPORT_JS))
-        exp_sel.js_on_change("value", CustomJS(
-            args=dict(comm=comm, msg_id=msg_id, exp_sel=exp_sel, exp_path=exp_path,
-                      exp_backups=exp_backups, **self._response_args()),
-            code=_CV_SET_BUSY_JS + _FLAG_RESPONSE_JS + _BACKUP_LIST_JS))
-        exp_backups.js_on_change("value", CustomJS(
-            args=dict(exp_path=exp_path, exp_backups=exp_backups),
-            code="if (exp_backups.value) exp_path.value = exp_backups.value;"))
-        for key, b in list(btns.items()):
-            b.js_on_click(CustomJS(args=dict(comm=comm, msg_id=msg_id, action=key,
-                                             **self._response_args()),
-                                   code=_CV_SET_BUSY_JS + _FLAG_RESPONSE_JS + _ACTION_JS))
+        _wire_flag_actions(exp, btns, comm=comm, msg_id=msg_id,
+                           response_args=self._response_args(),
+                           prefix_js=_CV_SET_BUSY_JS + _FLAG_RESPONSE_JS)
         report_btn.js_on_click(CustomJS(args=dict(comm=comm, msg_id=msg_id,
                                                   **self._response_args()),
                                         code=_CV_SET_BUSY_JS + _FLAG_RESPONSE_JS + _REPORT_JS))
@@ -1199,7 +1187,7 @@ class FlagController(FlagFileMenu):
                                  btn_clear=btns["clear"])
             reach_head.text = "<b>Flag reaches</b>"
             reach_head.width = 90
-            self.strip = row(
+            self.strip = _strip_row(
                 hover(row(column(reach_head, reach_note, width=200, margin=(0, 4, 0, 0)),
                           reach_bl,
                           column(ext_chan, ext_corr, margin=(14, 4, 0, 4)),
@@ -1210,11 +1198,7 @@ class FlagController(FlagFileMenu):
                 # them, so the bar is one line in a 1300 px window
                 # (Darrell, 2026-12-10: the bar took the plots' room).
                 column(hover(row(*btns.values()), "flag_undo"), info,
-                       margin=(18, 4, 0, 4)),
-                css_classes=["cv-flag-strip"],
-                styles={"flex-wrap": "wrap", "background": "var(--cv-bar-bg, #181825)",
-                        "border-top": "1px solid var(--cv-bar-border, #45475a)",
-                        "padding": "2px 6px"})
+                       margin=(18, 4, 0, 4)))
             kids = ([section] if section is not None else []) + [
                 hover(filt_sel, "flag_filter"),
                 *param_cols.values(),
@@ -1382,49 +1366,6 @@ def _accepts_proposal(fn) -> bool:
 # Browser side (no Bokeh server: responses are applied explicitly)        #
 # ---------------------------------------------------------------------- #
 
-_FLAG_RESPONSE_JS = r"""
-function cvApplyFlagResponse(resp) {
-    if (!resp) return;
-    if (resp.notify_text != null && notify_div) {
-        notify_div.text = resp.notify_text;
-        if (resp.notify_color != null)
-            notify_div.styles = {...notify_div.styles, color: resp.notify_color};
-    }
-    if (resp.status_text != null && status_div) status_div.text = resp.status_text;
-    if (resp.flag_info != null && info_div) info_div.text = resp.flag_info;
-    if (resp.preview && preview_box) {
-        preview_div.text = resp.preview.html;
-        preview_box.tags = [resp.preview.id];
-        preview_box.visible = true;
-    }
-    if (resp.preview_closed && preview_box) preview_box.visible = false;
-    // Re-render the visible panels at their current viewport: emitting the
-    // x-range 'end' change runs each figure's own pan/zoom re-render
-    // callback, and the Python side re-queries a panel whose pending-flag
-    // state changed before drawing it.
-    const idx = resp.refresh || [];
-    if (idx.length && window.__cvSetBusy) {
-        // Bridge the pan/zoom re-render's 300 ms debounce: each panel's
-        // re-render request sets busy itself only when it is actually sent,
-        // so without this hold the cursor went idle between this reply and
-        // the redraw.  Released once those requests are under way.
-        window.__cvSetBusy(true);
-        setTimeout(function() { window.__cvSetBusy(false); }, 450);
-    }
-    for (const i of idx) {
-        const r = ranges[i];
-        if (r) r.properties.end.change.emit();
-    }
-}
-"""
-
-_ACTION_JS = r"""
-window.__cvSetBusy(true);
-const payload = {action: action};
-if (preview_box && preview_box.tags && preview_box.tags.length) payload.id = preview_box.tags[0];
-comm.send(msg_id, payload, (resp) => { window.__cvSetBusy(false); cvApplyFlagResponse(resp); });
-"""
-
 _CONFIG_JS = r"""
 const name = filt_sel.value;
 for (const [n, col] of Object.entries(param_cols)) col.visible = (n === name);
@@ -1480,17 +1421,6 @@ comm.send(msg_id, {action: 'report'}, (resp) => {
     else if (notify_div) { notify_div.text = "⚠ Pop-up blocked: allow pop-ups to see the report."; }
 });
 """
-
-_EXPORT_JS = r"""
-window.__cvSetBusy(true);
-comm.send(msg_id, {action: 'export', kind: exp_sel.value, path: exp_path.value || ''},
-          (resp) => {
-              window.__cvSetBusy(false);
-              if (resp && resp.export_path != null) exp_path.value = resp.export_path;
-              cvApplyFlagResponse(resp);
-          });
-"""
-
 
 # ---------------------------------------------------------------------- #
 # Report helpers (the "Describe pending flags" page)                       #
@@ -1678,29 +1608,4 @@ def _title_with_times(d) -> str:
             return m.group(0)
         return f"TIME [{a:.3f}, {b:.3f}] ({_time_text(a, b, d.time_format).split('  ·  ')[0]})"
     return re.sub(r"TIME \[([-+0-9.eE]+), ([-+0-9.eE]+)\]", repl, text)
-
-_BACKUP_LIST_JS = r"""
-// "Restore" lists the commit backups next to the data; "Load flags from
-// JSON" lists the saved flag files (working directory and next to the
-// data, those of this data first).  Picking one fills the file box,
-// which still takes any typed path.
-const listing = {restore: ['list_backups', 'Existing backups (newest first)', '(no backups found)'],
-                 load: ['list_json', 'Flag files found (this data first, newest first)',
-                        '(no flag files found)']}[exp_sel.value];
-if (!listing) {
-    exp_backups.visible = false;
-} else {
-    window.__cvSetBusy(true);
-    exp_backups.title = listing[1];
-    comm.send(msg_id, {action: 'export', kind: listing[0], path: ''}, (resp) => {
-        window.__cvSetBusy(false);
-        const items = (resp && resp.backups) || [];
-        exp_backups.options = items.length ? items : [['', listing[2]]];
-        exp_backups.value = items.length ? items[0][0] : '';
-        if (items.length) exp_path.value = items[0][0];
-        exp_backups.visible = true;
-        cvApplyFlagResponse(resp);
-    });
-}
-"""
 

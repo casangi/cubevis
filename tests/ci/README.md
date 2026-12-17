@@ -47,6 +47,11 @@ A test is a quick test because a suite names it, not because of where it is.  To
   (`cubevis.toolbox.flagging`): `FlagDB` with another application's
   delta type, the committer interface, visplot's `FlagDB` and readers on
   them; the package imports none of visplot.
+* **calplot-grid** -- calplot C1a: a calibration table as a grid of
+  antennas (the point and line rasterizer, the reader's additions,
+  `CalGridSource`) on synthetic tables; the TL016B tables with
+  `CALTABLES`.  The browser half is
+  `tests/manual/calplot/cal_grid_browser_check.py`.
 * **syntax** (lint) -- `compileall` only.  A stricter checker can be
   another `[[lint]]` entry; JavaScript kept in Python strings is not
   checked by any of them.

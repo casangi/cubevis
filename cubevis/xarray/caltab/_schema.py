@@ -57,7 +57,7 @@ Known to be behind the discussion, and waiting for it to settle:
     for a full Jones);
   * the gain curve is read as an unknown type, not as receptor by
     polynomial coefficient;
-  * the dispersive delay, and an unknown type's parameters, have no units.
+  * an unknown type's parameters have no units.
 """
 from __future__ import annotations
 
@@ -151,9 +151,9 @@ CAL_TYPES: dict[str, CalType] = {
         Param("PHASE", "Phase offset", "rad"),
         _DELAY,
         Param("RATE", "Rate", "dimensionless"),            # s/s
-        # CASA 6.7 does not solve it in these tables (all zero), and its
-        # unit has not been checked against CASA's code: no units attribute
-        Param("DISP_DELAY", "Dispersive delay", None),
+        # CASA 6.7 does not solve it in these tables (all zero).  s^-1,
+        # i.e. Hz: phase = 2 pi D / nu (George Moellenbrock, 2026-11-18)
+        Param("DISP_DELAY", "Dispersive delay", "Hz"),
     )),
 }
 

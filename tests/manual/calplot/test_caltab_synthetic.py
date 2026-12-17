@@ -78,7 +78,7 @@ def test_shape_and_values(caltype):
     nrec = 1 if caltype == "T" else 2
     nchan = 32 if caltype == "B" else 1
     for node in dt.children.values():
-        ds = node.ds
+        ds = node.dataset
         assert dict(ds.sizes) == {S.DIRECTION: 1, S.TIME: 9, S.ANTENNA: 7, S.FREQUENCY: nchan,
                                   S.RECEPTOR: nrec}
         assert _params(ds) == [p.name for p in ct.params]
@@ -108,27 +108,27 @@ def test_shape_and_values(caltype):
 
 def test_times_scans_fields():
     dt = synthetic_caltab("G", ntime=8, nscan=4, field_names=["a", "b", "c"], interval=30.0, start=1e9)
-    t0, t1 = dt["spw_0"].ds.time.values, dt["spw_1"].ds.time.values
+    t0, t1 = dt["spw_0"].dataset.time.values, dt["spw_1"].dataset.time.values
     np.testing.assert_array_equal(t0, 1e9 + (np.arange(8) + 0.5) * 30.0)
     np.testing.assert_array_equal(t1, t0 + 1.0)                   # each window its own times
-    ds = dt["spw_0"].ds
+    ds = dt["spw_0"].dataset
     assert list(ds.scan_name.values) == ["1", "1", "2", "2", "3", "3", "4", "4"]
     assert list(ds.field_name.values) == ["a", "a", "b", "b", "c", "c", "a", "a"]
     assert (ds[S.INTERVAL] == 30.0).all()
     same = synthetic_caltab("G", ntime=8, own_times=False)
-    np.testing.assert_array_equal(same["spw_0"].ds.time.values, same["spw_1"].ds.time.values)
+    np.testing.assert_array_equal(same["spw_0"].dataset.time.values, same["spw_1"].dataset.time.values)
 
 
 def test_reference_antenna():
-    fr = synthetic_caltab("Fringe", nant=5, reference_antenna="A02", noise=0.1)["spw_0"].ds
+    fr = synthetic_caltab("Fringe", nant=5, reference_antenna="A02", noise=0.1)["spw_0"].dataset
     assert fr.attrs["reference_antenna"] == "A02" and S.REFERENCE_ANTENNA not in fr
     for v in ("CALPARAM_PHASE", "CALPARAM_DELAY", "CALPARAM_RATE", "CALPARAM_DISP_DELAY"):
         assert (fr[v].sel({S.ANTENNA: "A02"}).values == 0).all()   # exactly, noise or not
     assert (fr.CALPARAM_DELAY.sel({S.ANTENNA: "A04"}).values != 0).all()
-    assert "reference_antenna" not in synthetic_caltab("K")["spw_0"].ds.attrs     # as CASA's K
-    assert "reference_antenna" not in synthetic_caltab("G", reference_antenna=None)["spw_0"].ds.attrs
+    assert "reference_antenna" not in synthetic_caltab("K")["spw_0"].dataset.attrs     # as CASA's K
+    assert "reference_antenna" not in synthetic_caltab("G", reference_antenna=None)["spw_0"].dataset.attrs
     # one that changes half way: no attribute, a variable instead
-    ch = synthetic_caltab("G", ntime=6, reference_antenna="changing")["spw_0"].ds
+    ch = synthetic_caltab("G", ntime=6, reference_antenna="changing")["spw_0"].dataset
     assert "reference_antenna" not in ch.attrs
     ref = ch[S.REFERENCE_ANTENNA]
     assert ref.dims == (S.TIME, S.ANTENNA)
@@ -140,7 +140,7 @@ def test_reference_antenna():
 
 def test_cases_no_table_here_covers():
     # a Tsys with channels, antennas with times of their own, some flagged
-    ts = synthetic_caltab("Tsys", nchan=16, missing_fraction=0.4, flag_fraction=0.1, ntime=40)["spw_0"].ds
+    ts = synthetic_caltab("Tsys", nchan=16, missing_fraction=0.4, flag_fraction=0.1, ntime=40)["spw_0"].dataset
     assert ts.sizes[S.FREQUENCY] == 16
     absent = (ts[S.SOURCE_ROW] < 0).values
     assert 0.3 < absent.mean() < 0.5
@@ -148,34 +148,34 @@ def test_cases_no_table_here_covers():
     solved = ts[S.FLAG].values[0][~absent]
     assert 0.07 < solved.mean() < 0.13 and not np.isnan(ts.CALPARAM_TSYS.values[0][~absent]).any()
     # one receptor that is for every polarization
-    t = synthetic_caltab("T")["spw_0"].ds
+    t = synthetic_caltab("T")["spw_0"].dataset
     assert list(t[S.RECEPTOR].values) == ["all"]
     # one receptor of a two-receptor type; named receptors
     assert S.POLARIZATION_TYPE not in t.coords                   # ... and so has no type
     # one receptor of a two-receptor type; receptors whose types are known
-    k = synthetic_caltab("K", nreceptor=1, polarization_type=["R"])["spw_0"].ds
+    k = synthetic_caltab("K", nreceptor=1, polarization_type=["R"])["spw_0"].dataset
     assert list(k[S.RECEPTOR].values) == ["pol_0"] and (k[S.POLARIZATION_TYPE].values == "R").all()
-    b = synthetic_caltab("B", nant=3, polarization_type=["X", "Y"])["spw_0"].ds
+    b = synthetic_caltab("B", nant=3, polarization_type=["X", "Y"])["spw_0"].dataset
     assert list(b[S.RECEPTOR].values) == ["pol_0", "pol_1"]
     assert b[S.POLARIZATION_TYPE].values.tolist() == [["X", "Y"]] * 3
     # an array the size of ALMA
-    assert synthetic_caltab("B", nant=66)["spw_1"].ds.sizes[S.ANTENNA] == 66
-    assert list(synthetic_caltab("G", antenna_names=["BR", "FD", "HN"])["spw_0"].ds[S.ANTENNA].values) \
+    assert synthetic_caltab("B", nant=66)["spw_1"].dataset.sizes[S.ANTENNA] == 66
+    assert list(synthetic_caltab("G", antenna_names=["BR", "FD", "HN"])["spw_0"].dataset[S.ANTENNA].values) \
         == ["BR", "FD", "HN"]
     # windows that differ in channel count
     b = synthetic_caltab("B", nspw=3, nchan=[32, 16, 8])
-    assert [b[n].ds.sizes[S.FREQUENCY] for n in b.children] == [32, 16, 8]
+    assert [b[n].dataset.sizes[S.FREQUENCY] for n in b.children] == [32, 16, 8]
     with pytest.raises(ValueError):
         synthetic_caltab("B", nspw=2, nchan=[32, 16, 8])
     # unflagged values far too large, as a real Tsys has
-    out = synthetic_caltab("Tsys", outliers=3, seed=4)["spw_0"].ds
+    out = synthetic_caltab("Tsys", outliers=3, seed=4)["spw_0"].dataset
     assert (out.CALPARAM_TSYS > 5000).sum() >= 1 and not out[S.FLAG].any()
     assert list(synthetic_caltab("G", nspw=3, spw=[2]).children) == ["spw_2"]
 
 
 def test_unknown_type_is_generic():
     dt = synthetic_caltab("Zeta Jones", npar=5, nant=4)
-    ds = dt["spw_0"].ds
+    ds = dt["spw_0"].dataset
     assert dt.attrs["caltype"] == "Zeta Jones" and dt.attrs["par_type"] == "Float"
     assert ds.CALPARAM.dims == LEAD + (S.PARAMETER,) and ds.sizes[S.PARAMETER] == 5
     assert S.RECEPTOR not in ds.dims and "reference_antenna" not in ds.attrs
@@ -187,8 +187,8 @@ def test_seed_and_noise():
     kw = dict(flag_fraction=0.2, missing_fraction=0.2, noise=0.05)
     _same_tree(synthetic_caltab("G", seed=3, **kw), synthetic_caltab("G", seed=3, **kw))
     a, b = synthetic_caltab("G", seed=3, **kw), synthetic_caltab("G", seed=4, **kw)
-    assert not np.array_equal(a["spw_0"].ds[S.FLAG].values, b["spw_0"].ds[S.FLAG].values)
-    clean, noisy = synthetic_caltab("K")["spw_0"].ds, synthetic_caltab("K", noise=0.05)["spw_0"].ds
+    assert not np.array_equal(a["spw_0"].dataset[S.FLAG].values, b["spw_0"].dataset[S.FLAG].values)
+    clean, noisy = synthetic_caltab("K")["spw_0"].dataset, synthetic_caltab("K", noise=0.05)["spw_0"].dataset
     diff = (noisy.CALPARAM_DELAY - clean.CALPARAM_DELAY).values * 1e9       # ns
     assert 0.03 < diff.std() < 0.07
 
@@ -229,7 +229,7 @@ def test_write_and_read_back(tmp_path, caltype, kw):
     for key in ("type", "caltype", "casa_subtype", "par_type", "schema_draft"):
         assert back.attrs[key] == dt.attrs[key]
     _same_tree(back, dt)
-    if S.POLARIZATION_TYPE in dt["spw_0"].ds.coords:             # the types go through PolBasis
+    if S.POLARIZATION_TYPE in dt["spw_0"].dataset.coords:             # the types go through PolBasis
         assert back.attrs["pol_basis"] in ("linear", "circular")
 
 

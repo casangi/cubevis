@@ -39,7 +39,7 @@ def describe(path: str) -> None:
     dt = xr.open_datatree(path, engine="casa-caltab")        # engine= is optional
     print(f"{os.path.basename(path)}: {dt.attrs['casa_subtype']!r} -> caltype {dt.attrs['caltype']!r}, "
           f"{len(dt.children)} spectral window(s): {', '.join(dt.children)}")
-    ds = dt[next(iter(dt.children))].ds
+    ds = dt[next(iter(dt.children))].dataset
     print(f"  dims       {dict(ds.sizes)}")
     for name, var in ds.data_vars.items():
         units = f" [{var.attrs['units']}]" if "units" in var.attrs else ""
@@ -72,7 +72,7 @@ def main(argv: list[str]) -> int:
     heading("1. the table as an xarray.DataTree")
     describe(table)
     dt = xr.open_datatree(table)                             # the engine is found from the table
-    ds = dt["spw_0"].ds
+    ds = dt["spw_0"].dataset
     delay = ds.CALPARAM_DELAY.sel(antenna_name="KP", receptor_label="pol_0").squeeze()
     print(f"  KP delay, first times: {delay.values[:3]} {delay.attrs['units']}"
           f"   (reference antenna {ds.attrs['reference_antenna']}: "
@@ -94,10 +94,10 @@ def main(argv: list[str]) -> int:
     print(f"flagged {report['flagged']} solutions in {report['rows']} rows; "
           f"read back and verified: {report['verified']}")
     print(f"previous flags saved in {os.path.basename(report['backup'])}")
-    mk = open_caltab(table)["spw_1"].ds.FLAG.sel(antenna_name="MK")
+    mk = open_caltab(table)["spw_1"].dataset.FLAG.sel(antenna_name="MK")
     print(f"the table, read again: MK in spw 1 all flagged: {bool(mk.all())}")
     restore_flags(report["backup"])
-    mk = open_caltab(table)["spw_1"].ds.FLAG.sel(antenna_name="MK")
+    mk = open_caltab(table)["spw_1"].dataset.FLAG.sel(antenna_name="MK")
     print(f"after restore_flags:   MK in spw 1 flagged: {100 * float(mk.mean()):.0f} %")
 
     heading("4. solutions as flat arrays (what a plotter asks for)")

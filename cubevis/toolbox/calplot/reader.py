@@ -31,6 +31,7 @@ No Bokeh, no CASA.  xarray is imported when a table is opened.
 from __future__ import annotations
 
 import os
+import warnings
 from dataclasses import dataclass, replace
 from typing import Any, Optional, Sequence, Union
 
@@ -95,6 +96,9 @@ class CalInfo:
     nsolutions: int                    # solutions (time x antenna x channel x receptor) with a row
     nflagged: int                      # of those, flagged
     can_write_flags: bool
+    ragged: bool = False               # the antennas have their own solution times (a Tsys
+                                       # table): most of a window's times have no row for a
+                                       # given antenna, which is not a gap (see ``missing``)
 
 
 @dataclass(frozen=True, eq=False)
@@ -124,9 +128,14 @@ class CalSamples:
     fields: tuple[str, ...] = ()
     scans: tuple[str, ...] = ()
     evaluated: bool = False            # from ``evaluate``: computed, not stored
+    refant: Optional[np.ndarray] = None       # the solution's reference antenna: a number into
+                                              # ``antennas``, -1 for none or one not in the table
+    time_index: Optional[np.ndarray] = None   # the solution's time, as its place on its
+                                              # window's time axis (solutions of one time
+                                              # share it: a B table's solution intervals)
 
     _COLUMNS = ("y", "flag", "time", "frequency", "channel", "antenna", "spw", "receptor",
-                "field", "scan", "error")
+                "field", "scan", "error", "refant", "time_index")
 
     def __len__(self) -> int:
         return int(self.y.shape[0])
@@ -186,41 +195,52 @@ def _in_range(values: np.ndarray, rng: Range) -> np.ndarray:
 class CalTableReader:
     """A calibration table, as calplot uses one.  Make it with ``open``."""
 
-    def __init__(self, tree) -> None:
+    def __init__(self, tree, *, delay_unit: Optional[str] = None) -> None:
+        if delay_unit not in (None, "ns", "s"):
+            raise ValueError(f"delay_unit must be 'ns' or 's', not {delay_unit!r}")
+        self._delay_unit = delay_unit
+        self._delay_checked = delay_unit is not None
         self._tree = tree
         self._nodes = {int(n.attrs["spectral_window_id"]): n for n in tree.children.values()}
         if not self._nodes:
             raise ValueError("the calibration table has no spectral windows")
         self._info: Optional[CalInfo] = None
-        first = next(iter(self._nodes.values())).ds
+        first = next(iter(self._nodes.values())).dataset
         self._generic = S.RECEPTOR not in first.dims
         self._last = S.PARAMETER if self._generic else S.RECEPTOR
 
     # ---- opening -----------------------------------------------------------------------
 
     @classmethod
-    def open(cls, source, **kwargs) -> "CalTableReader":
+    def open(cls, source, *, delay_unit: Optional[str] = None, **kwargs) -> "CalTableReader":
         """A reader for *source*: a CASA calibration table, a tree saved to
         Zarr, or a tree already in hand (``synthetic_caltab(...)``).
+
+        *delay_unit*: what a **fringe** table's stored delays are in.
+        CASA has stored them in ns; CAS-14723 changes that to s, and a
+        table does not yet say which it holds.  ``None`` (default) takes
+        ns and warns when the delays look 10^9 too small for that (below
+        1e-15 s); ``"s"`` reads a table written after the change.  K
+        tables are not affected.
 
         *kwargs* go to the opener (``spw=``, ``polarization_type=`` for a
         CASA table).
         """
         if hasattr(source, "children") and hasattr(source, "attrs"):         # a DataTree
-            return cls(source)
+            return cls(source, delay_unit=delay_unit)
         import xarray as xr
         from ...xarray import _arcae_util as au
         from ...xarray.caltab import open_caltab
         path = os.path.abspath(os.path.expanduser(str(source)))
         if au.is_table(path):
-            return cls(open_caltab(path, **kwargs))                  # NotACalTable if it is another kind
+            return cls(open_caltab(path, **kwargs), delay_unit=delay_unit)   # NotACalTable if another kind
         if os.path.isdir(path) and (os.path.exists(os.path.join(path, "zarr.json"))
                                     or os.path.exists(os.path.join(path, ".zgroup"))):
             tree = xr.open_datatree(path, engine="zarr").load()
             if tree.attrs.get("type") != S.TREE_TYPE:
                 raise ValueError(f"{path}: a Zarr store, but not a calibration set")
             tree.attrs["source"], tree.attrs["source_format"] = path, "zarr"
-            return cls(tree)
+            return cls(tree, delay_unit=delay_unit)
         raise ValueError(f"{path}: not a CASA calibration table or a calibration set in Zarr")
 
     def to_datatree(self):
@@ -234,14 +254,14 @@ class CalTableReader:
         """Every value of a per-time coordinate, over the windows, in order of first use."""
         seen: dict[str, None] = {}
         for s in sorted(self._nodes):
-            ds = self._nodes[s].ds
+            ds = self._nodes[s].dataset
             times = (ds[S.SOURCE_ROW] >= 0).any(S.ANTENNA).values
             for v in ds[coord].values[times]:
                 seen.setdefault(str(v))
         return tuple(seen)
 
     def _quantities(self) -> tuple[QuantityInfo, ...]:
-        ds = next(iter(self._nodes.values())).ds
+        ds = next(iter(self._nodes.values())).dataset
         out: list[QuantityInfo] = []
         # the type's own order of parameters, not the store's (Zarr gives them back sorted)
         known = S.CAL_TYPES.get(str(self._tree.attrs.get("casa_subtype", "")))
@@ -276,9 +296,10 @@ class CalTableReader:
         tree = self._tree
         antennas: dict[str, None] = {}
         spws, t_lo, t_hi, nsol, nflag = [], np.inf, -np.inf, 0, 0
+        slots = rows = 0
         refs: set[Optional[str]] = set()
         for s in sorted(self._nodes):
-            ds = self._nodes[s].ds
+            ds = self._nodes[s].dataset
             for a in ds[S.ANTENNA].values:
                 antennas.setdefault(str(a))
             freq = ds[S.FREQUENCY].values
@@ -288,13 +309,14 @@ class CalTableReader:
                                 (float(freq[0]), float(freq[-1])), width, int(ds.sizes[S.TIME])))
             t_lo, t_hi = min(t_lo, float(ds[S.TIME].values.min())), max(t_hi, float(ds[S.TIME].values.max()))
             solved = (ds[S.SOURCE_ROW] >= 0).values
+            slots, rows = slots + solved.size, rows + int(solved.sum())
             flag = ds[S.FLAG].values[0][solved]
             nsol, nflag = nsol + int(flag.size), nflag + int(flag.sum())
             if S.REFERENCE_ANTENNA in ds:
                 refs.add("varies")
             else:
                 refs.add(ds.attrs.get("reference_antenna"))
-        first = next(iter(self._nodes.values())).ds
+        first = next(iter(self._nodes.values())).dataset
         last = first[self._last].values
         polarization: tuple[str, ...] = ()
         if S.POLARIZATION_TYPE in first.coords:
@@ -314,7 +336,11 @@ class CalTableReader:
             time_range=(t_lo, t_hi), reference_antenna=reference,
             quantities=self._quantities(), evaluations=_EVALUATIONS.get(caltype, ()),
             nsolutions=nsol, nflagged=nflag,
-            can_write_flags=fmt in COMMITTERS and os.path.isdir(source))
+            can_write_flags=fmt in COMMITTERS and os.path.isdir(source),
+            # a window's times are the union of every antenna's: when fewer
+            # than two thirds of (time, antenna) have a row, the antennas
+            # keep their own times (VLBA Tsys: about half)
+            ragged=bool(slots) and rows < 2 * slots / 3)
         return self._info
 
     # ---- selection ------------------------------------------------------------------------
@@ -346,7 +372,7 @@ class CalTableReader:
             raise ValueError(f"no scan {[v for v in scans if v not in info.scans]}; "
                              f"there are: {', '.join(info.scans)}")
         for s in (spw_ids if wanted is None else wanted):
-            ds = self._nodes[s].ds
+            ds = self._nodes[s].dataset
             t = _in_range(ds[S.TIME].values, sel.time)
             if fields is not None:
                 t &= np.isin(ds.field_name.values.astype(str), fields)
@@ -373,10 +399,22 @@ class CalTableReader:
         raise ValueError(f"no quantity {name!r} in a {self.info().caltype} table; there are: "
                          f"{', '.join(q.name for q in self.info().quantities)}")
 
+    def _refants(self, ds, ti, ai) -> np.ndarray:
+        """Each solution's reference antenna, as a number into the
+        table's antennas (-1: none)."""
+        names = self.info().antennas
+        if S.REFERENCE_ANTENNA in ds:
+            per = ds[S.REFERENCE_ANTENNA].values[ti, ai].astype(str)
+            lut = {n: i for i, n in enumerate(names)}
+            return np.array([lut.get(v, -1) for v in per], dtype=np.int64)
+        ref = ds.attrs.get("reference_antenna")
+        return np.full(ti.size, names.index(ref) if ref in names else -1, dtype=np.int64)
+
     def _columns(self, s: int, ds, idx, a_number) -> dict[str, np.ndarray]:
         info = self.info()
         ti, ai, ci, ri = idx
         return {
+            "refant": self._refants(ds, ti, ai), "time_index": ti.astype(np.int64),
             "time": ds[S.TIME].values[ti], "frequency": ds[S.FREQUENCY].values[ci],
             "channel": ci.astype(np.int64), "antenna": a_number[ai].astype(np.int64),
             "spw": np.full(ti.size, s, dtype=np.int64), "receptor": ri.astype(np.int64),
@@ -401,7 +439,8 @@ class CalTableReader:
             field=cat("field", np.int64), scan=cat("scan", np.int64),
             error=cat("error") if has_error else None,
             antennas=info.antennas, receptors=info.receptors, fields=info.fields, scans=info.scans,
-            evaluated=evaluated)
+            evaluated=evaluated, refant=cat("refant", np.int64),
+            time_index=cat("time_index", np.int64))
 
     def read(self, quantity: str, *, antenna: Names = None, spw: Names = None, field: Names = None,
              scan: Names = None, receptor: Names = None, time: Range = None, channel: Range = None,
@@ -451,8 +490,48 @@ class CalTableReader:
                 else:
                     part["y"] = values.astype(np.float64)
                     part["error"] = ds[f"{S.ERROR_PREFIX}_{q.parameter}"].values[0][idx].astype(np.float64)
+                    if q.parameter == "DELAY" and self.info().caltype == "Fringe":
+                        f = self._fringe_delay_factor()
+                        part["y"], part["error"] = part["y"] * f, part["error"] * f
             parts.append(part)
         return self._samples(q, parts)
+
+    def _fringe_delay_factor(self) -> float:
+        """What a fringe table's delays as read are multiplied by:
+        1, or 10^9 for ``delay_unit="s"`` (the schema took them as ns).
+        With no ``delay_unit``, warns once if they look stored in s."""
+        if self._delay_unit == "s":
+            return 1e9
+        if not self._delay_checked:
+            self._delay_checked = True
+            vals = []
+            for ds in (n.dataset for n in self._nodes.values()):
+                v = ds[f"{S.PARAM_PREFIX}_DELAY"].values[0]
+                ok = (ds[S.SOURCE_ROW] >= 0).values[:, :, None, None] & ~ds[S.FLAG].values[0] & (v != 0)
+                vals.append(np.abs(v[ok]))
+            vals = np.concatenate(vals) if vals else np.zeros(0)
+            if vals.size and np.median(vals) < 1e-15:
+                warnings.warn(f"{self.info().source}: the fringe delays are below 1e-15 s, as if "
+                              "the table stored them in s (CAS-14723) where ns was taken; open "
+                              "it with delay_unit='s' if so", stacklevel=3)
+        return 1.0
+
+    def missing(self, *, spw: Names = None) -> dict[str, int]:
+        """How many of each antenna's solution times have no row: for
+        each antenna, the times of its windows at which some antenna was
+        solved but it was not.  A gap in a table where every antenna is
+        solved together (G, B); in a ``ragged`` one (Tsys), mostly the
+        other antennas' own times."""
+        info = self.info()
+        out = {a: 0 for a in info.antennas}
+        ids = [w.id for w in info.spws] if spw is None else [int(v) for v in _as_list(spw)]
+        for s in ids:
+            ds = self._nodes[s].dataset
+            solved = (ds[S.SOURCE_ROW] >= 0).values
+            times = solved.any(axis=1)
+            for k, a in enumerate(ds[S.ANTENNA].values.astype(str)):
+                out[a] += int((times & ~solved[:, k]).sum())
+        return out
 
     # ---- evaluation ---------------------------------------------------------------------------
 
@@ -582,10 +661,10 @@ class CalTableReader:
         for s, node in self._nodes.items():
             if s not in fresh._nodes:
                 continue
-            new = fresh._nodes[s].ds[S.FLAG]
-            if new.shape != node.ds[S.FLAG].shape:
+            new = fresh._nodes[s].dataset[S.FLAG]
+            if new.shape != node.dataset[S.FLAG].shape:
                 raise ValueError(f"{info.source} has changed since it was read; open it again")
-            changed += int((new.values != node.ds[S.FLAG].values).sum())
+            changed += int((new.values != node.dataset[S.FLAG].values).sum())
             node[S.FLAG].data[...] = new.values
         self._info = None
         return changed

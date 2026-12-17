@@ -431,6 +431,12 @@ _AXIS_PREFIXES = (
 )
 
 
+#: units given no prefix: not SI-prefixable, or already chosen with one --
+#: a delay is shown in ns, as AIPS, plotms and the VLBI literature do, and
+#: "mns" for 0.8 ns would be nonsense (calplot, 2026-12-17)
+_NO_PREFIX = ("deg", "rad", "h", "K", "ns")
+
+
 def si_prefix(lo: float, hi: float, unit: str) -> tuple[float, str]:
     """Divisor and prefixed unit for an axis spanning ``[lo, hi]``.
 
@@ -450,7 +456,7 @@ def si_prefix(lo: float, hi: float, unit: str) -> tuple[float, str]:
     from 0 to 372e9 is labelled GHz rather than being dragged to no
     prefix by its zero end.
     """
-    if not unit or "/" in unit or unit in ("deg", "rad", "h", "K"):
+    if not unit or "/" in unit or unit in _NO_PREFIX:
         return 1.0, unit
     mag = max(abs(lo), abs(hi))
     if not math.isfinite(mag) or mag == 0.0:
@@ -491,7 +497,7 @@ def si_scale(value: float, unit: str) -> tuple[float, str]:
     like ``"km/s"`` from a value in m/s (correct) but ``"kdeg"`` from
     degrees (not).
     """
-    if not unit or "/" in unit or unit in ("deg", "rad", "h", "K"):
+    if not unit or "/" in unit or unit in _NO_PREFIX:
         return value, unit
     if value == 0 or not math.isfinite(value):
         return value, unit

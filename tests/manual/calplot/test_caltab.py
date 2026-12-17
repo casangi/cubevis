@@ -220,7 +220,7 @@ def test_shape(path):
     assert len(dt.children) >= 1
     rows = 0
     for name, node in dt.children.items():
-        ds = node.ds
+        ds = node.dataset
         assert name == f"spw_{ds.attrs['spectral_window_id']}"
         assert ds.attrs["type"] == S.DATASET_TYPE
         assert ds.sizes[S.DIRECTION] == 1
@@ -284,7 +284,7 @@ def test_parity_with_casatools(path):
     assert sorted(int(n[4:]) for n in dt.children) == sorted(set(col["SPECTRAL_WINDOW_ID"].tolist()))
     seen = 0
     for node in dt.children.values():
-        ds = node.ds
+        ds = node.dataset
         s = ds.attrs["spectral_window_id"]
         np.testing.assert_array_equal(ds.frequency.values, chan_freq[s])
         assert ds.frequency.attrs["channel_width"]["data"] == abs(chan_width[s][0])
@@ -365,12 +365,12 @@ def test_truth():
     for name in g.children:
         squeeze = (S.DIRECTION, S.FREQUENCY)
         # G: amplitudes, averaged over the solutions
-        gds = g[name].ds
+        gds = g[name].dataset
         amp = np.abs(gds.CALPARAM_GAIN.where(~gds.FLAG)).mean(S.TIME).squeeze().values
         assert np.abs(amp - truth["amp"]).max() < 0.005
         # K and Fringe: delays in ns, each against the truth and against the other
-        expected = _expected_delay_ns(truth, b[name].ds.frequency.values)
-        kds, fds = k[name].ds, fr[name].ds
+        expected = _expected_delay_ns(truth, b[name].dataset.frequency.values)
+        kds, fds = k[name].dataset, fr[name].dataset
         assert kds.CALPARAM_DELAY.attrs["units"] == "s" and fds.CALPARAM_DELAY.attrs["units"] == "s"
         kd = kds.CALPARAM_DELAY.squeeze(squeeze).values * 1e9     # (time, antenna, receptor), in ns
         fd = fds.CALPARAM_DELAY.squeeze(squeeze).values * 1e9
@@ -398,7 +398,7 @@ def test_one_receptor_table():
     dt = _sim("sim.T")
     assert dt.attrs["caltype"] == "T" and dt.attrs["casa_subtype"] == "T Jones"
     for node in dt.children.values():
-        ds = node.ds
+        ds = node.dataset
         assert ds.sizes[S.RECEPTOR] == 1 and list(ds[S.RECEPTOR].values) == ["all"]
         assert ds.CALPARAM_GAIN.dims == LEAD + (S.RECEPTOR,) and np.iscomplexobj(ds.CALPARAM_GAIN.values)
         assert "reference_antenna" in ds.attrs
@@ -409,7 +409,7 @@ def test_tsys_units_and_first_value():
     truth = np.load(os.path.join(SIM, "truth.npz"))
     ts = _sim("sim.tsys")
     for i, name in enumerate(sorted(ts.children)):
-        ds = ts[name].ds
+        ds = ts[name].dataset
         assert ds.CALPARAM_TSYS.attrs["units"] == "K"
         first = ds.CALPARAM_TSYS.isel({S.TIME: 0, S.ANTENNA: 0}).squeeze().values
         np.testing.assert_allclose(first, truth["tsys_base"][0, i], rtol=1e-6)   # sin(0) = 0 there
@@ -429,7 +429,7 @@ def test_real_types():
     for name, (caltype, params) in want.items():
         dt = xr.open_datatree(os.path.join(REAL, name), engine="casa-caltab")
         assert dt.attrs["caltype"] == caltype and len(dt.children) == 4
-        ds = dt["spw_0"].ds
+        ds = dt["spw_0"].dataset
         assert [v for v in ds.data_vars if v.startswith(S.PARAM_PREFIX)] == params
         assert list(ds.antenna_name.values) == ["BR", "FD", "HN", "KP", "LA", "MK", "NL", "OV", "PT", "SC"]
         assert list(ds[S.RECEPTOR].values) == ["pol_0", "pol_1"]   # PolBasis is "unknown"
@@ -439,7 +439,7 @@ def test_real_types():
 def test_real_gain_curve_is_generic():
     """EPowerCurve is not in the schema table: its 16 values stay as they are."""
     dt = xr.open_datatree(os.path.join(REAL, "tl016b.gc"), engine="casa-caltab")
-    ds = dt["spw_0"].ds
+    ds = dt["spw_0"].dataset
     assert dt.attrs["caltype"] == "EPowerCurve"
     assert ds.CALPARAM.dims == LEAD + (S.PARAMETER,) and ds.sizes[S.PARAMETER] == 16
     assert list(ds[S.PARAMETER].values) == list(range(16))
@@ -449,18 +449,18 @@ def test_real_gain_curve_is_generic():
 @need_real
 def test_real_times_differ_by_spw_and_tsys_is_ragged():
     gff = xr.open_datatree(os.path.join(REAL, "tl016b.gff"), engine="casa-caltab")
-    times = [gff[n].ds.time.values for n in sorted(gff.children)]
+    times = [gff[n].dataset.time.values for n in sorted(gff.children)]
     assert all(len(t) == 58 for t in times)
     assert len(np.unique(np.concatenate(times))) == 217           # each SPW has its own
-    assert all((gff[n].ds[S.SOURCE_ROW] >= 0).all() for n in gff.children)   # dense within one
+    assert all((gff[n].dataset[S.SOURCE_ROW] >= 0).all() for n in gff.children)   # dense within one
     tsys = xr.open_datatree(os.path.join(REAL, "tl016b.tsys"), engine="casa-caltab")
-    ds = tsys["spw_0"].ds
+    ds = tsys["spw_0"].dataset
     assert ds.sizes[S.TIME] == 1181
     present = (ds[S.SOURCE_ROW] >= 0).values
     assert present.sum() == 5664 and not present.all()            # antennas at their own times
     flag = ds[S.FLAG].values[0, :, :, 0, :]
     assert flag[~present].all()                                   # no solution reads as flagged
-    solved = np.concatenate([tsys[n].ds[S.FLAG].values[0, :, :, 0, :][(tsys[n].ds[S.SOURCE_ROW] >= 0).values]
+    solved = np.concatenate([tsys[n].dataset[S.FLAG].values[0, :, :, 0, :][(tsys[n].dataset[S.SOURCE_ROW] >= 0).values]
                              for n in tsys.children])
     assert solved.shape == (22656, 2)
     assert 0.03 < solved.mean() < 0.06                            # 4.2 % of the real solutions are flagged
@@ -468,11 +468,12 @@ def test_real_times_differ_by_spw_and_tsys_is_ragged():
 
 @need_real
 def test_real_fringe_reference_is_zero():
-    ds = xr.open_datatree(os.path.join(REAL, "tl016b.gff"), engine="casa-caltab")["spw_1"].ds
+    ds = xr.open_datatree(os.path.join(REAL, "tl016b.gff"), engine="casa-caltab")["spw_1"].dataset
     assert ds.attrs["reference_antenna"] == "FD"
     for v in ("CALPARAM_PHASE", "CALPARAM_DELAY", "CALPARAM_RATE", "CALPARAM_DISP_DELAY"):
         assert (ds[v].sel({S.ANTENNA: "FD"}).values == 0).all()
-    assert "units" not in ds.CALPARAM_DISP_DELAY.attrs            # not established: not claimed
+    # s^-1 (George, 2026-11-18): phase = 2 pi D / nu
+    assert ds.CALPARAM_DISP_DELAY.attrs["units"] == "Hz"
 
 
 # --- arguments, and the other ways in ------------------------------------------------
@@ -485,21 +486,21 @@ def test_arguments():
     with pytest.raises(ValueError):
         open_caltab(path, spw=[7])
     rl = open_caltab(path, polarization_type=["R", "L"])        # a caller who knows what they are
-    ds = rl["spw_0"].ds
+    ds = rl["spw_0"].dataset
     assert list(ds[S.RECEPTOR].values) == ["pol_0", "pol_1"]     # the labels stay positional
     assert ds[S.POLARIZATION_TYPE].dims == (S.ANTENNA, S.RECEPTOR)
     assert (ds[S.POLARIZATION_TYPE].values == ["R", "L"]).all()
     assert ds.CALPARAM_GAIN.where(ds[S.POLARIZATION_TYPE] == "L").notnull().sum() \
         == ds.CALPARAM_GAIN.sel({S.RECEPTOR: "pol_1"}).notnull().sum() > 0      # select by what it is
     assert (xr.open_datatree(path, engine="casa-caltab", polarization_type=["X", "Y"])["spw_1"]
-            .ds[S.POLARIZATION_TYPE].values[0].tolist()) == ["X", "Y"]
+            .dataset[S.POLARIZATION_TYPE].values[0].tolist()) == ["X", "Y"]
     ds = xr.open_dataset(path, engine="casa-caltab", group="spw_1")
     assert ds.attrs["spectral_window_id"] == 1 and ds.attrs["type"] == S.DATASET_TYPE
     assert ds.attrs["source"] == one.attrs["source"]             # the table's attributes come along
     with pytest.raises(ValueError):
         xr.open_dataset(path, engine="casa-caltab")              # two windows: which?
     dropped = xr.open_datatree(path, engine="casa-caltab", drop_variables=[S.SNR])
-    assert S.SNR not in dropped["spw_0"].ds
+    assert S.SNR not in dropped["spw_0"].dataset
     assert CaltabBackendEntrypoint().guess_can_open(path)
     assert not CaltabBackendEntrypoint().guess_can_open(os.path.join(path, "ANTENNA"))
 
@@ -528,7 +529,7 @@ def test_unknown_subtype_is_passed_through(tmp_path):
     known, odd = open_caltab(src), open_caltab(dst)
     assert odd.attrs["caltype"] == "Zeta Jones" and odd.attrs["casa_subtype"] == "Zeta Jones"
     for name in known.children:
-        k, o = known[name].ds, odd[name].ds
+        k, o = known[name].dataset, odd[name].dataset
         assert "CALPARAM_GAIN" not in o
         assert o.CALPARAM.dims == LEAD + (S.PARAMETER,) and o.sizes[S.PARAMETER] == 2
         np.testing.assert_array_equal(o.CALPARAM.values, k.CALPARAM_GAIN.values)
@@ -557,8 +558,8 @@ def test_channel_counts_may_differ_by_spw(tmp_path):
     tb.putcell("CHAN_FREQ", 1, freq); tb.putcell("NUM_CHAN", 1, 16)
     tb.close()
     dt = open_caltab(dst)
-    assert dt["spw_0"].ds.sizes[S.FREQUENCY] == 32 and dt["spw_1"].ds.sizes[S.FREQUENCY] == 16
-    ds = dt["spw_1"].ds
+    assert dt["spw_0"].dataset.sizes[S.FREQUENCY] == 32 and dt["spw_1"].dataset.sizes[S.FREQUENCY] == 16
+    ds = dt["spw_1"].dataset
     np.testing.assert_array_equal(ds.frequency.values, freq)
     src = ds[S.SOURCE_ROW].values
     for ti, ai in zip(*np.nonzero(src >= 0)):

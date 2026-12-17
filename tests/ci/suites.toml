@@ -191,3 +191,14 @@ pytest = ["tests/manual/calplot/test_caltab.py", "tests/manual/calplot/test_calt
           "tests/manual/calplot/test_caltab_flags.py", "tests/manual/calplot/test_calplot_reader.py"]
 args = ["-q"]
 requires = ["xarray", "arcae"]
+
+[[suite]]
+name = "calplot-grid"
+# calplot C1a: a calibration table as a grid of antennas -- the point and
+# line rasterizer (gridplot.points), the reader's additions (reference
+# antenna and time per solution, missing solutions, the fringe delay's
+# unit) and CalGridSource, on synthetic tables; the TL016B tables need
+# CALTABLES.  The browser half: tests/manual/calplot/cal_grid_browser_check.py
+pytest = ["tests/manual/gridplot/test_points.py", "tests/manual/calplot/test_cal_grid.py"]
+args = ["-q"]
+requires = ["xarray", "arcae"]

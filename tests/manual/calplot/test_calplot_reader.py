@@ -78,7 +78,7 @@ def test_info():
     assert info.fields == ("a", "b") and info.scans == ("1", "2", "3", "4")
     assert info.reference_antenna == "A02"
     assert [(q.name, q.units) for q in info.quantities] == [
-        ("phase", "rad"), ("delay", "s"), ("rate", ""), ("disp_delay", ""), ("snr", "")]
+        ("phase", "rad"), ("delay", "s"), ("rate", ""), ("disp_delay", "Hz"), ("snr", "")]
     assert info.polarization == ()                                   # the table does not say
     assert info.evaluations == ()
     assert info.nsolutions == 3 * 8 * 5 * 2 and 0.15 < info.nflagged / info.nsolutions < 0.35

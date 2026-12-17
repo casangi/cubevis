@@ -84,7 +84,7 @@ import xarray as xr
 import cubevis.xarray.caltab                          # only needed if cubevis is not pip-installed
 
 dt = xr.open_datatree("tl016b.gff")                   # engine="casa-caltab" is found from the table
-ds = dt["spw_0"].ds
+ds = dt["spw_0"].dataset
 ds.CALPARAM_DELAY.sel(antenna_name="KP")              # seconds: see its "units"
 
 dt = xr.open_datatree("tl016b.gff", polarization_type=["R", "L"])     # if you know what the receptors are

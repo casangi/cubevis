@@ -122,7 +122,7 @@ def test_flag_and_unflag(tmp_path):
 
     back = open_caltab(path)                                     # the table now says what the tree says
     for name in dt.children:
-        np.testing.assert_array_equal(back[name].ds[S.FLAG].values, dt[name].ds[S.FLAG].values)
+        np.testing.assert_array_equal(back[name].dataset[S.FLAG].values, dt[name].dataset[S.FLAG].values)
     after = _flags(path)
     changed = sum(int((after[r] != before[r]).sum()) for r in before)
     assert changed == report["written"]
@@ -150,9 +150,9 @@ def test_backup_and_restore(tmp_path):
     r = restore_flags(second["backup"])
     assert r["verified"] and r["restored_rows"] == second["rows"]
     now = open_caltab(path)
-    np.testing.assert_array_equal(now["spw_1"].ds[S.FLAG].values, as_read["spw_1"].ds[S.FLAG].values)
-    assert as_read["spw_1"].ds[S.FLAG].any()                     # (there was something to put back)
-    assert now["spw_0"].ds[S.FLAG].sel({S.ANTENNA: "A02"}).all()     # the first commit stays
+    np.testing.assert_array_equal(now["spw_1"].dataset[S.FLAG].values, as_read["spw_1"].dataset[S.FLAG].values)
+    assert as_read["spw_1"].dataset[S.FLAG].any()                     # (there was something to put back)
+    assert now["spw_0"].dataset[S.FLAG].sel({S.ANTENNA: "A02"}).all()     # the first commit stays
     restore_flags(first["backup"])
     after = _flags(path)
     assert all((after[k] == original[k]).all() for k in original)    # and now it is as it began
@@ -181,7 +181,7 @@ def test_one_flag_per_receptor(tmp_path):
     path = write_caltab(raw, str(tmp_path / "t.cal"))
     dt = open_caltab(path)
     flag = dt["spw_0"]["FLAG"]
-    src = dt["spw_0"].ds[S.SOURCE_ROW].values
+    src = dt["spw_0"].dataset[S.SOURCE_ROW].values
     where = {int(src[t, a]): (t, a) for t in range(src.shape[0]) for a in range(src.shape[1])}
     assert flag.values[0][where[0]][0].tolist() == [True, False]     # any of the four
     assert commit_flags(dt)["written"] == 0                      # partly flagged, untouched: not written
@@ -205,14 +205,14 @@ def test_unknown_type_flags_each_parameter(tmp_path):
     dt["spw_0"]["FLAG"][0, 1, 2, 0, 3] = True
     report = commit_flags(dt)
     assert report["written"] == 1 and report["flagged"] == 1
-    row = int(dt["spw_0"].ds[S.SOURCE_ROW].values[1, 2])
+    row = int(dt["spw_0"].dataset[S.SOURCE_ROW].values[1, 2])
     assert _flags(path)[row][0].tolist() == [False, False, False, True, False]
 
 
 def test_no_solution_is_not_written(tmp_path):
     """Unflagging where there is no solution has nothing to write."""
     path, dt = _table(tmp_path, "Tsys", ntime=20, missing_fraction=0.4, flag_fraction=0.1, seed=5)
-    ds = dt["spw_0"].ds
+    ds = dt["spw_0"].dataset
     absent = (ds[S.SOURCE_ROW] < 0).values
     assert absent.any()
     solved_flagged = int(ds[S.FLAG].values[0][~absent].sum())
@@ -220,7 +220,7 @@ def test_no_solution_is_not_written(tmp_path):
     report = commit_flags(dt)
     assert report["no_solution"] == int(absent.sum()) * 2        # two receptors each
     assert report["unflagged"] == solved_flagged == report["written"] and report["verified"]
-    back = open_caltab(path)["spw_0"].ds
+    back = open_caltab(path)["spw_0"].dataset
     assert back[S.FLAG].values[0][absent].all()                  # still flagged, as every reader has them
     assert not back[S.FLAG].values[0][~absent].any()
 
@@ -231,7 +231,7 @@ def test_a_window_stored_in_decreasing_frequency(tmp_path):
     raw = synthetic_raw("B", nant=2, ntime=1, nspw=1, nchan=8, decreasing_frequency=True)
     path = write_caltab(raw, str(tmp_path / "t.cal"))
     dt = open_caltab(path)
-    ds = dt["spw_0"].ds
+    ds = dt["spw_0"].dataset
     assert ds.attrs[S.CHANNEL_ORDER] == S.REVERSED and np.all(np.diff(ds.frequency.values) > 0)
     lowest, highest = float(ds.frequency[0]), float(ds.frequency[-1])
     dt["spw_0"]["FLAG"].loc[{S.ANTENNA: "A01", S.FREQUENCY: lowest}] = True
@@ -241,7 +241,7 @@ def test_a_window_stored_in_decreasing_frequency(tmp_path):
     stored = _flags(path)[row]                                   # (chan, par), in the table's order
     assert raw.cells[0].chan_freq[-1] == lowest and raw.cells[0].chan_freq[0] == highest
     assert stored[-1].all() and not stored[:-1].any()            # the table's last channel is the lowest
-    np.testing.assert_array_equal(open_caltab(path)["spw_0"].ds[S.FLAG].values, dt["spw_0"].ds[S.FLAG].values)
+    np.testing.assert_array_equal(open_caltab(path)["spw_0"].dataset[S.FLAG].values, dt["spw_0"].dataset[S.FLAG].values)
     restore_flags(report["backup"])
     assert not any(v.any() for v in _flags(path).values())
 
@@ -279,7 +279,7 @@ def test_which_store(tmp_path):
     dt["spw_0"]["FLAG"].loc[{S.ANTENNA: "A07"}] = True
     report = commit_flags(dt, path)
     assert report["path"] == path and report["flagged"] == 24 and report["verified"]
-    assert open_caltab(path)["spw_0"].ds[S.FLAG].sel({S.ANTENNA: "A07"}).all()
+    assert open_caltab(path)["spw_0"].dataset[S.FLAG].sel({S.ANTENNA: "A07"}).all()
     # the committer is chosen by where the tree came from
     assert set(COMMITTERS) == {"casa-caltab"}
     zarr_like = open_caltab(path)
@@ -333,12 +333,12 @@ def test_real_table_flagged_and_restored(tmp_path, src):
     original = _casa_columns(tb, path)
     dt = open_caltab(path)
     name = sorted(dt.children)[-1]
-    ds = dt[name].ds
+    ds = dt[name].dataset
     old = ds[S.FLAG].values.copy()
     dt[name]["FLAG"].loc[{S.ANTENNA: ds[S.ANTENNA].values[1]}] = True
     dt[name]["FLAG"].loc[{S.ANTENNA: ds[S.ANTENNA].values[-1]}] = False
     solved = (ds[S.SOURCE_ROW] >= 0).values
-    new = dt[name].ds[S.FLAG].values
+    new = dt[name].dataset[S.FLAG].values
     changed_cells = (new != old)[0][solved]                      # (solution, chan, last)
     report = commit_flags(dt)
     assert report["verified"] and report["flagged"] + report["unflagged"] == int(changed_cells.sum())
@@ -354,7 +354,7 @@ def test_real_table_flagged_and_restored(tmp_path, src):
     differ = {r for r in range(len(original["FLAG"])) if not np.array_equal(now["FLAG"][r], original["FLAG"][r])}
     assert differ == touched and len(differ) == report["rows"]
     again = open_caltab(path)                                    # and the tree read back is the tree committed
-    np.testing.assert_array_equal(again[name].ds[S.FLAG].values[0][solved], new[0][solved])
+    np.testing.assert_array_equal(again[name].dataset[S.FLAG].values[0][solved], new[0][solved])
 
     restore_flags(report["backup"])
     back = _casa_columns(tb, path)
@@ -377,7 +377,7 @@ def test_applycal_honors_a_flag_written_here(tmp_path):
     shutil.copytree(os.path.join(sim, "sim.ms"), ms)
     shutil.copytree(os.path.join(sim, "sim.G"), table)
     dt = open_caltab(table)
-    antenna = str(dt["spw_0"].ds[S.ANTENNA].values[3])
+    antenna = str(dt["spw_0"].dataset[S.ANTENNA].values[3])
     dt["spw_0"]["FLAG"].loc[{S.ANTENNA: antenna}] = True         # antenna 3, window 0, every time
     assert commit_flags(dt)["verified"]
 

@@ -156,6 +156,14 @@ env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
 requires = ["xradio", "arcae", "xarray_ms"]
 after = "tiny-ms"
 
+[[suite]]
+name = "window"
+# the window pieces visplot and calplot share (cubevis.toolbox.window, M0a):
+# the old module names are the moved modules, visplot holds each moved
+# constant under its old name, and the package imports none of visplot
+pytest = ["tests/manual/window"]
+args = ["-q"]
+
 [[lint]]
 name = "syntax"
 # Lenient on purpose: only what cannot run.  A stricter checker can be

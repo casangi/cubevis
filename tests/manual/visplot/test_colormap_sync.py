@@ -253,7 +253,11 @@ class TestWiring:
     def test_page_wide_no_autofill_installed(self):
         src = self._src("plotter")
         assert "self._install_no_autofill()" in src
-        assert "addEventListener('pointerdown', mark, true)" in src
+        # The page-wide JavaScript moved to cubevis.toolbox.window.page (M0a,
+        # 2026-12-16); visplot uses it under its old name.
+        from cubevis.toolbox.window.page import NO_AUTOFILL_PAGE_JS
+        assert "addEventListener('pointerdown', mark, true)" in NO_AUTOFILL_PAGE_JS
+        assert "_NO_AUTOFILL_PAGE_JS" in src
 
 
 # --------------------------------------------------------------------------

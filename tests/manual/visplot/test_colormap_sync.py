@@ -248,12 +248,20 @@ class TestWiring:
     def test_equation_label_colored_through_styles(self):
         src = self._src("plotter")
         assert "<span style='color:#a6adc8;font-size:11px'>" not in src
-        assert "cmap_text_divs" in src and "_step('cmap equation labels'" in src
+        assert "cmap_text_divs" in src
+        # The theme switch's restyle moved to cubevis.toolbox.window.theme
+        # (M0b4, 2026-12-16).
+        from cubevis.toolbox.window import theme
+        assert "_step('cmap equation labels'" in theme.THEME_RESTYLE_JS
 
     def test_page_wide_no_autofill_installed(self):
         src = self._src("plotter")
         assert "self._install_no_autofill()" in src
-        assert "addEventListener('pointerdown', mark, true)" in src
+        # The page-wide JavaScript moved to cubevis.toolbox.window.page (M0a,
+        # 2026-12-16); visplot uses it under its old name.
+        from cubevis.toolbox.window.page import NO_AUTOFILL_PAGE_JS
+        assert "addEventListener('pointerdown', mark, true)" in NO_AUTOFILL_PAGE_JS
+        assert "_NO_AUTOFILL_PAGE_JS" in src
 
 
 # --------------------------------------------------------------------------

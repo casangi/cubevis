@@ -143,6 +143,69 @@ from .refresh import RefreshLevel as _RefreshLevel
 from .flag_db import FlagDB
 from .flag_controls import FlagController
 from .iteration_step import STEP_INDEX_JS
+# The flag strip (issue #55, revision 2) is the shared flagging frame's
+# (cubevis.toolbox.flagging.strip, M0c3): shown while flagging -- a Flag
+# or Unflag tool chosen on a panel, or the Flag drawer open -- or while
+# its pin is on.  visplot keeps the old name of its script (_FLAG_STRIP_JS).
+from ..flagging.strip import FLAG_STRIP_JS as _FLAG_STRIP_JS  # noqa: F401  (old name)
+from ..flagging.strip import (
+    add_strip_pin as _add_strip_pin,
+    strip_init_script as _strip_init_script,
+    watch_flag_tools as _watch_flag_tools,
+)
+# The window's shared pieces (M0a, 2026-12-16), under their old names.
+from ..window.keys import keys_js as _keys_js
+from ..window.theme import (
+    DARK_TABLE_CSS as _DARK_TABLE_CSS,
+    LIGHT_TABLE_CSS as _LIGHT_TABLE_CSS,
+    DARK_WIDGET_CSS as _DARK_WIDGET_CSS,
+    LIGHT_WIDGET_CSS as _LIGHT_WIDGET_CSS,
+    DARK_TABS_CSS as _DARK_TABS_CSS,
+    LIGHT_TABS_CSS as _LIGHT_TABS_CSS,
+    THEME_RESTYLE_JS as _THEME_RESTYLE_JS,
+)
+from ..window.drawers import Drawers as _Drawers
+from ..window.drawers import (
+    RAIL_WIDTH as _RAIL_WIDTH,
+    DRAWER_FLOAT_STYLES as _DRAWER_FLOAT_STYLES,
+    RAIL_BTN_CSS as _RAIL_BTN_CSS,
+    DRAWER_JS as _DRAWER_JS,
+    DRAWER_CALL_JS as _DRAWER_CALL_JS,
+)
+from ..window.view_menu import (
+    VIEW_MENU_JS as _VIEW_MENU_JS,
+)
+from ..window.toolbar import step_chips as _step_chips
+from ..window.toolbar import toolbar_row as _toolbar_row
+from ..window.toolbar import (
+    chips_js as _chips_js,
+    CHIPS_LATER_JS as _STEP_SUMMARY_LATER_JS,
+    CHIP_CSS as _CHIP_CSS,  # noqa: F401  (old name; now used by window.toolbar)
+    ICON_BTN_CSS as _ICON_BTN_CSS,
+    GEAR_ICON_SVG as _GEAR_ICON_SVG,
+    GEAR_ICON_DATA_URI as _GEAR_ICON_DATA_URI,
+)
+from ..window.status import StatusArea as _StatusArea
+from ..window.status import (
+    STATUS_HEIGHT as _STATUS_HEIGHT,
+    HINT_ALERT_ROW_PX as _HINT_ALERT_ROW_PX,
+    SHOW_HINT_JS as _SHOW_HINT_JS,
+    NOTIFY_CHANGED_JS as _NOTIFY_CHANGED_JS,
+    HIDE_HINT_JS as _HIDE_HINT_JS,
+    STATUS_TEXT_CUE_JS as _STATUS_TEXT_CUE_JS,
+)
+from ..window.page import (
+    PAGE_BACKGROUND_JS as _PAGE_BACKGROUND_JS,
+    page_css_div as _page_css_div,
+    body_row as _body_row,
+    root_column as _root_column,
+    on_document_ready as _on_document_ready,
+    MORE_BELOW_JS as _MORE_BELOW_JS,
+    VIEW_GUARD_JS as _VIEW_GUARD_JS,
+    CONNECTION_STATUS_JS as _CONNECTION_STATUS_JS,
+    TEXT_INPUT_VIEW_GUARD_JS as _TEXT_INPUT_VIEW_GUARD_JS,
+    NO_AUTOFILL_PAGE_JS as _NO_AUTOFILL_PAGE_JS,
+)
 from .info_panel import (
     build_info_selectors, wire_info_display, apply_info_defaults,
 )
@@ -181,32 +244,6 @@ them, so the headings stayed dark-blue on a light sidebar and read as
 disabled.  Named so the restyle callback can swap them.
 """
 
-_DARK_TABLE_CSS = """
-:host { --bk-table-bg: #1e1e2e; --bk-table-fg: #cdd6f4;
-        --bk-table-hdr: #313244; --bk-table-line: #45475a;
-        --bk-table-sel: #313244; }
-.slick-header-columns, .slick-header-column {
-    background: var(--bk-table-hdr) !important;
-    color: var(--bk-table-fg) !important;
-    border-color: var(--bk-table-line) !important; }
-.slick-viewport, .grid-canvas, .slick-row, .slick-cell {
-    background: var(--bk-table-bg) !important;
-    color: var(--bk-table-fg) !important;
-    border-color: var(--bk-table-line) !important; }
-.slick-row.odd .slick-cell { background: #181825 !important; }
-.slick-row.active .slick-cell, .slick-row.selected .slick-cell {
-    background: var(--bk-table-sel) !important; }
-"""
-"""DataTable is SlickGrid, so a generic widget stylesheet never reaches it.
-
-Bokeh renders DataTable through SlickGrid's own DOM inside a shadow root,
-and none of the `.bk-input`-style rules that theme a Select or TextInput
-apply.  The table therefore stayed light-on-white in dark mode while
-every other sidebar widget followed the theme.
-"""
-
-_LIGHT_TABLE_CSS = ""
-"""Empty: SlickGrid's own defaults are already a light theme."""
 
 _SIDEBAR_WIDTH     = 260
 _SPW_ROW_H        = 24    # SPW table row height (px)
@@ -214,35 +251,7 @@ _SPW_HDR_H        = 28    # SPW table header height (px)
 _SPW_MAX_ROWS     = 10    # rows shown before the table scrolls
 _SIDEBAR_WIDTH_COL = 268    # column width including padding
 
-# The drawers and their rail (issue #55, 2026-12-10).  _RAIL_WIDTH is the
-# rail down the left edge; an unpinned drawer floats just right of it.
-_RAIL_WIDTH = 30
 _DRAWER_TITLES = {"data": "Data", "view": "View", "flag": "Flag"}
-_DRAWER_FLOAT_STYLES = {
-    "position": "absolute", "top": "0px", "left": f"{_RAIL_WIDTH}px",
-    "height": "100%", "z-index": "30",
-    "box-shadow": "6px 0 14px rgba(0,0,0,0.45)",
-}
-# Vertical labels on the rail's buttons.
-_RAIL_BTN_CSS = """
-.bk-btn {
-    writing-mode: vertical-rl; transform: rotate(180deg);
-    padding: 6px 0; font-size: 13px; font-weight: 600; letter-spacing: 0.04em;
-    width: 100%; height: 100%;
-}
-/* The same in both themes (Darrell, 2026-12-10): pale blue tabs, the open
-   drawer's tab a strong blue.  Pale enough to read as tabs on the dark
-   rail, blue enough not to vanish on the light one. */
-.bk-btn-default {
-    background: #d6e4fb !important; color: #1e3a8a !important;
-    border-color: #a5c0ec !important;
-}
-.bk-btn-default:hover { background: #bcd3f8 !important; }
-.bk-btn-primary, .bk-btn-primary:hover {
-    background: #2563eb !important; color: #ffffff !important;
-    border-color: #1d4ed8 !important;
-}
-"""
 
 # The View drawer's groups (issue #55, after visplot_layout_proposal.md
 # §3.3): what each group of views is for.  A preset in no group goes
@@ -258,135 +267,12 @@ _VIEW_GROUPS = (
      ("uvcoverage",)),
 )
 
-# The View menu (issue #55, revision 2): a pop-up under the toolbar's View
-# button, toggled by it; closes on a pick, Esc or a click elsewhere.  Recent
-# views first (this session, newest first, at most _RECENT), then the groups.
-# Args: uid, btns {name: preset button}, labels {name: label}, groups
-# [[title, [names]]], menu_btn.  window.__cvViewMenuFor[uid]: toggle(),
-# close(), chosen(name) (called by every preset button), recent().
-_VIEW_MENU_JS = r"""
-const RECENT = 5;
-const recent = [];
-let box = null;
-const close = () => { if (box) { box.remove(); box = null; } };
-const press = (name) => {
-    close();
-    const b = btns[name];
-    if (b) for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
-};
-const item = (name) => {
-    const d = document.createElement('div');
-    d.textContent = labels[name] || name;
-    d.style.cssText = 'padding:3px 14px 3px 18px;cursor:pointer;white-space:nowrap';
-    d.addEventListener('mouseenter', () => { d.style.background = '#45475a'; });
-    d.addEventListener('mouseleave', () => { d.style.background = ''; });
-    d.addEventListener('click', (e) => { e.stopPropagation(); press(name); });
-    return d;
-};
-const head = (t) => {
-    const d = document.createElement('div');
-    d.textContent = t;
-    d.style.cssText = 'padding:6px 10px 2px 10px;color:#a6adc8;font-size:11px;white-space:nowrap';
-    return d;
-};
-const open = () => {
-    close();
-    box = document.createElement('div');
-    box.className = 'cv-view-menu';
-    let x = 300, y = 40;
-    try {
-        const v = Bokeh.index.find_one_by_id(menu_btn.id);
-        if (v && v.el) { const r = v.el.getBoundingClientRect(); x = r.left; y = r.bottom + 2; }
-    } catch (e) {}
-    box.style.cssText = 'position:fixed;left:' + x + 'px;top:' + y + 'px;z-index:2147482400;' +
-        'background:#1e1e2e;color:#cdd6f4;border:1px solid #45475a;border-radius:6px;' +
-        'box-shadow:0 6px 18px rgba(0,0,0,0.45);font:13px system-ui,sans-serif;padding:2px 0 6px 0;' +
-        'max-height:80vh;overflow-y:auto';
-    if (recent.length) {
-        box.appendChild(head('Recent'));
-        for (const n of recent) box.appendChild(item(n));
-    }
-    for (const [t, names] of groups) {
-        box.appendChild(head(t));
-        for (const n of names) box.appendChild(item(n));
-    }
-    box.addEventListener('click', (e) => e.stopPropagation());
-    document.body.appendChild(box);
-};
-const toggle = () => { if (box) close(); else open(); };
-const chosen = (name) => {
-    const i = recent.indexOf(name);
-    if (i >= 0) recent.splice(i, 1);
-    recent.unshift(name);
-    if (recent.length > RECENT) recent.length = RECENT;
-    menu_btn.label = 'View: ' + (labels[name] || name) + ' ▾';
-};
-window.__cvViewMenuFor = window.__cvViewMenuFor || {};
-window.__cvViewMenuFor[uid] = {toggle, close, chosen, recent: () => recent.slice()};
-// A click anywhere else, or Esc, closes it.  The View button's own click
-// toggles it; a pointerdown on the button must not close it first.
-document.addEventListener('pointerdown', (e) => {
-    if (!box) return;
-    const path = e.composedPath ? e.composedPath() : [e.target];
-    if (path.indexOf(box) >= 0) return;
-    let onBtn = false;
-    try {
-        const v = Bokeh.index.find_one_by_id(menu_btn.id);
-        onBtn = !!(v && v.el && path.indexOf(v.el) >= 0);
-    } catch (err) {}
-    if (!onBtn) close();
-}, true);
-document.addEventListener('keydown', (e) => { if (e.key === 'Escape' && box) { close(); } }, true);
-"""
 
-# The flag strip (issue #55, revision 2): shown while flagging -- a Flag or
-# Unflag tool chosen on a panel, or the Flag drawer open -- or while its
-# pin is on; otherwise it is out of the way.  Args: uid, strip, pin, tools,
-# toolbars (each panel figure's: a tool is chosen when it is active_drag).
-# window.__cvFlagStripFor[uid].update() is called on each of those changes.
-_FLAG_STRIP_JS = r"""
-const update = function () {
-    const dr = (window.__cvDrawerFor || {})[uid];
-    const drawer = !!(dr && dr.state && dr.state.open === 'flag');
-    const tool = toolbars.some(tb => tb && tools.indexOf(tb.active_drag) >= 0);
-    const show = !!pin.active || drawer || tool;
-    if (strip.visible !== show) strip.visible = show;
-};
-window.__cvFlagStripFor = window.__cvFlagStripFor || {};
-window.__cvFlagStripFor[uid] = {update};
-update();
-"""
-_FLAG_STRIP_UPDATE_JS = ("const _f = (window.__cvFlagStripFor || {})[uid]; "
-                         "if (_f) setTimeout(_f.update, 0);")
-
-_CHIP_CSS = """
-.cv-chip { font-size: 12px; color: var(--cv-chip-c, #a6adc8); white-space: nowrap; cursor: pointer; }
-.cv-chip b { color: var(--cv-chip-b, #cdd6f4); font-weight: 600; display: inline-block; max-width: 100px;
-             overflow: hidden; text-overflow: ellipsis; vertical-align: bottom; }
-.cv-chip:hover b { text-decoration: underline; }
-"""
 
 # The toolbar's chips (issue #55): the current value of each selection
-# axis.  Args: chips, field_sel, spw_src, corr_cbg, scan_inp, ant_src,
-# bl_src.  A chip opens the Data drawer when clicked.
-_STEP_SUMMARY_JS = r"""
-window.__cvStepSummary = function () {
-const esc = (t) => String(t).replace(/[&<>"]/g, (c) => ({'&':'&amp;','<':'&lt;','>':'&gt;','"':'&quot;'}[c]));
-const pick = (src, col) => {
-    const names = (src.data[col] || []);
-    const idx = src.selected.indices || [];
-    const n = names.length;
-    // Mid-iteration: the current row (iteration_subset.py, the ▶ in the table).
-    const cur = (src.data['iter_cur'] || []).indexOf(1);
-    if (cur >= 0) {
-        const v = String(names[cur]);
-        return {short: '\u25b6 ' + v, full: v + ' (stepping; ticked: ' + (idx.length || 'all') + ')'};
-    }
-    if (!idx.length || idx.length === n) return {short: 'all', full: 'all ' + n};
-    if (idx.length === 1) { const v = String(names[idx[0]]); return {short: v, full: v}; }
-    const list = idx.map(i => String(names[i]));
-    return {short: idx.length + ' of ' + n, full: list.join(', ')};
-};
+# axis, in the shared frame (window/toolbar.py, chips_js).  Args beyond
+# the frame's: field_sel, spw_src, corr_cbg, scan_inp, ant_src, bl_src.
+_STEP_VALUES_JS = r"""
 let fieldLabel = field_sel.value;
 for (const o of (field_sel.options || [])) {
     if (Array.isArray(o) && String(o[0]) === String(field_sel.value)) { fieldLabel = o[1]; break; }
@@ -403,21 +289,8 @@ const vals = {
     antenna: pick(ant_src, 'name'),
     baseline: pick(bl_src, 'name'),
 };
-for (const k in chips) {
-    const c = chips[k]; if (!c || !vals[k]) continue;
-    const name = (c.tags && c.tags[0]) || k;
-    c.text = "<span class='cv-chip' title='" + esc(name + ': ' + vals[k].full + ' (click: Data drawer)') +
-             "' onclick=\"(window.__cvDrawerFor || {})['" + uid + "'] && window.__cvDrawerFor['" + uid +
-             "'].open('data', {keep: true})\">" +
-             esc(name) + " <b>" + esc(vals[k].short) + "</b></span>";
-}
-};
-window.__cvStepSummary();
 """
-# On a change of a selection widget, or a step: refresh the chips once the
-# change has settled (the steppers' own callbacks run asynchronously).
-_STEP_SUMMARY_LATER_JS = (
-    "setTimeout(function () { if (window.__cvStepSummary) window.__cvStepSummary(); }, 60);")
+_STEP_SUMMARY_JS = _chips_js(_STEP_VALUES_JS)
 
 # The keys (issue #55): (key, what it does), in the order the key sheet
 # lists them.  _HOTKEYS_JS acts on them; this table is only for the sheet
@@ -437,75 +310,12 @@ _HOTKEYS = (
     ("?", "help for the control under the pointer; else this list"),
 )
 
-# Installed once per page.  Args: plot_btn, layout_rbg, steps {axis:
-# [prev, next] or null}, undo, redo, reach_bl, owns_window, keys.  Keys
-# are ignored while typing (inputs, selects, the tables' cells), with
-# Ctrl / Cmd / Alt held, and -- in a notebook, where visplot shares the
-# page -- unless the pointer is over visplot.
-_HOTKEYS_JS = r"""
-window.__cvKeys = window.__cvKeys || {};
-if (!window.__cvKeys[uid]) {
-    window.__cvKeys[uid] = true;
-    let inside = owns_window;
-    const isOurs = (e) => {
-        const path = e.composedPath ? e.composedPath() : [e.target];
-        return path.some(el => el && el.classList && el.classList.contains('cv-root-' + uid));
-    };
-    if (!owns_window) {
-        document.addEventListener('mouseover', (e) => { inside = isOurs(e); }, true);
-    }
-    const typing = (e) => {
-        const path = e.composedPath ? e.composedPath() : [e.target];
-        for (const el of path) {
-            if (!el || !el.tagName) continue;
-            const t = el.tagName;
-            if (t === 'INPUT' || t === 'TEXTAREA' || t === 'SELECT' || el.isContentEditable) return true;
-            if (el.classList && (el.classList.contains('slick-cell') || el.classList.contains('slick-viewport'))) return true;
-        }
-        return false;
-    };
-    const press = (b) => {
-        if (!b || b.disabled) return false;
-        for (const cb of (b.js_event_callbacks['button_click'] || [])) cb.execute(b);
-        return true;
-    };
-    const step = (axis, d) => {
-        const p = steps[axis];
-        return p ? press(p[d < 0 ? 0 : 1]) : false;
-    };
-    const sheetId = '__cv_key_sheet';
-    const hideSheet = () => { const el = document.getElementById(sheetId); if (el) el.remove(); };
-    const showSheet = () => {
-        if (document.getElementById(sheetId)) { hideSheet(); return; }
-        const o = document.createElement('div');
-        o.id = sheetId;
-        o.style.cssText = 'position:fixed;inset:0;z-index:2147482500;display:flex;align-items:center;' +
-            'justify-content:center;background:rgba(17,17,27,0.55);font:13px system-ui,sans-serif';
-        const box = document.createElement('div');
-        box.style.cssText = 'background:#1e1e2e;color:#cdd6f4;border:1px solid #45475a;border-radius:10px;' +
-            'padding:14px 20px;box-shadow:0 10px 30px rgba(0,0,0,0.45);min-width:26rem';
-        let h = '<div style="font-size:15px;font-weight:600;margin-bottom:8px">visplot keys</div><table>';
-        for (const [k, what] of keys)
-            h += '<tr><td style="padding:2px 14px 2px 0;white-space:nowrap;font-family:monospace;color:#f9e2af">' +
-                 k + '</td><td>' + what + '</td></tr>';
-        h += '</table><div style="margin-top:8px;color:#a6adc8;font-size:11px">Any key or click closes this.</div>';
-        box.innerHTML = h;
-        o.appendChild(box);
-        o.addEventListener('click', hideSheet);
-        document.body.appendChild(o);
-    };
-    document.addEventListener('keydown', (e) => {
-        if (document.getElementById(sheetId)) { hideSheet(); e.preventDefault(); return; }
-        if (e.ctrlKey || e.metaKey || e.altKey) return;
-        if (!inside || typing(e)) return;
-        // '?' with a control's help under the pointer was handled by the
-        // help key (help_text.py), which runs first and prevents default.
-        if (e.key === '?') { setTimeout(() => { if (!e.defaultPrevented) showSheet(); }, 0); return; }
-        if (e.defaultPrevented || e.repeat && e.key === 'Enter') return;
-        let done = false;
-        const dr = (window.__cvDrawerFor || {})[uid];
-        const st = dr ? dr.state : {};
-        switch (e.key) {
+# visplot's keys, in the shared frame (window/keys.py): stepping (its
+# helper), Plot, undo / redo, reach, layout, drawers, flag bar.  Args
+# beyond the frame's: plot_btn, layout_rbg, steps {axis: [prev, next] or
+# null}, undo, redo, reach_bl, flag_bar.
+_HOTKEY_STEP_JS = '    const step = (axis, d) => {\n        const p = steps[axis];\n        return p ? press(p[d < 0 ? 0 : 1]) : false;\n    };\n'
+_HOTKEY_CASES_JS = r"""
         case 'ArrowLeft':  done = step(e.shiftKey ? 'antenna' : 'baseline', -1); break;
         case 'ArrowRight': done = step(e.shiftKey ? 'antenna' : 'baseline', 1); break;
         case '[': done = step('spw', -1); break;
@@ -537,117 +347,9 @@ if (!window.__cvKeys[uid]) {
         case 'v': case 'V': if (dr) { dr.open('view'); done = true; } break;
         case 'g': case 'G': if (dr) { dr.open('flag'); done = true; } break;
         case 'b': case 'B': if (flag_bar) { flag_bar.active = !flag_bar.active; done = true; } break;
-        case 'Escape':
-            if (dr && st.open && !st.pinned) { dr.open(null); done = true; }
-            break;
-        }
-        if (done) { e.preventDefault(); e.stopPropagation(); }
-    }, true);
-}
 """
+_HOTKEYS_JS = _keys_js(_HOTKEY_CASES_JS, helpers=_HOTKEY_STEP_JS, title="visplot keys")
 
-# window.__cvDrawer(name, opts) opens drawer *name* ('data', 'view', 'flag')
-# or, with null, closes the one open; a click on the open one's rail button
-# closes it (unless opts.keep).  window.__cvDrawerPin(on) docks the drawer
-# beside the plots or floats it over them.  Installed once per page (an
-# init script); args: sidebar, drawers, rail, title, pin, titles,
-# float_styles, start, pinned.
-_DRAWER_JS = r"""
-const st = {open: start || null, pinned: !!pinned};
-const applyPin = function () {
-    // Each floating style is overwritten, not deleted: Bokeh leaves a
-    // style that is dropped from .styles on the element, so a pinned
-    // drawer stayed absolute and covered the plots (Darrell, 2026-12-10).
-    const docked = {position: 'relative', top: 'auto', left: 'auto',
-                    height: 'auto', 'z-index': 'auto', 'box-shadow': 'none'};
-    const s = Object.assign({}, sidebar.styles);
-    for (const k in float_styles) s[k] = st.pinned ? (docked[k] || 'initial') : float_styles[k];
-    sidebar.styles = s;
-    // The plots' "fit" height and the more-below chips follow.
-    setTimeout(function () { try { window.dispatchEvent(new Event('resize')); } catch (e) {} }, 50);
-};
-const open = function (name, opts) {
-    opts = opts || {};
-    if (name && st.open === name && !opts.keep) name = null;
-    if (name && !drawers[name]) return;
-    st.open = name || null;
-    for (const k in drawers) drawers[k].visible = (k === st.open);
-    for (const k in rail) rail[k].button_type = (k === st.open) ? 'primary' : 'default';
-    if (st.open) title.text = titles[st.open] || '';
-    sidebar.visible = !!st.open;
-    applyPin();
-    const _f = (window.__cvFlagStripFor || {})[uid];
-    if (_f) _f.update();
-};
-const setPin = function (on) {
-    st.pinned = !!on;
-    if (pin.active !== st.pinned) pin.active = st.pinned;
-    applyPin();
-};
-// Per plotter (uid): a notebook can show several visplots on one page.
-// The window-wide names are the last plotter's, for a page with one.
-window.__cvDrawerFor = window.__cvDrawerFor || {};
-window.__cvDrawerFor[uid] = {open: open, pin: setPin, state: st};
-window.__cvDrawer = open;
-window.__cvDrawerPin = setPin;
-window.__cvDrawerState = st;
-"""
-# What a rail button, the header's Pin / close, a chip and the grid's gear
-# run: this plotter's drawers.  Args: uid (and name / cb_obj as used).
-_DRAWER_CALL_JS = "const _d = (window.__cvDrawerFor || {})[uid]; if (_d) "
-# Height of the status / help area at the bottom of the window: five lines
-# of help text at 12 px.  Fixed, so showing help never moves anything.
-_STATUS_HEIGHT     = 96
-
-# Showing and hiding status-area help (2026-11-18).  Help takes the
-# status row's place -- except that a warning (a notify message with ⚠,
-# e.g. "Scan: '2-15' ..." from Plot or from Return in the Scan box) stays
-# on its own line above the help, which then gets the rest of the area.
-# Before, any hover hid the warning, so it could be seen only with the
-# pointer on the edge of a control.  Args: hint, status_row, status_div,
-# notify_div, and optionally all_hints (the others to hide).
-_HINT_ALERT_ROW_PX = 26
-_SHOW_HINT_JS = f"""
-if (typeof all_hints !== 'undefined' && all_hints)
-    for (const h of all_hints) {{ if (h !== hint) h.visible = false; }}
-const _alert = !!(notify_div && /\u26a0/.test(notify_div.text || ''));
-if (status_div) status_div.visible = !_alert;
-status_row.visible = _alert;
-// With the summary hidden, the warning has the row: start it at the left,
-// beside the sidebar, rather than at the far right edge.
-if (notify_div) notify_div.styles = Object.assign({{}}, notify_div.styles,
-    {{'text-align': _alert ? 'left' : 'right'}});
-hint.styles = Object.assign({{}}, hint.styles,
-    {{'max-height': (_alert ? {_STATUS_HEIGHT - _HINT_ALERT_ROW_PX} : {_STATUS_HEIGHT}) + 'px'}});
-hint.visible = true;
-// Its \u24d8 when it has an entry (help_text.CUE_JS, installed at load).
-if (window.__cvHelpCue) window.__cvHelpCue(hint);
-"""
-# The notify text changed (a Plot reply, Return in the Scan box) while a
-# help is showing: lay the status area out again, so a new warning
-# appears above the help at once and a cleared one gives the help back
-# its room.  Args: all_hints, status_row, status_div; cb_obj the notify Div.
-_NOTIFY_CHANGED_JS = f"""
-const _shown = all_hints.find(h => h.visible);
-if (!_shown) return;
-const _alert = /\u26a0/.test(cb_obj.text || '');
-status_div.visible = !_alert;
-status_row.visible = _alert;
-cb_obj.styles = Object.assign({{}}, cb_obj.styles, {{'text-align': _alert ? 'left' : 'right'}});
-_shown.styles = Object.assign({{}}, _shown.styles,
-    {{'max-height': (_alert ? {_STATUS_HEIGHT - _HINT_ALERT_ROW_PX} : {_STATUS_HEIGHT}) + 'px'}});
-if (window.__cvHelpCue) window.__cvHelpCue(_shown);
-"""
-_HIDE_HINT_JS = """
-hint.visible = false;
-if (notify_div) notify_div.styles = Object.assign({}, notify_div.styles, {'text-align': 'right'});
-if (status_div) status_div.visible = true;
-status_row.visible = true;
-if (window.__cvHelpCue) { window.__cvHelpCue(hint); window.__cvHelpCue(notify_div); window.__cvHelpCue(status_div); }
-"""
-# A status-row text changed (a Plot reply, a check in the browser, the
-# flagging code): its \u24d8 if the new text carries a help marker.
-_STATUS_TEXT_CUE_JS = "if (window.__cvHelpCue) window.__cvHelpCue(cb_obj);"
 
 # Status-area help with fixed text: name -> HTML, created as
 # ``self._hint_<name>`` in _build_status_bar and attached with _hover().
@@ -1271,85 +973,6 @@ _SCATTER_Y_OPTIONS  = [("AMPLITUDE", "Amplitude"),
 # Dark-mode CSS applied to all sidebar input widgets via InlineStyleSheet.
 # Overrides Bokeh's default light component styles so widgets blend with
 # the #1e1e2e sidebar background.
-_MORE_BELOW_JS = r"""
-(function () {
-  function findArea(root) {
-    const hit = root.querySelector && root.querySelector('.cv-plot-area');
-    if (hit) return hit;
-    const all = root.querySelectorAll ? root.querySelectorAll('*') : [];
-    for (const el of all) {
-      if (el.shadowRoot) { const f = findArea(el.shadowRoot); if (f) return f; }
-    }
-    return null;
-  }
-  let area = null, chip = null, chipR = null;
-  // "More to the right" (2026-10-14): plots wider than the window
-  // (column_width) scroll sideways inside the plot area, and on a Mac the
-  // scrollbar stays hidden until used, so the right-hand plot just looked
-  // cut off.  Same style, pinned to the area's right edge.
-  function ensureChipR() {
-    if (chipR) return chipR;
-    chipR = document.createElement('div');
-    chipR.textContent = 'more to the right \u25B8';
-    Object.assign(chipR.style, {
-      position: 'fixed', zIndex: 50, padding: '2px 12px', borderRadius: '10px',
-      font: '12px system-ui, sans-serif', cursor: 'pointer', display: 'none',
-      background: 'rgba(137,180,250,0.92)', color: '#11111b',
-      boxShadow: '0 1px 6px rgba(0,0,0,0.45)', transform: 'translateY(-50%)'});
-    chipR.title = 'The plots are wider than the window: click to scroll right';
-    chipR.addEventListener('click', () => {
-      if (area) area.scrollTo({left: area.scrollWidth, behavior: 'smooth'});
-    });
-    document.body.appendChild(chipR);
-    return chipR;
-  }
-  function ensureChip() {
-    if (chip) return chip;
-    chip = document.createElement('div');
-    chip.textContent = '\u25BE more below \u2014 color bars / info';
-    Object.assign(chip.style, {
-      position: 'fixed', zIndex: 50, padding: '2px 12px', borderRadius: '10px',
-      font: '12px system-ui, sans-serif', cursor: 'pointer', display: 'none',
-      background: 'rgba(137,180,250,0.92)', color: '#11111b',
-      boxShadow: '0 1px 6px rgba(0,0,0,0.45)', transform: 'translateX(-50%)'});
-    chip.title = 'The plot area scrolls: click to show what is below';
-    chip.addEventListener('click', () => {
-      if (area) area.scrollTo({top: area.scrollHeight, behavior: 'smooth'});
-    });
-    document.body.appendChild(chip);
-    return chip;
-  }
-  function update() {
-    if (!area || !area.isConnected) {
-      area = findArea(document);
-      if (area) area.addEventListener('scroll', update, {passive: true});
-    }
-    if (!area) return;
-    const c = ensureChip();
-    const hidden = area.scrollHeight - area.clientHeight - area.scrollTop;
-    const r = area.getBoundingClientRect();
-    if (hidden > 8 && r.height > 0) {
-      c.style.left = (r.left + r.width / 2) + 'px';
-      c.style.top = (r.bottom - 26) + 'px';
-      c.style.display = 'block';
-    } else {
-      c.style.display = 'none';
-    }
-    const cr = ensureChipR();
-    const hiddenR = area.scrollWidth - area.clientWidth - area.scrollLeft;
-    if (hiddenR > 8 && r.width > 0) {
-      cr.style.left = '';
-      cr.style.right = (window.innerWidth - (r.left + area.clientWidth) + 8) + 'px';
-      cr.style.top = (r.top + Math.min(r.height, area.clientHeight) / 2) + 'px';
-      cr.style.display = 'block';
-    } else {
-      cr.style.display = 'none';
-    }
-  }
-  window.addEventListener('resize', update);
-  setInterval(update, 700);   // content (color bars, info items) changes size
-})();
-"""
 
 
 def _grid_sizes(sizes, nrows, ncols) -> dict:
@@ -1510,140 +1133,6 @@ _SIZES_JS = r"""
 """
 
 
-_DARK_WIDGET_CSS = """
-:host { --bokeh-base-font: system-ui, sans-serif; }
-/* Plain text in a Div that carries this sheet (notes such as "Changes
-   apply when you press Plot", "None ticked = all antennas").  Without
-   a rule it stays the browser default -- black on the dark sidebar
-   (2026-10-06).  The light sheet sets its own. */
-.bk-clearfix { color: #a6adc8; }
-.bk-input {
-    background:   #313244 !important;
-    color:        #cdd6f4 !important;
-    border-color: #45475a !important;
-}
-select.bk-input option {
-    background: #313244;
-    color:      #cdd6f4;
-}
-.bk-input-group label,
-.bk-label,
-label {
-    color: #cdd6f4 !important;
-}
-.bk-btn {
-    background: #313244 !important;
-    color:      #cdd6f4 !important;
-    border-color: #45475a !important;
-}
-.bk-btn:hover {
-    background: #45475a !important;
-}
-/* The blanket .bk-btn rule above is !important, so it also flattened the
-   selected button of every RadioButtonGroup (Raster/Scatter, colorize
-   mode, ...) to the same color as its unselected neighbours -- no way to
-   tell which mode was active.  More specific, so it wins. */
-.bk-btn.bk-active, .bk-btn.bk-active:hover {
-    background:   #89b4fa !important;
-    color:        #1e1e2e !important;
-    border-color: #89b4fa !important;
-    font-weight:  600;
-}
-"""
-
-# Light-mode counterpart -- previously existed ONLY as inline JS text
-# inside the dark_btn toggle's CustomJS code (never promoted to a
-# Python constant the way _DARK_WIDGET_CSS was), the exact kind of
-# duplication that let _LIGHT_TABS_CSS go missing entirely for a while
-# (see that constant's own history). Values match what was already
-# working in the inline JS version; only the formatting changed, to
-# match _DARK_WIDGET_CSS's style.
-_LIGHT_WIDGET_CSS = """
-:host { }
-.bk-clearfix { color: #444444; }
-.bk-input {
-    background:   #ffffff !important;
-    color:        #222222 !important;
-    border-color: #aaa !important;
-}
-select.bk-input option {
-    background: #fff;
-    color:      #222;
-}
-.bk-input-group label,
-.bk-label,
-label {
-    color: #222222 !important;
-}
-.bk-btn {
-    background: #f0f0f0 !important;
-    color:      #222 !important;
-    border-color: #aaa !important;
-}
-.bk-btn.bk-active, .bk-btn.bk-active:hover {
-    background:   #2563eb !important;
-    color:        #ffffff !important;
-    border-color: #2563eb !important;
-    font-weight:  600;
-}
-"""
-
-# Compact Prev/Next iteration buttons (I-1, Phase 2.5 — sidebar redesign).
-# Theme-*independent* on purpose, and deliberately a SEPARATE stylesheet
-# from _DARK_WIDGET_CSS/_LIGHT_WIDGET_CSS rather than folded into them.
-# The restyle callback's generic widgets loop does
-# `w.stylesheets[0].css = widget_css` — it overwrites index 0 wholesale
-# with whichever of the two constants above applies, on every toggle.
-# Sizing rules living inside that same constant would therefore need
-# duplicating into both _DARK_WIDGET_CSS and _LIGHT_WIDGET_CSS to
-# survive a toggle at all — this way, sizing lives once, attached at
-# stylesheets[1] (see _field_prev_btn / _spw_prev_btn's construction in
-# _build_sidebar()), a slot the widgets loop never touches, while
-# stylesheets[0] still gets the normal dark/light color swap like every
-# other themed sidebar widget. Same two-stylesheet shape as
-# self._spw_table's [dark, table_css_dark] — that pairing exists for a
-# different reason (SlickGrid needs its own sheet) but the mechanism is
-# identical: index 0 is the generically-swapped one, index 1 is not.
-_ICON_BTN_CSS = """
-.bk-btn {
-    padding:    0     !important;
-    min-width:  22px  !important;
-    min-height: 22px  !important;
-    font-size:  11px  !important;
-    line-height: 20px !important;
-}
-.bk-btn:disabled {
-    opacity: 0.35     !important;
-    cursor: not-allowed !important;
-}
-"""
-
-# ---------------------------------------------------------------------------
-# Stage 1c: gear tool icon + Tabs dark styling (added 2026-07-31)
-# ---------------------------------------------------------------------------
-#
-# Hand-authored generic gear/cog glyph (circle hub + eight rotated tooth
-# rectangles) rather than a path borrowed from any icon library, so there's
-# no third-party icon licensing question. Rendered at a small fixed size —
-# fine detail is unnecessary since it only needs to read as "settings" in a
-# toolbar button.
-_GEAR_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
-<g fill="#cdd6f4">
-{teeth}
-<circle cx="12" cy="12" r="7" />
-</g>
-<circle cx="12" cy="12" r="3" fill="#1e1e2e" />
-</svg>""".format(teeth="\n".join(
-    f'<rect x="10.5" y="0.5" width="3" height="5" '
-    f'transform="rotate({angle} 12 12)" />'
-    for angle in range(0, 360, 45)
-))
-
-_GEAR_ICON_DATA_URI = (
-    "data:image/svg+xml;base64,"
-    + base64.b64encode(_GEAR_ICON_SVG.encode("utf-8")).decode("ascii")
-)
-
 # "Describe this plot" toolbar action (HRS A3): a page with lines of text.
 _SUMMARY_ICON_SVG = """<svg xmlns="http://www.w3.org/2000/svg" width="24" height="24"
  viewBox="0 0 24 24" fill="none" stroke="#89b4fa" stroke-width="2"
@@ -1697,55 +1186,6 @@ ctrl.send(ids['summary'], {slot: slot_id,
 # whose gear tab was open (2026-07-31 to issue #50, 2026-12-07); kept as the
 # one name for that red (test_colorize_by_axis_part5d_legend_status).
 _EDIT_TITLE_COLOR = "#f38ba8"
-
-# Bokeh's Tabs widget uses its own shadow-DOM CSS classes (not the
-# .bk-input/.bk-btn ones _DARK_WIDGET_CSS targets), so it needs its own
-# dark-theme rule set. Not yet visually verified against a live render —
-# flagged for a look once this is tested against the real UI, same as
-# everything else here.
-_DARK_TABS_CSS = """
-:host { --bokeh-base-font: system-ui, sans-serif; }
-.bk-header {
-    background:   #181825 !important;
-    border-color: #45475a !important;
-}
-.bk-tab {
-    color:      #a6adc8 !important;
-    background: transparent !important;
-}
-.bk-tab.bk-active {
-    color:        #cdd6f4 !important;
-    border-color: #89b4fa !important;
-}
-.bk-tab:hover {
-    color: #cdd6f4 !important;
-}
-"""
-
-# Light-mode counterpart -- previously didn't exist at all, so the
-# dark/light toggle had nothing to swap _gear_tabs' stylesheet to and
-# the gear tab strip (e.g. "Panel A") stayed dark regardless of mode.
-# Colors chosen to match the existing light widget CSS in the dark_btn
-# toggle JS (#222222 text, #aaa/#ccc borders, light backgrounds) for
-# consistency with the rest of the light theme.
-_LIGHT_TABS_CSS = """
-:host { }
-.bk-header {
-    background:   #f0f0f0 !important;
-    border-color: #cccccc !important;
-}
-.bk-tab {
-    color:      #555555 !important;
-    background: transparent !important;
-}
-.bk-tab.bk-active {
-    color:        #222222 !important;
-    border-color: #4a90d9 !important;
-}
-.bk-tab:hover {
-    color: #222222 !important;
-}
-"""
 
 
 # ---------------------------------------------------------------------------
@@ -2821,399 +2261,6 @@ class _IterButtons:
 # VisibilityPlotter
 # ---------------------------------------------------------------------------
 
-
-# ---------------------------------------------------------------------------
-# Theme restyle — one JS body, two callers
-# ---------------------------------------------------------------------------
-#
-# Extracted from the Light/Dark toggle's CustomJS so the same code can
-# run at document load.  The toggle restyles on the "active" *change*
-# event, and a change event does not fire at load -- so a constructor
-# theme="light" built dark chrome that nothing ever restyled, while the
-# palettes were resolved light.  That mismatch costs ~2.5x contrast (see
-# palettes.py) and rendered the scatter nearly black.
-#
-# The body expects a boolean ``light`` already in scope and refers to the
-# toggle nowhere, so the two callers differ only in how they obtain it:
-#
-#   toggle  : const light = cb_obj.active;   (+ label update after)
-#   startup : const light = true;            (baked in by Python)
-#
-# One copy matters more than usual here: the body covers figures, info
-# divs, sidebar, widgets, hint divs, path_div's regenerated HTML,
-# colormap histograms, icons and the gear tab strip -- and every one of
-# those was added after a *reported* light-mode gap.  A second copy would
-# silently miss the next one.
-# Remote sessions (Scenario A, 2026-11-10): while the busy chip is up (a
-# call is waiting), ask every 2 s what the connection is doing and say it in
-# the chip -- "Reconnecting to zuul06... 12 s" -- instead of "Working".
-# Args: pipe (the "conn" comm), id.  One question at a time; the chip's text
-# goes back to "Working" when the answer is empty.
-_CONNECTION_STATUS_JS = """
-if (window.__cvConnPoll == null) {
-    const label = function(text) {
-        const chip = document.getElementById('__cv_busy_chip');
-        if (!chip) return;
-        const spans = chip.getElementsByTagName('span');
-        const t = spans.length ? spans[spans.length - 1] : null;
-        const want = text || 'Working\u2026';
-        if (t && t.textContent !== want) t.textContent = want;
-    };
-    window.__cvConnAsking = false;
-    window.__cvConnPoll = setInterval(function() {
-        if (!((window.__cvBusyN || 0) > 0)) { window.__cvConnText = ''; return; }
-        label(window.__cvConnText || '');
-        if (window.__cvConnAsking) return;
-        window.__cvConnAsking = true;
-        try {
-            pipe.send(id, {}, function(msg) {
-                window.__cvConnAsking = false;
-                window.__cvConnText = (msg && msg.text) || '';
-                label(window.__cvConnText);
-            });
-        } catch (e) { window.__cvConnAsking = false; }
-    }, 2000);
-}
-"""
-
-
-# Orphaned-twin guard for text inputs (2026-11-18).  Adding a gear tab
-# makes Bokeh build two views of each widget in it; one is never
-# rendered (see the 2026-09 tabs-orphan notes at gear_click_js, and the
-# Select / RadioButtonGroup / CheckboxGroup / DataTable guards in
-# __cvInstallSelectViewGuard).  TextInput had no guard.  Its view's
-# connect_signals() (Bokeh 3.10, TextLikeInputView) installs
-# `() => this.input_el.value = this.model.value`, and input_el is only
-# made in render() -- so on the orphan, ANY write to a gear-tab text
-# field's value threw "Cannot set properties of undefined (setting
-# 'value')" and ended the CustomJS that wrote it.  Seen on TW Hya
-# (Bokeh 3.10): dragging a colormap line moved the line and sent the new
-# bound, but its min/max field never changed, and every reply that sets
-# the fields (colormap_sync) threw the same way.
-#
-# Same remedy as the CheckboxGroup guard: wrap connect_signals() so a
-# view with no input_el yet gets a detached placeholder <input> before
-# the handlers exist.  render() -> _render_input() assigns the real one,
-# so only the never-rendered view keeps the placeholder.  Patched on
-# TextLikeInputView's prototype (found through the model registry, so no
-# rendered instance is needed): TextInput, TextAreaInput, PasswordInput
-# and AutocompleteInput all inherit it.
-_TEXT_INPUT_VIEW_GUARD_JS = """
-if (!window.__cvTextInputViewGuarded) {
-    try {
-        const V = Bokeh.Models.get('TextInput').prototype.default_view;
-        const P = Object.getPrototypeOf(V.prototype);   // TextLikeInputView
-        const orig = P.connect_signals;
-        if (typeof orig === 'function') {
-            P.connect_signals = function() {
-                if (this.input_el == null) this.input_el = document.createElement('input');
-                return orig.apply(this, arguments);
-            };
-            window.__cvTextInputViewGuarded = true;
-        }
-    } catch (e) {
-        console.warn('[visplot] TextInput view guard not installed:', e);
-    }
-}
-"""
-
-
-# Once per page: any text input the pointer moves over or the keyboard
-# focus reaches gets autocomplete="off" (_install_no_autofill).  The
-# event's composedPath() starts at the <input> inside Bokeh's (open)
-# shadow roots.
-_NO_AUTOFILL_PAGE_JS = """
-if (!window.__cvNoAutofillPage) {
-    window.__cvNoAutofillPage = true;
-    const TEXTUAL = ['', 'text', 'number', 'search'];
-    const fix = (el) => {
-        if (el && el.tagName === 'INPUT'
-                && TEXTUAL.indexOf((el.getAttribute('type') || '').toLowerCase()) >= 0
-                && el.getAttribute('autocomplete') !== 'off') {
-            el.setAttribute('autocomplete', 'off');
-        }
-    };
-    const mark = (e) => {
-        try {
-            // The pointer usually enters the widget's own container (a
-            // DIV in its FIELDSET) rather than the <input>: look inside
-            // the first few elements of the path too, where a container
-            // holds only its one widget's inputs.
-            const path = e.composedPath ? e.composedPath() : [e.target];
-            for (const el of path.slice(0, 4)) {
-                if (!el || !el.tagName) continue;
-                if (el.tagName === 'INPUT') { fix(el); continue; }
-                const inner = el.querySelectorAll ? el.querySelectorAll('input') : [];
-                if (inner.length && inner.length <= 3) inner.forEach(fix);
-            }
-        } catch (_) { /* a missing nicety, never an error */ }
-    };
-    // pointerdown: the press that would open the browser's list (it
-    // reaches the <input> itself, before focus); mouseover and focusin
-    // mark earlier where they can (hover, keyboard Tab).
-    document.addEventListener('pointerdown', mark, true);
-    document.addEventListener('mouseover', mark, true);
-    document.addEventListener('focusin', mark, true);
-}
-"""
-
-
-_THEME_RESTYLE_JS = """
-// Each block below is wrapped by _step() so that one failure cannot
-// silently abort the rest.  This body has grown by accretion -- figures,
-// info divs, sidebar, widgets, hint divs, path_div, colormap histograms,
-// icons, gear tabs, section headings, the SPW table -- and every addition
-// runs in the same try-less sequence.  A single TypeError in the middle
-// (`Bokeh.InlineStyleSheet is not a constructor`, 2026-08-19) stopped the
-// theme changing ANYWHERE, including the toggle's own label, which made
-// a one-line mistake look like the whole feature had broken.
-function _step(name, fn) {
-    try { fn(); }
-    catch (e) { console.error('[visplot theme] ' + name + ' failed:', e); }
-}
-
-// --- sidebar section headings ---------------------------------------
-// Their color was baked into the Div's inline style at construction, so
-// nothing could change it and they stayed dark-blue on a light sidebar.
-_step('section headings', () => {
-    if (typeof section_divs === 'undefined' || !section_divs) return;
-    const _sc = light ? section_light : section_dark;
-    for (const d of section_divs) {
-        if (!d || !d.text) continue;
-        d.text = d.text.replace(/color:#[0-9a-fA-F]{3,8}/, 'color:' + _sc);
-    }
-});
-
-// --- color-scaling equation labels (2026-11-18) ----------------------
-// Colored through Div.styles (not inline markup in .text, which the
-// scaling dropdown rewrites): see _style_cmap_column.
-_step('cmap equation labels', () => {
-    if (typeof cmap_text_divs === 'undefined' || !cmap_text_divs) return;
-    const _c = light ? cmap_text_light : cmap_text_dark;
-    for (const d of cmap_text_divs) {
-        if (!d) continue;
-        d.styles = Object.assign({}, d.styles || {}, {color: _c});
-    }
-});
-
-// --- SPW DataTable ---------------------------------------------------
-// DataTable renders through SlickGrid inside a shadow root, so the
-// generic widget CSS above never reaches it: it needs its own sheet.
-// Both sheets are constructed in Python and passed in; this only swaps
-// which is attached.  Building one here would need
-// `Bokeh.InlineStyleSheet`, which is not a constructor -- and the
-// TypeError aborted every block after this one, so the whole theme
-// silently stopped changing.
-_step('spw table', () => {
-    if (typeof spw_table === 'undefined' || !spw_table) return;
-    spw_table.stylesheets = [sidebar_css,
-                             light ? table_css_light : table_css_dark];
-});
-
-// Antenna / Baseline tables (2026-10): same treatment and reasoning as
-// the SPW table above, over a list.
-_step('selection tables', () => {
-    if (typeof selection_tables === 'undefined' || !selection_tables) return;
-    for (const t of selection_tables) {
-        t.stylesheets = [sidebar_css, light ? table_css_light : table_css_dark];
-    }
-});
-
-// Part 5, 2026-09: colorize_controls()'s per-axis checklist tables --
-// same treatment and same reasoning as the SPW table above, just over a
-// list (one per layer times one per colorizable axis) instead of a
-// single instance.
-_step('colorize tables', () => {
-    if (typeof colorize_tables === 'undefined' || !colorize_tables) return;
-    for (const t of colorize_tables) {
-        t.stylesheets = [sidebar_css, light ? table_css_light : table_css_dark];
-    }
-});
-
-const bg_fig    = light ? 'white'   : 'black';
-const bg_border = light ? '#ffffff' : '#1e1e2e';
-const label_c   = light ? '#222222' : '#cdd6f4';
-const grid_c    = light ? '#cccccc' : '#45475a';
-const page_bg   = light ? '#ffffff' : '#181825';
-const info_bg   = light ? '#ffffff' : '#1e1e2e';
-const info_c    = light ? '#222222' : '#cdd6f4';
-const status_c  = light ? '#155724' : '#a6e3a1';
-const title_c   = light ? '#222222' : '#cdd6f4';
-// Two new colors for the light-mode fixes above: hint_c stays visually
-// distinct from status_c in light mode too (dark teal vs. dark green),
-// matching the existing dark-mode intent ("cyan — distinct from status
-// green") rather than just reusing status_c and losing that distinction.
-// source_c is exactly label_c's value, reused under its own name since
-// it's conceptually "make the source path readable, matching the rest
-// of the sidebar's text" rather than tied to the same one label_c
-// happens to serve elsewhere.
-const hint_c    = light ? '#0c5460' : '#89dceb';
-const source_c  = light ? '#222222' : '#a6e3a1';
-// dark_css/light_css/dark_tabs_css/light_tabs_css are passed in via
-// args (see the CustomJS args dict above) rather than defined here --
-// single source of truth in _DARK_WIDGET_CSS/_LIGHT_WIDGET_CSS/
-// _DARK_TABS_CSS/_LIGHT_TABS_CSS.
-const widget_css = light ? light_css : dark_css;
-const tabs_css = light ? light_tabs_css : dark_tabs_css;
-
-_step('page background', () => {
-    // Page background
-    for (const el of [document.body, document.documentElement]) {
-        try { el.style.background = page_bg; } catch(e) { console.error('[visplot theme] sidebar container failed:', e); }
-    }
-    for (const sel of ['.bk-root', '[data-root-id]', '.bk']) {
-        try {
-            document.querySelectorAll(sel).forEach(
-                el => el.style.background = page_bg
-            );
-        } catch(e) { console.error('[visplot theme] sidebar container failed:', e); }
-    }
-});
-_step('figures', () => {
-    // Figures (all four panel objects — see args comment above)
-    for (const fig of figs) {
-        fig.background_fill_color = bg_fig;
-        fig.border_fill_color     = bg_border;
-        if (fig.title) fig.title.text_color = title_c;
-        for (const ax of [...fig.below, ...fig.left, ...fig.right, ...fig.above]) {
-            if (ax.axis_label_text_color  !== undefined) ax.axis_label_text_color  = label_c;
-            if (ax.major_label_text_color !== undefined) ax.major_label_text_color = label_c;
-            if (ax.axis_line_color        !== undefined) ax.axis_line_color        = label_c;
-            if (ax.major_tick_line_color  !== undefined) ax.major_tick_line_color  = label_c;
-            if (ax.minor_tick_line_color  !== undefined) ax.minor_tick_line_color  = label_c;
-        }
-        for (const g of fig.center) {
-            if (g.grid_line_color !== undefined) g.grid_line_color = grid_c;
-        }
-    }
-});
-_step('info divs', () => {
-    // Info divs and status bar
-    function recolor_div(div, bg, fg) {
-        try {
-            const s = Object.assign({}, div.styles);
-            s['background'] = bg;
-            s['color']      = fg;
-            div.styles = s;
-        } catch(e) { console.error('[visplot theme] sidebar container failed:', e); }
-    }
-    // Page-level theme variables read by the info/legend/colorbar strips
-    // (VisibilityPlot._build: background var(--cv-info-bg), color
-    // var(--cv-info-fg)).  Custom properties inherit into shadow DOM.
-    try {
-        document.documentElement.style.setProperty('--cv-info-bg', info_bg);
-        document.documentElement.style.setProperty('--cv-info-fg', info_c);
-    } catch(e) { console.error('[visplot theme] theme variables failed:', e); }
-    for (const info_div of info_divs) {
-        recolor_div(info_div, 'var(--cv-info-bg, ' + info_bg + ')',
-                    'var(--cv-info-fg, ' + info_c + ')');
-    }
-    recolor_div(status_div, page_bg, status_c);
-    recolor_div(notify_div, page_bg, light ? '#b02a37' : '#f38ba8');
-    // The status area's container (debug-0004): it showed dark below the
-    // status line in light mode.
-    if (typeof status_col !== 'undefined' && status_col) {
-        try {
-            const s = Object.assign({}, status_col.styles);
-            s['background'] = page_bg;
-            status_col.styles = s;
-        } catch(e) { console.error('[visplot theme] status area failed:', e); }
-    }
-
-    // Config-field hint divs (added 2026-08-03, fixing a reported gap) —
-    // same page_bg as status_div, distinct text color from status_c to
-    // preserve the dark-mode "cyan — distinct from status green" intent.
-    for (const hint_div of hint_divs) {
-        recolor_div(hint_div, page_bg, hint_c);
-    }
-});
-_step('source path', () => {
-    // Source path (added 2026-08-03, fixing a reported gap) — the color was
-    // baked into an inline HTML <span style=...> inside .text itself, which
-    // no property-based recolor mechanism can reach; rebuilt here instead of
-    // restyled. label_c already correctly tracks light/dark for the
-    // "Source:" label; source_c (== label_c's value, see definition above)
-    // does the same for the path itself, replacing the old permanently-green
-    // value per the specific request that light mode read black, not green.
-    path_div.text = "<b style='color:" + label_c + "'>Source:</b> " +
-        "<span style='font-family:monospace;font-size:11px;color:" +
-        source_c + "'>" + source_basename + "</span>";
-});
-// Colors that CSS reads through custom properties (issue #55): they
-// inherit into every widget's shadow root, which a page-level class rule
-// cannot reach.  The rail, the flag bar, the toolbar's chips and the View
-// drawer's captions use them.
-try {
-    const r = document.documentElement.style;
-    r.setProperty('--cv-bar-bg',     light ? '#f0f0e8' : '#181825');
-    r.setProperty('--cv-bar-border', light ? '#cccccc' : '#45475a');
-    r.setProperty('--cv-chip-c',     light ? '#555555' : '#a6adc8');
-    r.setProperty('--cv-chip-b',     light ? '#1e3a8a' : '#cdd6f4');
-    r.setProperty('--cv-muted',      light ? '#444444' : '#a6adc8');
-} catch(e) { console.error('[visplot theme] custom properties failed:', e); }
-
-// Sidebar container background
-try {
-    const s = Object.assign({}, sidebar.styles);
-    s['background']   = light ? '#f8f8f0' : '#1e1e2e';
-    s['border-right'] = light ? '1px solid #ccc' : '1px solid #45475a';
-    sidebar.styles = s;
-} catch(e) { console.error('[visplot theme] sidebar container failed:', e); }
-
-// Sidebar widgets — update InlineStyleSheet CSS directly on each widget.
-// This is the only reliable way since InlineStyleSheet overrides all other CSS.
-try {
-    for (const w of widgets) {
-        if (w.stylesheets && w.stylesheets.length > 0) {
-            w.stylesheets[0].css = widget_css;
-        }
-    }
-} catch(e) { console.error('[visplot theme] sidebar widgets failed:', e); }
-
-// Each panel's gear column (issue #50; replaced the sidebar's gear tab
-// strip): its background follows the sidebar's.  Its widgets are in
-// `widgets` above.
-try {
-    for (const g of (gear_cols || [])) {
-        const s = Object.assign({}, g.styles);
-        s['background']  = light ? '#f8f8f0' : '#1e1e2e';
-        s['border-left'] = light ? '1px solid #ccc' : '1px solid #45475a';
-        g.styles = s;
-    }
-} catch(e) { console.error('[visplot theme] gear columns failed:', e); }
-
-// Colormap histogram figures (added to fix a reported light-mode gap —
-// see _style_cmap_column's docstring). Deliberately dimmer than the
-// main panels' stark black/white in BOTH modes — light mode reuses the
-// sidebar's own light background tone (#f8f8f0) rather than pure
-// white — so the plotted distribution stays legible either way, per
-// the original design intent for this figure.
-const cmap_bg = light ? '#f8f8f0' : '#1e1e2e';
-try {
-    for (const fig of cmap_figs) {
-        fig.background_fill_color = cmap_bg;
-        fig.border_fill_color     = cmap_bg;
-        if (fig.outline_line_color !== undefined) fig.outline_line_color = grid_c;
-        for (const ax of [...fig.below, ...fig.left, ...fig.right, ...fig.above]) {
-            if (ax.axis_line_color        !== undefined) ax.axis_line_color        = label_c;
-            if (ax.major_tick_line_color  !== undefined) ax.major_tick_line_color  = label_c;
-            if (ax.minor_tick_line_color  !== undefined) ax.minor_tick_line_color  = label_c;
-            if (ax.major_label_text_color !== undefined) ax.major_label_text_color = label_c;
-        }
-        for (const g of fig.center) {
-            if (g.grid_line_color !== undefined) g.grid_line_color = grid_c;
-        }
-    }
-} catch(e) { console.warn('colormap figure recolor failed:', e); }
-
-// Reset button icons — BuiltinIcon.color isn't reachable via
-// stylesheets at all, has to be set directly.
-try {
-    for (const icon of cmap_icons) {
-        if (icon.color !== undefined) icon.color = label_c;
-    }
-} catch(e) { console.error('[visplot theme] reset icons failed:', e); }
-"""
 
 
 
@@ -4509,165 +3556,6 @@ if (cb_obj.__cvLastRun != null && now - cb_obj.__cvLastRun < 1000) return;
 cb_obj.__cvLastRun = now;
 col.visible = !col.visible;
 if (col.visible) window.__cvLastGearSlot = slot_id;
-"""
-
-# Orphaned-twin guards (2026-09; see test_checkbox_guard.py and the comments
-# below): with no Bokeh server, a widget's model can get a second view that
-# is never rendered yet still receives property changes; Select,
-# RadioButtonGroup, DataTable, SlickGrid and CheckboxGroup each threw on
-# that.  Seen when the gear tabs were added to a Tabs widget on a gear click
-# (2026-09).  The gear columns that replaced the tabs (issue #50) are in the
-# page from the start, but they are laid out twice (the Side by Side and the
-# Over / Under containers), so the guards are kept: installed at page load
-# (_build_layout) and again by doPlot.  Defines
-# window.__cvInstallSelectViewGuard(); idempotent.
-_VIEW_GUARD_JS = """
-if (!window.__cvInstallSelectViewGuard) {
-    window.__cvInstallSelectViewGuard = function() {
-        // Part 4/5 (2026-09): generalized to also guard RadioButtonGroup
-        // and DataTable -- see gear_click_js's identical definition
-        // (kept here too for the idempotent-either-script-first reason
-        // above) for the full rationale on each.
-        // CheckboxGroup (2026-09): the per-axis colorize checklists and
-        // the info-display "Cursor readout" checkbox are CheckboxGroups
-        // inside dynamically-added gear tabs, so they get the same
-        // orphaned twin.  Unlike the guards below, this one CANNOT patch
-        // a prototype method that runs later: CheckboxGroupView's
-        // `active` handler is an arrow function created inside
-        // connect_signals() (Bokeh 3.10), and it iterates
-        // `enumerate(this._inputs)` -- _inputs is only assigned in
-        // render(), which the orphan never runs, so a click throws
-        // "undefined is not iterable".  What CAN be patched is
-        // connect_signals() itself: give every view a harmless empty
-        // _inputs BEFORE that handler exists (render() replaces it on
-        // the real view).  That has to happen before the tab is added,
-        // so this block is synchronous, not deferred like the ones
-        // below -- possible because the permanent sidebar's
-        // correlation CheckboxGroup is always rendered, so an instance
-        // to reach the shared prototype through always exists.
-        if (!window.__cvCheckboxGroupViewGuarded) {
-            try {
-                const findCbg = function(v) {
-                    if (v.model && v.model.type === 'CheckboxGroup') return v;
-                    if (v._child_views) {
-                        for (const c of v._child_views.values()) {
-                            const f = findCbg(c);
-                            if (f) return f;
-                        }
-                    }
-                    return null;
-                };
-                const roots0 = (window.Bokeh && Bokeh.index)
-                    ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                    : [];
-                let cbg = null;
-                for (let i = 0; i < roots0.length && !cbg; i++) cbg = findCbg(roots0[i]);
-                if (cbg) {
-                    const cproto = cbg.constructor.prototype;
-                    const orig_connect = cproto.connect_signals;
-                    cproto.connect_signals = function() {
-                        if (this._inputs == null) this._inputs = [];
-                        return orig_connect.apply(this, arguments);
-                    };
-                    window.__cvCheckboxGroupViewGuarded = true;
-                }
-            } catch (e) {
-                console.warn('[visplot] CheckboxGroup view guard not installed:', e);
-            }
-        }
-        if (window.__cvSelectViewGuarded && window.__cvRadioButtonGroupViewGuarded &&
-            window.__cvDataTableViewGuarded && window.__cvSlickGridStyleGuarded &&
-            window.__cvCheckboxGroupViewGuarded) return;
-        setTimeout(function() {
-            function findView(v, want_type, predicate) {
-                if (v.model && v.model.type === want_type &&
-                    (!predicate || predicate(v))) return v;
-                if (v._child_views) {
-                    for (const c of v._child_views.values()) {
-                        const found = findView(c, want_type, predicate);
-                        if (found) return found;
-                    }
-                }
-                return null;
-            }
-            const roots = (window.Bokeh && Bokeh.index)
-                ? (Bokeh.index.roots || Object.values(Bokeh.index)).map(function(e) { return e.model_view || e; })
-                : [];
-            if (!window.__cvSelectViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'Select');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_value;
-                    proto._update_value = function() {
-                        if (!this.input_el) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvSelectViewGuarded = true;
-                }
-            }
-            if (!window.__cvRadioButtonGroupViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'RadioButtonGroup');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto._update_active;
-                    proto._update_active = function() {
-                        if (!this._buttons) return;
-                        return orig.apply(this, arguments);
-                    };
-                    window.__cvRadioButtonGroupViewGuarded = true;
-                }
-            }
-            if (!window.__cvDataTableViewGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable');
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = found.constructor.prototype;
-                    const orig  = proto.updateSelection;
-                    proto.updateSelection = function() {
-                        if (!this.grid) return;
-                        return orig.apply(this, arguments);
-                    };
-                    const orig_render_table = proto._render_table;
-                    proto._render_table = function() {
-                        if (!this.wrapper_el) return;
-                        return orig_render_table.apply(this, arguments);
-                    };
-                    window.__cvDataTableViewGuarded = true;
-                }
-            }
-            if (!window.__cvSlickGridStyleGuarded) {
-                let found = null;
-                for (let i = 0; i < roots.length; i++) {
-                    found = findView(roots[i], 'DataTable', function(v) { return !!v.grid; });
-                    if (found) break;
-                }
-                if (found) {
-                    const proto = Object.getPrototypeOf(found.grid);
-                    const orig  = proto.getColumnCssRules;
-                    proto.getColumnCssRules = function(idx) {
-                        try {
-                            return orig.call(this, idx);
-                        } catch (e) {
-                            return {left: {style: {}}, right: {style: {}}};
-                        }
-                    };
-                    window.__cvSlickGridStyleGuarded = true;
-                }
-            }
-        }, 0);
-    };
-}
 """
 
 
@@ -6822,16 +5710,10 @@ class VisibilityPlotter:
         # connection status, the no-autofill and text-input guards were
         # all missing.  Init scripts run as the page loads, in a tab and
         # in a notebook alike, and belong to this plotter alone.
-        ctx = getattr(self, "_app_context", None)
-        if ctx is not None and hasattr(ctx, "add_init_script"):
-            ctx.add_init_script(code=cb.code, args=dict(cb.args),
-                                description="visplot: on page load")
-            return
-        from bokeh.events import DocumentReady
-        from bokeh.io import curdoc
-        curdoc().js_on_event(DocumentReady, cb)
-        if getattr(self, "_owns_window", False):
-            _TAB_DOCUMENT_READY.append(cb)
+        _on_document_ready(getattr(self, "_app_context", None), cb,
+                           description="visplot: on page load",
+                           tab_scripts=(_TAB_DOCUMENT_READY
+                                        if getattr(self, "_owns_window", False) else None))
 
     def _install_connection_status(self) -> None:
         '''For a remote session: every 2 s while the busy chip is up, ask
@@ -10715,42 +9597,13 @@ setTimeout(function () {
         # Inject page-level dark background and tool sync via add_init_script.
         # This runs at app init time in JS before anything else renders.
         self._app_context.add_init_script(
-            code="""
-document.body.style.background            = '#181825';
-document.documentElement.style.background = '#181825';
-""",
+            code=_PAGE_BACKGROUND_JS,
             description="dark page background",
         )
 
-        # CSS injection for light-mode sidebar widget overrides.
-        # When document.body gets class "cv-light", these rules activate.
-        #
-        # html/body height:100% (2026-09): needed for the root column's
-        # own sizing_mode="stretch_both" (see _build_layout()'s return
-        # statement) to have a definite ancestor height to stretch
-        # against in the first place -- verified present in the exact
-        # combination confirmed working in a real headless-browser test
-        # (see that comment for the full story of what was tried before
-        # this and why it was a real regression, not just imperfect).
-        _css_div = Div(
-            text="""<style>
-html, body { height: 100%; margin: 0; }
-.cv-light .cv-sidebar { background: #f8f8f0 !important; border-right: 1px solid #ccc !important; }
-.cv-light .cv-rail, .cv-light .cv-flag-strip { background: #f0f0e8 !important; border-color: #ccc !important; }
-.cv-light .cv-flag-strip .bk-input { background: #ffffff !important; color: #222222 !important; }
-.cv-light .cv-flag-strip label { color: #222222 !important; }
-.cv-light .cv-sidebar .bk-input { background: #ffffff !important; color: #222222 !important; border-color: #aaa !important; }
-.cv-light .cv-sidebar select.bk-input option { background: #fff; color: #222; }
-.cv-light .cv-sidebar .bk-input-group label,
-.cv-light .cv-sidebar .bk-label,
-.cv-light .cv-sidebar label { color: #222222 !important; }
-.cv-light .cv-sidebar .bk-btn { background: #f0f0f0 !important; color: #222 !important; border-color: #aaa !important; }
-.cv-light .cv-sidebar .bk-btn.bk-active { background: #2563eb !important; color: #fff !important; border-color: #2563eb !important; }
-</style>""",
-            width=0, height=0,
-            styles={"display": "none"},
-        )
-
+        # The page's CSS: the light theme's overrides for the frame, and
+        # html/body height for the root's stretch (window.page.PAGE_CSS).
+        _css_div = _page_css_div()
         status_bar               = self._build_status_bar()
         self._flag_preview_box   = self._flags.build_preview_box(
             self._pipe["flag"], self._ids["flag"])
@@ -10894,33 +9747,21 @@ html, body { height: 100%; margin: 0; }
         # the row is the box it is placed in), then the plots.
         self._app_context.add_init_script(
             code=_DRAWER_JS,
-            args=dict(sidebar=self._sidebar_col, drawers=dict(self._drawers),
-                      rail=dict(self._rail_btns), title=self._drawer_title,
-                      pin=self._drawer_pin, titles=dict(_DRAWER_TITLES),
-                      float_styles=dict(_DRAWER_FLOAT_STYLES),
-                      start=self._drawer_start or "", pinned=self._drawer_pinned,
-                      uid=self._hotkey_scope_id),
+            args=self._drawer_frame.script_args(),
             description="drawers",
         )
-        body = row(
-            self._rail, sidebar_col, plot_area, self._grid_area,
-            sizing_mode="stretch_both",
-            styles={"position": "relative"},
-        )
+        body = _body_row(self._rail, sidebar_col, plot_area, self._grid_area)
         self._body_row = body
         self._toolbar_row = toolbar
         if self._flag_strip is not None:
-            self._app_context.add_init_script(
-                code=_FLAG_STRIP_JS,
-                args=dict(uid=self._hotkey_scope_id, strip=self._flag_strip,
-                          pin=self._flag_strip_pin, tools=list(self._flags.flag_tools),
-                          toolbars=[pn.figure.toolbar for pn in self._all_panels]),
-                description="flag strip")
-        return column(_css_div, toolbar, body, self._grid_readout,
-                      *([self._flag_strip] if self._flag_strip is not None else []),
-                      status_bar, self._flag_preview_box,
-                      sizing_mode="stretch_both",
-                      css_classes=["cv-root", f"cv-root-{self._hotkey_scope_id}"])
+            _strip_init_script(self._app_context, uid=self._hotkey_scope_id,
+                               strip=self._flag_strip, pin=self._flag_strip_pin,
+                               tools=self._flags.flag_tools,
+                               toolbars=[pn.figure.toolbar for pn in self._all_panels])
+        return _root_column(_css_div, toolbar, body, self._grid_readout,
+                            *([self._flag_strip] if self._flag_strip is not None else []),
+                            status_bar, self._flag_preview_box,
+                            uid=self._hotkey_scope_id)
 
     @staticmethod
     def _cmap_states(panel) -> list:
@@ -12395,30 +11236,15 @@ if (!r.ok) {
         self._flag_strip = self._flags.strip if self._enable_flagging else None
         # Revision 2 (Darrell, 2026-12-10): the strip shows only while
         # flagging (a Flag / Unflag tool chosen, or the Flag drawer open) or
-        # while pinned with its 📌 (_FLAG_STRIP_JS), recovering the room
+        # while pinned with its 📌 (flagging.strip), recovering the room
         # under the plots the rest of the time.
         self._flag_strip_pin = None
         if self._flag_strip is not None:
-            # Its pin is on the bar itself, as the drawer's is on the drawer
-            # (Darrell, 2026-12-10: one Flag tab, a pin for each part; a
-            # "Flag bar" tab at the bottom of the rail sat oddly above the
-            # bar it opened).  To bring the bar back when it is hidden:
-            # the Flag tab (the drawer open shows it), a Flag tool, or B.
-            self._flag_strip_pin = Toggle(label="\U0001f4cc", active=False, width=30, height=26,
-                                          button_type="default", stylesheets=[dark],
-                                          margin=(16, 6, 0, 6))
-            self._flag_strip_pin.js_on_change("active", CustomJS(
-                args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
-            self._flag_strip.children = ([column(self._hover(self._flag_strip_pin, "flag_strip_pin"),
-                                                 width=44, min_width=44)]
-                                         + list(self._flag_strip.children))
-            self._flag_strip.visible = False
-            # A Flag / Unflag tool chosen: each figure's toolbar's active_drag
-            # (a js_on_change on the FlagTool's own "active" breaks the page:
-            # "n.connect is not a function" in BokehJS 3.10).
-            for pn in self._all_panels:
-                pn.figure.toolbar.js_on_change("active_drag", CustomJS(
-                    args={"uid": self._hotkey_scope_id}, code=_FLAG_STRIP_UPDATE_JS))
+            self._flag_strip_pin = _add_strip_pin(
+                self._flag_strip, uid=self._hotkey_scope_id, stylesheets=[dark],
+                hover=lambda w: self._hover(w, "flag_strip_pin"))
+            _watch_flag_tools([pn.figure.toolbar for pn in self._all_panels],
+                              self._hotkey_scope_id)
 
         # Whether a drawer is open at startup: the app preference
         # sidebar_open (issue 6) opens the Data drawer, pinned, so the
@@ -12427,94 +11253,27 @@ if (!r.ok) {
         self._drawer_start = "data" if _start_open else None
         self._drawer_pinned = _start_open
 
-        def _drawer(name, kids):
-            d = column(*kids, width=_SIDEBAR_WIDTH, visible=(name == self._drawer_start),
-                       css_classes=[f"cv-drawer-{name}"], margin=(0, 0, 0, 0))
-            # Every section keeps its own height (2026-10-08).  Bokeh's
-            # layout stylesheet caps each child of a column at
-            # ``max-height: 100%``; in a drawer that scrolls, a section
-            # taller than the window (the Flagging panel) was cut to the
-            # window's height and the next section drawn over the rest of
-            # it.  The drawer scrolls instead.
-            for child in kids:
-                child.styles = {**dict(child.styles or {}), "max-height": "none"}
-            d.styles = {"max-height": "none"}
-            return d
-
-        self._drawers = {"data": _drawer("data", data_kids),
-                         "view": _drawer("view", view_kids)}
+        # The drawers, their header and the rail are the window's (M0b2,
+        # 2026-12-16; cubevis.toolbox.window.drawers.Drawers); what each
+        # drawer holds, the titles and the drawer open at start are
+        # visplot's.
+        _contents = {"data": data_kids, "view": view_kids}
         if flag_kids:
-            self._drawers["flag"] = _drawer("flag", flag_kids)
-
-        # Header: which drawer this is, Pin, and close.
-        self._drawer_title = Div(
-            text=_DRAWER_TITLES.get(self._drawer_start or "data", ""),
-            width=_SIDEBAR_WIDTH - 2 * 34 - 8, stylesheets=[dark],
-            styles={"font-weight": "bold", "font-size": "14px", "color": _SECTION_DARK},
-            margin=(4, 0, 6, 0))
-        self._drawer_title.tags = ["section-label", "drawer"]
+            _contents["flag"] = flag_kids
+        frame = _Drawers(_contents, _DRAWER_TITLES,
+                         start=self._drawer_start, pinned=self._drawer_pinned,
+                         uid=self._hotkey_scope_id, width=_SIDEBAR_WIDTH,
+                         column_width=_SIDEBAR_WIDTH_COL, stylesheet=dark,
+                         title_color=_SECTION_DARK, hover=self._hover)
+        self._drawer_frame = frame
+        self._drawers = frame.drawers
+        self._drawer_title = frame.title
         self._section_divs.append(self._drawer_title)
-        self._drawer_pin = Toggle(label="📌", active=self._drawer_pinned,
-                                  width=30, height=26, button_type="default",
-                                  stylesheets=[dark], margin=(2, 2, 6, 2))
-        self._drawer_close = Button(label="✕", width=30, height=26,
-                                    button_type="default", stylesheets=[dark],
-                                    margin=(2, 0, 6, 2))
-        _uid = self._hotkey_scope_id
-        self._drawer_pin.js_on_change("active", CustomJS(
-            args={"uid": _uid}, code=_DRAWER_CALL_JS + "_d.pin(cb_obj.active);"))
-        self._drawer_close.js_on_click(CustomJS(
-            args={"uid": _uid}, code=_DRAWER_CALL_JS + "_d.open(null);"))
-        _drawer_head = row(self._drawer_title,
-                           self._hover(self._drawer_pin, "drawer_pin"),
-                           self._hover(self._drawer_close, "drawer_close"),
-                           width=_SIDEBAR_WIDTH, margin=(0, 0, 0, 0),
-                           styles={"max-height": "none"})
-
-        self._sidebar_col = column(
-            _drawer_head,
-            *self._drawers.values(),
-            width       = _SIDEBAR_WIDTH_COL,
-            visible     = self._drawer_start is not None,
-            sizing_mode = "stretch_height",
-            css_classes = ["cv-sidebar"],
-            styles      = {
-                "background":    "#1e1e2e",
-                "padding":       "8px",
-                "border-right":  "1px solid #45475a",
-                "overflow-y":    "auto",
-                # sizing_mode="stretch_height" above (2026-09, third
-                # attempt at this, verified in an actual headless
-                # browser this time -- see _build_layout()'s matching
-                # comment on plot_area/body/root for the full story).
-                # Matches plot_area's own sizing_mode="stretch_both" so
-                # both fill body's real height and their bottoms align,
-                # each still scrolling independently via its own
-                # overflow-y here.
-                **({} if self._drawer_pinned else _DRAWER_FLOAT_STYLES),
-            },
-        )
-
-        # ---- The rail (issue #55) -------------------------------------------
-        # One button per drawer, down the left edge; replaces the toolbar's
-        # sidebar toggle.  A click opens that drawer, or closes it if it is
-        # the one open.
-        self._rail_btns = {}
-        rail_css = InlineStyleSheet(css=_RAIL_BTN_CSS)
-        for name in self._drawers:
-            b = Button(label=_DRAWER_TITLES[name], width=_RAIL_WIDTH - 4, height=86,
-                       button_type="primary" if name == self._drawer_start else "default",
-                       stylesheets=[rail_css], margin=(4, 2, 2, 2))
-            b.js_on_click(CustomJS(args={"name": name, "uid": _uid},
-                                   code=_DRAWER_CALL_JS + "_d.open(name);"))
-            self._rail_btns[name] = b
-        self._rail = column(
-            *[self._hover(b, f"rail_{n}") for n, b in self._rail_btns.items()],
-            width=_RAIL_WIDTH, sizing_mode="stretch_height",
-            css_classes=["cv-rail"],
-            styles={"background": "var(--cv-bar-bg, #181825)",
-                    "border-right": "1px solid var(--cv-bar-border, #45475a)"},
-        )
+        self._drawer_pin = frame.pin
+        self._drawer_close = frame.close
+        self._sidebar_col = frame.column
+        self._rail_btns = frame.rail_buttons
+        self._rail = frame.rail
         toggle_btn = self._rail
         self._sidebar_toggle_js = None
 
@@ -14391,11 +13150,6 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
         # When enable_flagging=False no such tools exist on either figure
         # and there is nothing here to disable/hide — this row simply has
         # no flagging-related controls in that case.
-        # ---- Separators --------------------------------------------------- #
-        def _sep():
-            return Div(text="&nbsp;|&nbsp;", width=14,
-                       styles={"line-height": "32px", "color": "#45475a"})
-
         # Help for every toolbar control goes to the status area, like
         # the sidebar's (2026-10-07; these were Bokeh tooltips, a second
         # kind of help in one application).
@@ -14405,24 +13159,13 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
         self._install_hotkeys(plot_btn, layout_rbg)
         # Plot ▶ ends any iteration (iteration_subset.py): the chips follow.
         plot_btn.js_on_click(CustomJS(code=_STEP_SUMMARY_LATER_JS))
-        return row(
-            self._hover(plot_btn,   "tb_plot"),
-            self._hover(reload_btn, "tb_reload"),
-            _sep(),
-            self._hover(step_strip, "tb_step"),
-            _sep(),
-            self._hover(self._view_menu, "tb_view"),
-            _sep(),
-            self._hover(self._tb_help_btn, "tb_help"),
-            self._grid_nav,
-            # A window too narrow for the whole row (a laptop, with the
-            # Spectrum / Time series presets added, 2026-10-09) wraps it
-            # onto a second line instead of cutting off its end.  The
-            # padding keeps the last button of a line inside the window:
-            # its own border sat 1-2 px past the edge, which gave the
-            # whole page a horizontal scrollbar (2026-10-14).
-            styles={"flex-wrap": "wrap", "padding-right": "6px",
-                    "box-sizing": "border-box"},
+        return _toolbar_row(
+            [self._hover(plot_btn,   "tb_plot"),
+             self._hover(reload_btn, "tb_reload")],
+            [self._hover(step_strip, "tb_step")],
+            [self._hover(self._view_menu, "tb_view")],
+            [self._hover(self._tb_help_btn, "tb_help"),
+             self._grid_nav],
         )
 
     # ---------------------------------------------------------------------- #
@@ -14540,29 +13283,10 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
                 ("scan", "Scan", self._scan_iter),
                 ("antenna", "Ant", self._antenna_iter),
                 ("baseline", "BL", self._baseline_iter))
-        self._step_chips = {}
-        self._step_btns = {}
-        parts = []
-        for key, name, it in axes:
-            chip = Div(text=f"<span class='cv-chip'>{name}</span>",
-                       stylesheets=[InlineStyleSheet(css=_CHIP_CSS)],
-                       margin=(0, 2, 0, 6), align="center")
-            chip.tags = [name]
-            self._step_chips[key] = chip
-            parts.append(chip)
-            if it is None:
-                continue
-            pair = []
-            for delta, lab, src in ((-1, "◀", it.prev_btn), (1, "▶", it.next_btn)):
-                b = Button(label=lab, button_type="default", disabled=src.disabled,
-                           stylesheets=[dark, icon], margin=(0, 0, 0, 1),
-                           **_IterButtons.BTN_DIMS)
-                b.js_on_click(CustomJS(args={"src": src}, code="""
-for (const cb of (src.js_event_callbacks['button_click'] || [])) cb.execute(src);
-"""))
-                pair.append(b)
-            self._step_btns[key] = tuple(pair)
-            parts += pair
+        self._step_chips, self._step_btns, parts = _step_chips(
+            [(key, name, None if it is None else (it.prev_btn, it.next_btn))
+             for key, name, it in axes],
+            stylesheets=[dark, icon], btn_dims=_IterButtons.BTN_DIMS)
         args = dict(chips=dict(self._step_chips),
                     field_sel=self._field_select, spw_src=self._spw_source,
                     corr_cbg=self._corr_cbg, scan_inp=self._scan_inp,
@@ -14878,69 +13602,17 @@ if (x != null && !isNaN(x)) {
     # ---------------------------------------------------------------------- #
 
     def _build_status_bar(self):
-        _hint_style = {
-            "font-size":   "12px",
-            "font-family": "monospace",
-            "padding":     "4px 10px",
-            "background":  "#181825",
-            "color":       "#89dceb",     # cyan — distinct from status green
-            "border-top":  "1px solid #45475a",
-        }
-        _status_style = {
-            "font-size":   "12px",
-            "font-family": "monospace",
-            "padding":     "4px 10px",
-            "background":  "#181825",
-            "color":       "#a6e3a1",
-            "border-top":  "1px solid #45475a",
-        }
-
-        # cv_status_row: ? reads these only while the status row shows
-        # (help_text.OPEN_HELP_JS); a message may carry a help marker.
-        self._status_div = Div(
-            text        = self._status_text(),
-            sizing_mode = "stretch_width",
-            visible     = True,
-            tags        = [{"cv_status_row": True}],
-            styles      = _status_style,
-        )
-        self._notify_div = Div(
-            text        = "",
-            sizing_mode = "stretch_width",
-            tags        = [{"cv_status_row": True}],
-            styles      = {
-                "font-size":    "12px",
-                "font-family":  "monospace",
-                "padding":      "4px 10px",
-                "background":   "#181825",
-                "color":        "#f38ba8",
-                "min-height":   "18px",
-                "text-align":   "right",
-                "border-top":   "1px solid #45475a",
-                "border-left":  "1px solid #45475a",
-            },
-        )
-        # Shared status-bar line: dataset/config summary (green) on the
-        # left half, flagging feedback (red, via _notify()) on the right
-        # half. Both halves hide together during a sidebar-field hint
-        # (see _focus_blur in _build_sidebar), which needs the full row
-        # width for itself.
-        self._status_row = row(
-            self._status_div, self._notify_div,
-            sizing_mode="stretch_width",
-        )
-
+        # The area itself is the window's (M0b1, 2026-12-16): the status
+        # and message lines, the help rows' style, the fixed height and
+        # the JavaScript that keeps them in step.  What it shows is
+        # visplot's: the status text, and the help rows made below.
+        area = _StatusArea(self._status_text())
+        self._status_div = area.status_div
+        self._notify_div = area.notify_div
+        self._status_row = area.status_row
         # Pre-built hint divs — one per sidebar widget that benefits from help.
         # All start hidden; focus/blur JS toggles visibility.
-        def _hint(spec):
-            # A plain string, or (tracking, label) -- help_text.py.  The
-            # label (the documentation entry ? opens) rides in the Div's
-            # tags, where the key handler finds the one showing.
-            tracking, label = _helptext.split_spec(spec)
-            return Div(text=tracking, sizing_mode="stretch_width",
-                       visible=False, styles=_hint_style,
-                       tags=_helptext.help_tag(label))
-
+        _hint = area.hint
         self._hint_field    = _hint("")   # filled in _build_sidebar with MS data
         self._hint_spw      = _hint("")
         self._hint_corr     = _hint("")
@@ -14985,29 +13657,9 @@ if (x != null && !isNaN(x)) {
         for name, _label, _width, text in _PRESET_BUTTONS:
             setattr(self, f"_hint_preset_{name}", _hint(text))
 
-        # A fixed height (2026-10-09).  The help shown on hover is longer
-        # than the status lines it replaces, and a growing status area
-        # shrank the sidebar and the plots above it: hovering a control
-        # near the bottom of the sidebar pushed that control out from
-        # under the pointer, the help vanished, everything moved back --
-        # the bottom of the sidebar could not be reached.  Now nothing
-        # above moves; a help text longer than the area scrolls inside it.
-        for d in self._hint_divs():
-            d.styles = {**dict(d.styles or {}), "max-height": f"{_STATUS_HEIGHT}px",
-                        "overflow-y": "auto"}
-        self._notify_div.js_on_change("text", CustomJS(
-            args={"all_hints": self._hint_divs(), "status_row": self._status_row,
-                  "status_div": self._status_div},
-            code=_NOTIFY_CHANGED_JS))
-        for d in (self._notify_div, self._status_div):
-            d.js_on_change("text", CustomJS(code=_STATUS_TEXT_CUE_JS))
-        self._status_col = column(
-            self._status_row,
-            *self._hint_divs(),
-            sizing_mode="stretch_width",
-            height=_STATUS_HEIGHT,
-            styles={"overflow": "hidden", "background": "#181825"},
-        )
+        # Every hint is created above, before any control is wrapped by
+        # _hover(); the area caps each at its height (StatusArea.finish).
+        self._status_col = area.finish(self._hint_divs())
         return self._status_col
 
 

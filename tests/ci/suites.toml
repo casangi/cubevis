@@ -157,6 +157,30 @@ requires = ["xradio", "arcae", "xarray_ms"]
 after = "tiny-ms"
 
 [[suite]]
+name = "window"
+# the window pieces visplot and calplot share (cubevis.toolbox.window, M0a):
+# the old module names are the moved modules, visplot holds each moved
+# constant under its old name, and the package imports none of visplot
+pytest = ["tests/manual/window"]
+args = ["-q"]
+
+[[suite]]
+name = "flagging"
+# the flagging pieces visplot and calplot share (cubevis.toolbox.flagging,
+# M0c): FlagDB with another application's delta type, the committer
+# interface, visplot's FlagDB and readers on them; imports none of visplot
+pytest = ["tests/manual/flagging"]
+args = ["-q"]
+
+[[lint]]
+name = "syntax"
+# Lenient on purpose: only what cannot run.  A stricter checker can be
+# added here as another [[lint]] (ruff, say: "ruff check --select
+# E9,F63,F7,F82 cubevis" is syntax errors and undefined names only); the
+# JavaScript kept in Python strings is not looked at by either.
+command = ["{python}", "-m", "compileall", "-q", "cubevis"]
+
+[[suite]]
 name = "caltab"
 # the casa-caltab xarray backend (cubevis.xarray.caltab, calplot C0): the
 # schema table, the entry point, what is not a table; the synthetic source,
@@ -167,11 +191,3 @@ pytest = ["tests/manual/calplot/test_caltab.py", "tests/manual/calplot/test_calt
           "tests/manual/calplot/test_caltab_flags.py", "tests/manual/calplot/test_calplot_reader.py"]
 args = ["-q"]
 requires = ["xarray", "arcae"]
-
-[[lint]]
-name = "syntax"
-# Lenient on purpose: only what cannot run.  A stricter checker can be
-# added here as another [[lint]] (ruff, say: "ruff check --select
-# E9,F63,F7,F82 cubevis" is syntax errors and undefined names only); the
-# JavaScript kept in Python strings is not looked at by either.
-command = ["{python}", "-m", "compileall", "-q", "cubevis"]

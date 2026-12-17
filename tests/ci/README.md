@@ -40,6 +40,13 @@ A test is a quick test because a suite names it, not because of where it is.  To
 * **visplot-panels** -- each panel's gear column beside its plot (issue
   #50) and a zoomed raster keeping its picture through Plot (#48), on the
   tiny MS.
+* **window** -- the window pieces visplot and calplot share
+  (`cubevis.toolbox.window`): old module names still reach the moved
+  modules, and the package imports none of visplot.
+* **flagging** -- the flagging pieces visplot and calplot share
+  (`cubevis.toolbox.flagging`): `FlagDB` with another application's
+  delta type, the committer interface, visplot's `FlagDB` and readers on
+  them; the package imports none of visplot.
 * **syntax** (lint) -- `compileall` only.  A stricter checker can be
   another `[[lint]]` entry; JavaScript kept in Python strings is not
   checked by any of them.

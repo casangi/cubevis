@@ -164,6 +164,14 @@ name = "window"
 pytest = ["tests/manual/window"]
 args = ["-q"]
 
+[[suite]]
+name = "flagging"
+# the flagging pieces visplot and calplot share (cubevis.toolbox.flagging,
+# M0c): FlagDB with another application's delta type, the committer
+# interface, visplot's FlagDB and readers on them; imports none of visplot
+pytest = ["tests/manual/flagging"]
+args = ["-q"]
+
 [[lint]]
 name = "syntax"
 # Lenient on purpose: only what cannot run.  A stricter checker can be

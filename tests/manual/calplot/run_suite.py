@@ -12,14 +12,15 @@ command line, for ``tests/manual/calplot``::
     python run_suite.py --fetch                # get or make the tables the setup names
 
 The setup names the tables (``CALTABLES``: a folder holding ``tl016b/``
-from caltables.tgz and ``sim/`` from ``make_caltables.py``), the
+from vlba_tl016b_caltables_v1.tar.gz and ``sim/`` from ``make_caltables.py``), the
 interpreter, and the browser check.  Without the tables, the tests of real
 and simulated tables skip and the rest run on synthetic tables; without
 casatools in the interpreter, the comparisons with CASA's own reads skip.
 
 ``--fetch`` fills ``CALTABLES`` (section ``[fetch]`` of the setup): the
-TL016B tables from a ``caltables.tgz`` (a path or URL), or made from the
-TL016B data with ``tl016b_caltables.py``; the simulated set made with
+TL016B tables downloaded from casa.nrao.edu (or another archive of them,
+a path or URL), or made from the TL016B data with
+``tl016b_caltables.py``; the simulated set made with
 ``make_caltables.py``; and any items of casangi's test data named.  What
 is there already is left alone.  Making tables needs an interpreter with
 casatools and casatasks (``casa_python``).
@@ -53,7 +54,7 @@ TEMPLATE = '''\
 
 [env]
 # A folder holding the tables (see test_caltab.py):
-#   tl016b/  caltables.tgz from devel/tools/calplot/tl016b_caltables.py
+#   tl016b/  the tables of vlba_tl016b_caltables_v1.tar.gz (python run_suite.py --fetch)
 #   sim/     python devel/tools/calplot/make_caltables.py <folder>/sim
 # Leave it out to run on synthetic tables only.
 CALTABLES = "caltables"
@@ -84,11 +85,13 @@ chrome = ""                  # Chrome / Chromium executable or .app; empty: Goog
 # An interpreter with casatools and casatasks (and CASA's measures data),
 # to make tables; empty: [run] python.  pip install casatools casatasks casadata six
 casa_python = ""
-# tl016b/: a caltables.tgz made by devel/tools/calplot/tl016b_caltables.py
-# (a path or an http(s) URL), with its SHA-256 if you have it ...
-tl016b_tgz = ""
+# tl016b/: an archive of the tables devel/tools/calplot/tl016b_caltables.py
+# makes, a path or an http(s) URL (empty: the one below), with its SHA-256
+# if you have it ...
+tl016b_tgz = "https://casa.nrao.edu/download/devel/casavis/data/vlba_tl016b_caltables_v1.tar.gz"
 tl016b_sha256 = ""
-# ... or the TL016B data to make it from, with casa_python: the guide's
+# ... or, used instead when given, the TL016B data to make them from, with
+# casa_python: the guide's
 # TL016B.idifits (3.8 GB; CASA guide "VLBA Basic Phase-referencing
 # Calibration and Imaging", or the NRAO archive, project TL016), or an MS
 # made from it.  A path or URL.  (A subset makes different tables than the
@@ -175,6 +178,7 @@ def describe(cfg: dict) -> list:
 # --fetch                                                                      #
 # --------------------------------------------------------------------------- #
 
+TL016B_URL = "https://casa.nrao.edu/download/devel/casavis/data/vlba_tl016b_caltables_v1.tar.gz"
 FETCH_DEFAULTS = {"casa_python": "", "tl016b_tgz": "", "tl016b_sha256": "", "tl016b_source": "",
                   "make_sim": True, "casangi": [],
                   "casangi_manifest": "https://downloadnrao.org/file.download.json"}
@@ -241,13 +245,6 @@ def fetch(cfg: dict) -> int:
     print("tl016b/:")
     if (tl / "tl016b.gff" / "table.dat").exists():
         print(f"  have {tl}")
-    elif f["tl016b_tgz"]:
-        try:
-            tables = _unpack_tables(_local(f["tl016b_tgz"], downloads, f["tl016b_sha256"]), tl)
-            print(f"  unpacked {len(tables)} tables into {tl}: {', '.join(tables)}")
-        except Exception as exc:                                        # noqa: BLE001
-            print(f"  ** could not get {f['tl016b_tgz']}: {exc}")
-            ok = False
     elif f["tl016b_source"]:
         if not casa():
             print("  ** making the TL016B tables needs casatools and casatasks (casa_python)")
@@ -270,10 +267,16 @@ def fetch(cfg: dict) -> int:
                 print(f"  ** could not make them: {exc}")
                 ok = False
     else:
-        print("  ** not there, and [fetch] names no tl016b_tgz or tl016b_source.  Either the\n"
-              "     caltables.tgz tl016b_caltables.py makes, or TL016B.idifits (3.8 GB) from the\n"
-              f"     CASA guide \"{GUIDE}\" or the NRAO archive (project TL016).")
-        ok = False
+        tgz = f["tl016b_tgz"] or TL016B_URL
+        try:
+            tables = _unpack_tables(_local(tgz, downloads, f["tl016b_sha256"]), tl)
+            print(f"  unpacked {len(tables)} tables into {tl}: {', '.join(tables)}")
+        except Exception as exc:                                        # noqa: BLE001
+            print(f"  ** could not get {tgz}: {exc}\n"
+                  "     tl016b_source = TL016B.idifits (3.8 GB; CASA guide\n"
+                  f"     \"{GUIDE}\", or the NRAO archive, project TL016)\n"
+                  "     makes them instead, with casa_python.")
+            ok = False
 
     # --- sim/ ------------------------------------------------------------------------------
     sim = root / "sim"

@@ -19,7 +19,7 @@ Most of it runs on synthetic tables, with no data and no CASA.
 
 `CALTABLES` names a folder holding two sets of tables:
 
-    $CALTABLES/tl016b/   caltables.tgz from devel/tools/calplot/tl016b_caltables.py
+    $CALTABLES/tl016b/   vlba_tl016b_caltables_v1.tar.gz (made by devel/tools/calplot/tl016b_caltables.py)
     $CALTABLES/sim/      python devel/tools/calplot/make_caltables.py $CALTABLES/sim
 
 Without it the tests of those tables skip. With casatools in the
@@ -62,13 +62,15 @@ python run_suite.py --fetch     # fills $CALTABLES from the setup's [fetch] sect
 It does only what is missing, so it can be run again after a change to
 `[fetch]`:
 
-- `tl016b/`: unpacks `tl016b_tgz` (a caltables.tgz, path or URL, checked
-  against `tl016b_sha256` when given); else runs `tl016b_caltables.py`
-  on `tl016b_source` (the full TL016B.idifits or its MS: a subset such as
-  casangi's VLBA_TL016B_split.ms makes different tables, and the tests
-  check the numbers of the full run). With neither, it says where the
-  data comes from (the CASA guide "VLBA Basic Phase-referencing
-  Calibration and Imaging", or the NRAO archive, project TL016).
+- `tl016b/`: downloads and unpacks
+  <https://casa.nrao.edu/download/devel/casavis/data/vlba_tl016b_caltables_v1.tar.gz>
+  (`tl016b_tgz` names another archive, a path or URL, checked against
+  `tl016b_sha256` when given). When `tl016b_source` is given instead, it
+  runs `tl016b_caltables.py` on it: the full TL016B.idifits (the CASA
+  guide "VLBA Basic Phase-referencing Calibration and Imaging", or the
+  NRAO archive, project TL016) or its MS. A subset such as casangi's
+  VLBA_TL016B_split.ms makes different tables, and the tests check the
+  numbers of the full run.
 - `sim/`: runs `make_caltables.py` when `make_sim = true`.
 - `casangi/`: the items named in `casangi` from casangi's test-data
   manifest (`casangi_manifest`), downloaded into `downloads/` and

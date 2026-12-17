@@ -66,6 +66,8 @@ class Suite:
         run per file.
     extra_jobs : ``fn(cfg) -> [Job, ...]`` -- runs that are not test files.
     describe : ``fn(cfg) -> [line, ...]`` -- more to say about the setup.
+    fetch : ``fn(cfg) -> int`` -- get or make the data the setup names
+        (``--fetch``; offered only when given).  0: all there.
     """
     name: str
     here: Path
@@ -75,6 +77,7 @@ class Suite:
     jobs_for: Optional[Callable] = None
     extra_jobs: Optional[Callable] = None
     describe: Optional[Callable] = None
+    fetch: Optional[Callable] = None
 
     @property
     def config_name(self) -> str:
@@ -154,6 +157,92 @@ def select_jobs(suite: Suite, cfg: dict, keys: list[str], only: set[str] | None)
             continue
         jobs.append(j)
     return jobs
+
+
+# --------------------------------------------------------------------------- #
+# Fetching (for a suite's ``fetch``)                                           #
+# --------------------------------------------------------------------------- #
+
+def is_url(s: str) -> bool:
+    return str(s).split(":", 1)[0] in ("http", "https", "file")
+
+
+def sha256(path: Path) -> str:
+    import hashlib
+    h = hashlib.sha256()
+    with open(path, "rb") as fh:
+        for block in iter(lambda: fh.read(1 << 20), b""):
+            h.update(block)
+    return h.hexdigest()
+
+
+def download(url: str, dest_dir: Path, *, digest: str | None = None,
+             name: str | None = None) -> Path:
+    """*url* into *dest_dir* (kept: a second call with the file there and
+    its digest right does nothing).  Checks the SHA-256 *digest* if given;
+    a wrong one removes the file and raises."""
+    import shutil
+    import urllib.request
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    out = dest_dir / (name or url.rstrip("/").rsplit("/", 1)[-1])
+    if out.exists() and (digest is None or sha256(out) == digest):
+        print(f"  have {out}")
+        return out
+    part = out.with_name(out.name + ".part")
+    print(f"  fetching {url}", flush=True)
+    t0, done = time.monotonic(), 0
+    with urllib.request.urlopen(url) as r, open(part, "wb") as fh:
+        total = int(r.headers.get("Content-Length") or 0)
+        while True:
+            block = r.read(1 << 20)
+            if not block:
+                break
+            fh.write(block)
+            done += len(block)
+            if total and sys.stdout.isatty():
+                print(f"\r    {done / 2**20:,.0f} of {total / 2**20:,.0f} MiB", end="", flush=True)
+    if total and sys.stdout.isatty():
+        print()
+    if digest is not None and sha256(part) != digest:
+        part.unlink()
+        raise RuntimeError(f"{url}: the download's SHA-256 is not {digest}")
+    shutil.move(part, out)
+    print(f"  got {out.name} ({done / 2**20:,.1f} MiB, {time.monotonic() - t0:.0f} s)")
+    return out
+
+
+def extract(archive: Path, dest: Path) -> list[str]:
+    """A .tgz / .tar(.gz) or .zip into *dest*; the top-level names."""
+    import tarfile
+    import zipfile
+    dest.mkdir(parents=True, exist_ok=True)
+    if zipfile.is_zipfile(archive):
+        with zipfile.ZipFile(archive) as z:
+            names = z.namelist()
+            z.extractall(dest)
+    else:
+        with tarfile.open(archive) as t:
+            names = t.getnames()
+            try:
+                t.extractall(dest, filter="data")
+            except TypeError:                        # Python before 3.12 lacks filter=
+                t.extractall(dest)
+    return sorted({n.split("/", 1)[0] for n in names if n and not n.startswith("__MACOSX")})
+
+
+def run_logged(cmd: list, log: Path, *, cwd: Path | None = None, env: dict | None = None) -> int:
+    """*cmd*, its output in *log* (and its last lines on the screen if it fails)."""
+    log.parent.mkdir(parents=True, exist_ok=True)
+    print(f"  running {' '.join(str(c) for c in cmd[:3])} ... (log: {log})", flush=True)
+    with open(log, "w") as fh:
+        fh.write("$ " + " ".join(str(c) for c in cmd) + "\n\n")
+        fh.flush()
+        rc = subprocess.run([str(c) for c in cmd], cwd=cwd, env=env, stdout=fh,
+                            stderr=subprocess.STDOUT).returncode
+    if rc:
+        tail = log.read_text(errors="ignore").strip().splitlines()[-12:]
+        print("\n".join("    " + t for t in tail))
+    return rc
 
 
 # --------------------------------------------------------------------------- #
@@ -274,6 +363,9 @@ def main(suite: Suite, argv=None, description: str = "") -> int:
                     help="only files whose names contain TEXT (repeatable)")
     ap.add_argument("--failed", action="store_true", help="only what failed in the last run")
     ap.add_argument("--list", action="store_true", help="show what would run, and stop")
+    if suite.fetch:
+        ap.add_argument("--fetch", action="store_true",
+                        help="get or make the data the setup names, and stop")
     args = ap.parse_args(argv)
 
     if args.init:
@@ -291,6 +383,12 @@ def main(suite: Suite, argv=None, description: str = "") -> int:
         print(f"no setup found: python {script} --init writes one to edit")
         return 2
     cfg = load_config(suite, cfg_path)
+    if getattr(args, "fetch", False):
+        print(f"setup: {cfg_path}")
+        rc = suite.fetch(cfg)
+        print("fetch: done; now: python " + script if rc == 0 else
+              "fetch: not everything could be got or made (above)")
+        return rc
     run, env = cfg["run"], cfg["env"]
     base = Path(os.path.expanduser(run["outdir"]))
 

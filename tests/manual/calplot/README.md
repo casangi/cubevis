@@ -53,4 +53,31 @@ per run, `summary.txt` and `results.json`. The summary lists the runs
 with failures, and ends with what changed since the previous run in the
 same outdir.
 
+## Getting the data: `--fetch`
+
+```bash
+python run_suite.py --fetch     # fills $CALTABLES from the setup's [fetch] section, then stops
+```
+
+It does only what is missing, so it can be run again after a change to
+`[fetch]`:
+
+- `tl016b/`: unpacks `tl016b_tgz` (a caltables.tgz, path or URL, checked
+  against `tl016b_sha256` when given); else runs `tl016b_caltables.py`
+  on `tl016b_source` (the full TL016B.idifits or its MS: a subset such as
+  casangi's VLBA_TL016B_split.ms makes different tables, and the tests
+  check the numbers of the full run). With neither, it says where the
+  data comes from (the CASA guide "VLBA Basic Phase-referencing
+  Calibration and Imaging", or the NRAO archive, project TL016).
+- `sim/`: runs `make_caltables.py` when `make_sim = true`.
+- `casangi/`: the items named in `casangi` from casangi's test-data
+  manifest (`casangi_manifest`), downloaded into `downloads/` and
+  unpacked; a SHA-256 that differs from the manifest's is reported.
+
+Making tables needs casatools and casatasks: `casa_python =` names an
+interpreter that has them (empty: `[run] python`). In a fresh venv,
+`pip install casatools casatasks casadata six` (casatasks imports `six`
+without requiring it). Logs of the scripts go to `$CALTABLES/fetch-logs/`.
+It exits 1 if anything could not be got or made.
+
 The runners' machinery is shared: `tests/manual/suite_runner.py`.

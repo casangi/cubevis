@@ -9,12 +9,20 @@ command line, for ``tests/manual/calplot``::
     python run_suite.py -k caltab -k grid      # only runs whose names contain these
     python run_suite.py --failed               # again, only what failed last time
     python run_suite.py --list                 # what would run, and with what
+    python run_suite.py --fetch                # get or make the tables the setup names
 
 The setup names the tables (``CALTABLES``: a folder holding ``tl016b/``
 from caltables.tgz and ``sim/`` from ``make_caltables.py``), the
 interpreter, and the browser check.  Without the tables, the tests of real
 and simulated tables skip and the rest run on synthetic tables; without
 casatools in the interpreter, the comparisons with CASA's own reads skip.
+
+``--fetch`` fills ``CALTABLES`` (section ``[fetch]`` of the setup): the
+TL016B tables from a ``caltables.tgz`` (a path or URL), or made from the
+TL016B data with ``tl016b_caltables.py``; the simulated set made with
+``make_caltables.py``; and any items of casangi's test data named.  What
+is there already is left alone.  Making tables needs an interpreter with
+casatools and casatasks (``casa_python``).
 
 Besides the test files, the setup can run ``cal_grid_browser_check.py``
 (calplot C1a in Chromium) on chosen tables, as one more run named
@@ -36,7 +44,8 @@ from pathlib import Path
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parent))                 # tests/manual: suite_runner
-from suite_runner import Job, Suite, main as _main   # noqa: E402
+from suite_runner import (Job, Suite, download, extract, is_url,   # noqa: E402
+                          main as _main, run_logged, sha256)
 
 TEMPLATE = '''\
 # calplot manual tests: the setup run_suite.py runs them with.
@@ -69,6 +78,28 @@ tables = ["tl016b/cal1.apcal", "tl016b/tl016b.bpass", "tl016b/cal1.dcal",
           "tl016b/tl016b.gff", "tl016b/tl016b.tsys", "tl016b/tl016b.accor"]
 views = [0]                  # which of each table's default views (0: the first)
 chrome = ""                  # Chrome / Chromium executable or .app; empty: Google Chrome
+
+[fetch]
+# python run_suite.py --fetch: fill CALTABLES.  What is there is left alone.
+# An interpreter with casatools and casatasks (and CASA's measures data),
+# to make tables; empty: [run] python.  pip install casatools casatasks casadata six
+casa_python = ""
+# tl016b/: a caltables.tgz made by devel/tools/calplot/tl016b_caltables.py
+# (a path or an http(s) URL), with its SHA-256 if you have it ...
+tl016b_tgz = ""
+tl016b_sha256 = ""
+# ... or the TL016B data to make it from, with casa_python: the guide's
+# TL016B.idifits (3.8 GB; CASA guide "VLBA Basic Phase-referencing
+# Calibration and Imaging", or the NRAO archive, project TL016), or an MS
+# made from it.  A path or URL.  (A subset makes different tables than the
+# tests expect.)
+tl016b_source = ""
+# sim/ is made with make_caltables.py when casa_python has casatools.
+make_sim = true
+# Items of casangi's test data (toolviper's manifest) into CALTABLES/casangi/,
+# e.g. ["VLBA_TL016B_split.ms", "locit-input-pha.cal", "fft_locit_input.sbd"]
+casangi = []
+casangi_manifest = "https://downloadnrao.org/file.download.json"
 '''
 
 BROWSER_DEFAULTS = {"enabled": False, "tables": [], "views": [0], "chrome": ""}
@@ -118,7 +149,8 @@ def describe(cfg: dict) -> list:
     else:
         for sub, what in (("tl016b", "the TL016B tables"), ("sim", "the simulated set")):
             d = os.path.join(root, sub)
-            n = len([p for p in os.listdir(d) if os.path.isdir(os.path.join(d, p))]) \
+            n = len([p for p in os.listdir(d) if not p.endswith(".ms")
+                     and os.path.exists(os.path.join(d, p, "table.dat"))]) \
                 if os.path.isdir(d) else 0
             lines.append(f"  {sub}/: {n} tables" if n else
                          f"  ** no {sub}/ in CALTABLES: the tests of {what} will skip")
@@ -139,8 +171,174 @@ def describe(cfg: dict) -> list:
     return lines
 
 
+# --------------------------------------------------------------------------- #
+# --fetch                                                                      #
+# --------------------------------------------------------------------------- #
+
+FETCH_DEFAULTS = {"casa_python": "", "tl016b_tgz": "", "tl016b_sha256": "", "tl016b_source": "",
+                  "make_sim": True, "casangi": [],
+                  "casangi_manifest": "https://downloadnrao.org/file.download.json"}
+TOOLS = HERE.parents[2] / "devel" / "tools" / "calplot"
+GUIDE = "VLBA Basic Phase-referencing Calibration and Imaging"
+
+
+def _has_casa(py: str) -> bool:
+    try:
+        return subprocess.run([py, "-c", "import casatools, casatasks"], capture_output=True,
+                              timeout=300).returncode == 0
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def _local(src: str, downloads: Path, digest: str = "") -> Path:
+    """*src* as a local path: downloaded into *downloads* if it is a URL."""
+    if is_url(src):
+        return download(src, downloads, digest=digest or None)
+    p = Path(os.path.expanduser(src)).resolve()
+    if not p.exists():
+        raise FileNotFoundError(f"no such file: {p}")
+    if digest and p.is_file() and sha256(p) != digest:
+        raise RuntimeError(f"{p}: its SHA-256 is not {digest}")
+    return p
+
+
+def _unpack_tables(archive: Path, dest: Path) -> list:
+    """The tables of a ``caltables.tgz`` into *dest*: at its top level, or
+    in one folder (a ``tl016b/`` packed whole)."""
+    import shutil
+    top = extract(archive, dest)
+    if len(top) == 1 and (dest / top[0]).is_dir() and not (dest / top[0] / "table.dat").exists():
+        inner = dest / top[0]
+        for p in inner.iterdir():
+            shutil.move(str(p), dest / p.name)
+        inner.rmdir()
+    return sorted(p.name for p in dest.iterdir() if (p / "table.dat").exists())
+
+
+def fetch(cfg: dict) -> int:
+    root = cfg["env"].get("CALTABLES")
+    if not root:
+        print("  set CALTABLES in [env]: the folder the tables go in")
+        return 2
+    root = Path(root)
+    root.mkdir(parents=True, exist_ok=True)
+    f = {**FETCH_DEFAULTS, **(cfg["raw"].get("fetch") or {})}
+    downloads, logs = root / "downloads", root / "fetch-logs"
+    py = os.path.expanduser(f["casa_python"] or cfg["run"]["python"] or sys.executable)
+    has_casa = None
+
+    def casa() -> bool:
+        nonlocal has_casa
+        if has_casa is None:
+            has_casa = _has_casa(py)
+            print(f"  casatools and casatasks in {py}: {'yes' if has_casa else 'no'}")
+        return has_casa
+
+    ok = True
+
+    # --- tl016b/ ---------------------------------------------------------------------------
+    tl = root / "tl016b"
+    print("tl016b/:")
+    if (tl / "tl016b.gff" / "table.dat").exists():
+        print(f"  have {tl}")
+    elif f["tl016b_tgz"]:
+        try:
+            tables = _unpack_tables(_local(f["tl016b_tgz"], downloads, f["tl016b_sha256"]), tl)
+            print(f"  unpacked {len(tables)} tables into {tl}: {', '.join(tables)}")
+        except Exception as exc:                                        # noqa: BLE001
+            print(f"  ** could not get {f['tl016b_tgz']}: {exc}")
+            ok = False
+    elif f["tl016b_source"]:
+        if not casa():
+            print("  ** making the TL016B tables needs casatools and casatasks (casa_python)")
+            ok = False
+        else:
+            try:
+                src = _local(f["tl016b_source"], downloads)
+                work = root / "work" / "tl016b"
+                rc = run_logged([py, TOOLS / "tl016b_caltables.py", src, work],
+                                logs / "tl016b_caltables.log")
+                tgz = work / "caltables.tgz"
+                if rc or not tgz.exists():
+                    print("  ** tl016b_caltables.py did not finish (its log, above)")
+                    ok = False
+                else:
+                    tables = _unpack_tables(tgz, tl)
+                    print(f"  made {len(tables)} tables into {tl}: {', '.join(tables)}")
+                    print(f"  (the MS and its copies stay in {work}; delete it when done)")
+            except Exception as exc:                                    # noqa: BLE001
+                print(f"  ** could not make them: {exc}")
+                ok = False
+    else:
+        print("  ** not there, and [fetch] names no tl016b_tgz or tl016b_source.  Either the\n"
+              "     caltables.tgz tl016b_caltables.py makes, or TL016B.idifits (3.8 GB) from the\n"
+              f"     CASA guide \"{GUIDE}\" or the NRAO archive (project TL016).")
+        ok = False
+
+    # --- sim/ ------------------------------------------------------------------------------
+    sim = root / "sim"
+    print("sim/:")
+    if (sim / "sim.G" / "table.dat").exists():
+        print(f"  have {sim}")
+    elif not f["make_sim"]:
+        print("  not made (make_sim = false)")
+    elif not casa():
+        print("  ** making the simulated set needs casatools and casatasks (casa_python):\n"
+              "     pip install casatools casatasks casadata six")
+        ok = False
+    else:
+        rc = run_logged([py, TOOLS / "make_caltables.py", sim], logs / "make_caltables.log")
+        made = (sim / "sim.G" / "table.dat").exists()
+        print(f"  made {sim}" if (rc == 0 and made) else "  ** make_caltables.py failed (above)")
+        ok = ok and rc == 0 and made
+
+    # --- casangi's test data -------------------------------------------------------------------
+    if f["casangi"]:
+        print("casangi/:")
+        dest = root / "casangi"
+        try:
+            manifest = _manifest(f["casangi_manifest"], downloads)
+        except Exception as exc:                                        # noqa: BLE001
+            print(f"  ** could not read the manifest {f['casangi_manifest']}: {exc}")
+            return 1
+        base = f["casangi_manifest"].rsplit("/", 1)[0]
+        for name in f["casangi"]:
+            if (dest / name).exists():
+                print(f"  have {dest / name}")
+                continue
+            meta = manifest.get(name)
+            if meta is None:
+                print(f"  ** {name} is not in the manifest")
+                ok = False
+                continue
+            path = meta.get("path", "").strip("/")
+            url = f"{base}/{path}/{meta['file']}" if path else f"{base}/{meta['file']}"
+            try:
+                zf = download(url, downloads)
+                if meta.get("hash") and sha256(zf) != meta["hash"]:
+                    print(f"  note: {zf.name}'s SHA-256 differs from the manifest's hash")
+                top = extract(zf, dest)
+                print(f"  {name}: {', '.join(top)}")
+            except Exception as exc:                                    # noqa: BLE001
+                print(f"  ** {name}: {exc}")
+                ok = False
+    return 0 if ok else 1
+
+
+def _manifest(url: str, downloads: Path) -> dict:
+    import json
+    import urllib.request
+    if is_url(url):
+        with urllib.request.urlopen(url) as r:
+            data = json.loads(r.read().decode())
+    else:
+        data = json.loads(Path(os.path.expanduser(url)).read_text())
+    return data.get("metadata", data)
+
+
 SUITE = Suite(name="calplot", here=HERE, template=TEMPLATE, run_defaults={"timeout": 900},
-              check_paths=("CALTABLES",), extra_jobs=extra_jobs, describe=describe)
+              check_paths=("CALTABLES",), extra_jobs=extra_jobs, describe=describe,
+              fetch=fetch)
 
 
 def main(argv=None) -> int:

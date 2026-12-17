@@ -259,3 +259,70 @@ with model ids renamed (`--canonical`) and with Bokeh's own ids.
   `test_info_block_integration` and `test_panel_sizes` fail on the tiny MS
   as before (they need TW Hya); the first checks the built page, not the
   source, so the move does not touch it.
+
+## 4. M0b4: the keys, the chips, the toolbar row, the theme switch (2026-12-16, base `5957cd5d`)
+
+The last part of M0b. Each of these mixed what any cubevis window does
+with what visplot does, so each is split: the frame goes to `window/`,
+visplot keeps its own part and composes the two. Composed, each script is
+the same string as before, so the page check still applies.
+
+### What moved
+
+- **Keys**, new `window/keys.py`: `keys_js(cases, helpers=, title=)`.
+  The frame is what any application's keys need: act only over the
+  application in a notebook (always when it owns the window), leave typing
+  and Ctrl / Cmd / Alt alone, `?` shows the key sheet (titled by `title`,
+  rows from the `keys` arg), Esc closes an unpinned drawer, and `press(b)`
+  runs a button's own callbacks. visplot keeps its key table (`_HOTKEYS`),
+  its stepping helper (`_HOTKEY_STEP_JS`) and its cases
+  (`_HOTKEY_CASES_JS`: arrows, brackets, Enter, U, R, 1-4, D V G, B);
+  `_HOTKEYS_JS` is now `keys_js(...)` of those.
+- **Chips**, `window/toolbar.py`: `chips_js(values)` is the frame of
+  `_STEP_SUMMARY_JS` (`esc`, `pick` -- a selection table's ticked rows or
+  the row being stepped -- and drawing each chip, a click opening the Data
+  drawer); visplot keeps `_STEP_VALUES_JS`, which reads its field, SPW,
+  correlation, scan, antenna and baseline controls. `CHIPS_LATER_JS` is
+  `_STEP_SUMMARY_LATER_JS`. `step_chips(axes, stylesheets=, btn_dims=)`
+  builds the chips and their ◀ ▶ (from `_build_step_strip`).
+- **Toolbar row**, `window/toolbar.py`: `toolbar_row(*groups)` with
+  `separator()` between groups, wrapping in a narrow window (from
+  `_build_toolbar`). visplot passes its groups: Plot and Reload, what is
+  plotted, View, Help and the grid's navigation.
+- **Theme switch**, `window/theme.py`: `THEME_RESTYLE_JS`, moved
+  unchanged. Every block in it already runs only for the parts it is
+  given, so calplot passes what it has. The callback around it stays
+  visplot's: it asks visplot's server side for re-shaded images.
+
+### Checks
+
+- Page JSON against the untouched `f522cbb2`: identical with `--canonical`
+  for the default page, `layout="grid"`, and the Data drawer open and
+  pinned in the light theme. With Bokeh's own ids the only difference is
+  the ids of the three separators, now created after the controls beside
+  them (24 id lines; nothing else).
+- In Chromium (`devel/tools/visplot_headless`, tiny MS), before and after,
+  same results: V opens the View drawer, Esc closes it, D opens Data; →
+  steps to the first baseline and plots, and the BL chip shows
+  `▶ test_antenna_0&test_antenna_1`; `?` away from any control shows
+  "visplot keys" and the sheet, a key closes it; the theme switch turns
+  the page white and the label to "🌙 Dark", and back.
+- `test_drawers.py` runs `_HOTKEYS_JS` under node (the inner-loop keys,
+  typing and modifiers, notebook scope): 12 pass, as before.
+- `test_window_moves.py`: each composed script equals the frame around
+  visplot's part; the frames name none of visplot's controls;
+  `step_chips`, `toolbar_row`; and the key frame under node with another
+  application's key table (its own key, Esc, `?` with the sheet titled
+  "calplot keys"). 25 tests.
+- `test_colormap_sync.py` checked the restyle's text in visplot's source;
+  it now reads `THEME_RESTYLE_JS` from `window/theme.py`. 31 pass.
+- `test_time_gaps` 17, `test_freq_gaps` 50, `test_scatter_time_gaps` 32,
+  `test_help_text` 166, `test_checkbox_guard` 2, `test_scatter_presets`
+  24, `test_time_labels` 29, `test_panel_sizes` 26 (9 skip): as before.
+
+### Not moved
+
+visplot's key table and cases, its chips' values, which controls its
+toolbar holds, and the theme callback's request for re-shaded images.
+Flagging's shared parts (flag bar, FlagDB, committer interface) are M0c,
+into `cubevis.toolbox.flagging`, before calplot's C2.

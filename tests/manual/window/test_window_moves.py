@@ -19,6 +19,8 @@ Grid layouts, on the quick tests' tiny MS).
 from __future__ import annotations
 
 import importlib
+import json as _json
+import shutil as _shutil
 import subprocess
 import sys
 
@@ -33,7 +35,7 @@ MOVED_MODULES = {
 
 MOVED_CONSTANTS = {
     "theme": ["DARK_TABLE_CSS", "LIGHT_TABLE_CSS", "DARK_WIDGET_CSS",
-              "LIGHT_WIDGET_CSS", "DARK_TABS_CSS", "LIGHT_TABS_CSS"],
+              "LIGHT_WIDGET_CSS", "DARK_TABS_CSS", "LIGHT_TABS_CSS", "THEME_RESTYLE_JS"],
     "drawers": ["RAIL_WIDTH", "DRAWER_FLOAT_STYLES", "RAIL_BTN_CSS",
                 "DRAWER_JS", "DRAWER_CALL_JS"],
     "view_menu": ["VIEW_MENU_JS"],
@@ -193,3 +195,115 @@ def test_on_document_ready_without_a_context_notes_tab_scripts():
     on_document_ready(None, cb, description="d", tab_scripts=tabs)
     assert tabs == [cb]
     assert any(cb in cbs for cbs in curdoc().callbacks._js_event_callbacks.values())
+
+
+# --------------------------------------------------------------------------
+# M0b4 (2026-12-16): the keys' frame, the chips, the toolbar row, the
+# theme switch's restyle
+# --------------------------------------------------------------------------
+
+def test_visplot_keys_are_the_shared_frame_around_its_cases():
+    from cubevis.toolbox.window.keys import keys_js
+    from cubevis.toolbox.visplot import visibility_plotter as vp
+    assert vp._HOTKEYS_JS == keys_js(vp._HOTKEY_CASES_JS, helpers=vp._HOTKEY_STEP_JS,
+                                     title="visplot keys")
+    frame = keys_js("", title="calplot keys")
+    # the frame names none of visplot's controls
+    for name in ("plot_btn", "layout_rbg", "steps", "undo", "reach_bl", "flag_bar", "visplot"):
+        assert name not in frame, name
+    assert "calplot keys" in frame and "case 'Escape':" in frame
+    assert "&lt;b&gt;" in keys_js("", title="<b>")
+
+
+def test_visplot_chips_are_the_shared_frame_around_its_values():
+    from cubevis.toolbox.window.toolbar import chips_js, CHIPS_LATER_JS
+    from cubevis.toolbox.visplot import visibility_plotter as vp
+    assert vp._STEP_SUMMARY_JS == chips_js(vp._STEP_VALUES_JS)
+    assert vp._STEP_SUMMARY_LATER_JS is CHIPS_LATER_JS
+    frame = chips_js("const vals = {};\n")
+    for name in ("field_sel", "spw_src", "corr_cbg", "scan_inp", "ant_src", "bl_src"):
+        assert name not in frame, name
+    assert "const pick = " in frame and "window.__cvStepSummary();" in frame
+
+
+def test_step_chips():
+    from bokeh.models import Button, InlineStyleSheet
+    from cubevis.toolbox.window.toolbar import step_chips
+    prev, nxt = Button(label="p"), Button(label="n", disabled=True)
+    css = InlineStyleSheet(css="")
+    chips, btns, parts = step_chips([("spw", "SPW", (prev, nxt)), ("corr", "Corr", None)],
+                                    stylesheets=[css], btn_dims={"width": 22})
+    assert list(chips) == ["spw", "corr"] and list(btns) == ["spw"]
+    b0, b1 = btns["spw"]
+    assert parts == [chips["spw"], b0, b1, chips["corr"]]
+    assert chips["corr"].tags == ["Corr"] and "cv-chip" in chips["corr"].text
+    assert (b0.label, b1.label) == ("\u25c0", "\u25b6")
+    assert b1.disabled is True and b0.width == 22 and b0.stylesheets == [css]
+    # each runs its drawer button's own callbacks
+    assert b0.js_event_callbacks["button_click"][0].args["src"] is prev
+
+
+def test_toolbar_row():
+    from bokeh.models import Div
+    from cubevis.toolbox.window.toolbar import toolbar_row
+    a, b, c = Div(), Div(), Div()
+    r = toolbar_row([a, b], [], [c])
+    kids = list(r.children)
+    assert kids[0] is a and kids[1] is b and kids[4] is c
+    assert [k.text for k in (kids[2], kids[3])] == ["&nbsp;|&nbsp;"] * 2
+    assert r.styles["flex-wrap"] == "wrap"
+
+
+def test_theme_restyle_moved():
+    from cubevis.toolbox.window import theme
+    from cubevis.toolbox.visplot import visibility_plotter as vp
+    assert vp._THEME_RESTYLE_JS is theme.THEME_RESTYLE_JS
+    assert "function _step(name, fn)" in theme.THEME_RESTYLE_JS
+
+
+_NODE = _shutil.which("node")
+
+_KEY_HARNESS = r"""
+const listeners = [], body = [];
+const window = {};
+const el = () => ({style: {}, appendChild(c) { this.kid = c; }, addEventListener() {}});
+const document = {addEventListener: (t, f) => listeners.push([t, f]),
+                  getElementById: () => null, createElement: el,
+                  body: {appendChild: (c) => body.push(c)}};
+function key(k) {
+    let prevented = false;
+    const e = {key: k, ctrlKey: false, metaKey: false, altKey: false, shiftKey: false,
+        repeat: false, defaultPrevented: false, composedPath: () => [{tagName: 'DIV'}],
+        preventDefault: () => { prevented = true; }, stopPropagation() {}};
+    for (const [t, f] of listeners) if (t === 'keydown') f(e);
+    return prevented;
+}
+"""
+
+
+@pytest.mark.skipif(_NODE is None, reason="node not on PATH")
+def test_keys_frame_runs_another_applications_keys():
+    """A second application's key table in the frame: its own case, the
+    frame's Esc (closes an unpinned drawer) and ? (the sheet, titled)."""
+    from cubevis.toolbox.window.keys import keys_js
+    code = keys_js("""
+        case 'a': if (press(ant_next)) done = true; break;
+""", title="calplot keys")
+    script = _KEY_HARNESS + f"""
+const pressed = [];
+const ant_next = {{disabled: false, js_event_callbacks:
+    {{button_click: [{{execute: () => pressed.push('ant+')}}]}}}};
+const calls = [];
+window.__cvDrawerFor = {{c1: {{open: (n) => calls.push(n), state: {{open: 'data', pinned: false}}}}}};
+new Function('window', 'document', 'ant_next', 'owns_window', 'keys', 'uid', 'setTimeout',
+             {_json.dumps(code)})(window, document, ant_next, true, [['A', 'next antenna']], 'c1',
+                                 (f) => f());
+const out = [key('a'), key('Escape'), key('z'), key('?')];
+console.log(JSON.stringify({{pressed, calls, out, sheet: body.length ? body[0].kid.innerHTML : ''}}));
+"""
+    r = subprocess.run([_NODE, "-e", script], capture_output=True, text=True, timeout=60)
+    assert r.returncode == 0, r.stderr
+    r = _json.loads(r.stdout.strip().splitlines()[-1])
+    assert r["pressed"] == ["ant+"] and r["calls"] == [None]
+    assert r["out"] == [True, True, False, False]
+    assert "calplot keys" in r["sheet"] and "next antenna" in r["sheet"]

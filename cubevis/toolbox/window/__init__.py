@@ -17,7 +17,9 @@ help text) stays with it.  Flagging has its own subpackage
 M0a (2026-12-16), moved from ``cubevis.toolbox.visplot`` unchanged:
 
 ``theme``
-    the light and dark styles for Bokeh's widgets, tabs and tables.
+    the light and dark styles for Bokeh's widgets, tabs and tables, and
+    the theme switch's restyle (``THEME_RESTYLE_JS``, M0b4), which
+    recolors each part of the window it is given.
 ``drawers``
     the rail down the left edge and the drawers it opens (``DRAWER_JS``);
     ``Drawers`` builds them, the application giving each drawer's
@@ -25,7 +27,15 @@ M0a (2026-12-16), moved from ``cubevis.toolbox.visplot`` unchanged:
 ``view_menu``
     the View menu's pop-up (``VIEW_MENU_JS``).
 ``toolbar``
-    the chips' style, small icon buttons, the gear icon.
+    the chips' style, small icon buttons, the gear icon; the chips
+    (``step_chips``, their script ``chips_js`` around the application's
+    values) and the toolbar row with its separators (``toolbar_row``)
+    (M0b4).
+``keys``
+    the frame an application's keys run in (``keys_js``): where keys
+    act, typing and modifiers left alone, the key sheet on **?**, Esc
+    closing the drawer; the application gives its key cases and the
+    sheet's rows (M0b4).
 ``status``
     the status area at the bottom and the help shown in it;
     ``StatusArea`` builds it, the application giving the status text and
@@ -48,11 +58,11 @@ The old names (``cubevis.toolbox.visplot.prefs`` and the rest) remain as
 aliases of the moved modules, and ``visibility_plotter`` imports each
 moved constant under its old name, so existing imports keep working.
 
-Not yet here, still visplot's, because they name visplot's own controls:
-the key bindings and their sheet (``_HOTKEYS``, ``_HOTKEYS_JS``), the
-chips' contents (``_STEP_SUMMARY_JS``), the theme switch's restyle list
-(``_THEME_RESTYLE_JS``) and the toolbar's construction
-(``_build_toolbar``).  They come in M0b4, split into what is shared and
-what each application passes in.  ``open_tab.list_dir``
+Still visplot's, because they are visplot's own: its key table and key
+cases (``_HOTKEYS``, ``_HOTKEY_CASES_JS``), its chips' values
+(``_STEP_VALUES_JS``), which controls go on its toolbar
+(``_build_toolbar``), and the theme switch's callback around the restyle
+(it asks visplot's server side for re-shaded images).  Flagging's shared
+parts move in M0c (``cubevis.toolbox.flagging``).  ``open_tab.list_dir``
 still recognizes measurement sets only; calplot adds cal tables.
 """

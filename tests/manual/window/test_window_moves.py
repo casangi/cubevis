@@ -84,3 +84,62 @@ def test_window_imports_no_visplot():
     r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, timeout=120)
     assert r.returncode == 0, r.stderr
     assert r.stdout.strip() == "", f"window imported visplot: {r.stdout.strip()}"
+
+
+# --------------------------------------------------------------------------
+# M0b1, M0b2 (2026-12-16): the status area and the drawers as classes.
+# visplot's page built through them is the same as before (page_json.py
+# --canonical, and Bokeh's own ids too: default, Grid, and the Data drawer
+# open and pinned in the light theme).
+# --------------------------------------------------------------------------
+
+def test_status_area_builds_the_area():
+    from bokeh.models import Div
+    from cubevis.toolbox.window.status import STATUS_HEIGHT, StatusArea
+    area = StatusArea("status text")
+    assert area.status_div.text == "status text"
+    assert list(area.status_row.children) == [area.status_div, area.notify_div]
+    h1 = area.hint("plain help")
+    h2 = area.hint(("tracked help", "vp-scan"))
+    assert isinstance(h1, Div) and not h1.visible and h1.text == "plain help"
+    assert h2.text == "tracked help"
+    col = area.finish([h1, h2])
+    assert col is area.column and col.height == STATUS_HEIGHT
+    assert list(col.children) == [area.status_row, h1, h2]
+    for h in (h1, h2):
+        assert h.styles["max-height"] == f"{STATUS_HEIGHT}px"
+    # the message line keeps the help rows laid out when it changes
+    cbs = area.notify_div.js_property_callbacks["change:text"]
+    assert any(cb.args.get("all_hints") == [h1, h2] for cb in cbs)
+
+
+def test_drawers_build_the_rail_and_container():
+    from bokeh.models import Div, InlineStyleSheet
+    from cubevis.toolbox.window.drawers import DRAWER_FLOAT_STYLES, Drawers
+    css = InlineStyleSheet(css="")
+    seen = []
+
+    def hover(w, name):
+        seen.append(name)
+        return w
+
+    kids = {"data": [Div(text="d")], "view": [Div(text="v")]}
+    fr = Drawers(kids, {"data": "Data", "view": "View"}, start=None, pinned=False,
+                 uid="u1", width=280, column_width=296, stylesheet=css,
+                 title_color="#fff", hover=hover)
+    assert list(fr.drawers) == ["data", "view"]
+    assert not fr.column.visible and not any(d.visible for d in fr.drawers.values())
+    assert fr.column.styles["left"] == DRAWER_FLOAT_STYLES["left"]     # floats unpinned
+    assert [b.label for b in fr.rail_buttons.values()] == ["Data", "View"]
+    assert seen == ["drawer_pin", "drawer_close", "rail_data", "rail_view"]
+    args = fr.script_args()
+    assert args["sidebar"] is fr.column and args["start"] == "" and args["uid"] == "u1"
+
+    fr2 = Drawers(kids, {"data": "Data", "view": "View"}, start="view", pinned=True,
+                  uid="u2", width=280, column_width=296, stylesheet=css,
+                  title_color="#fff")
+    assert fr2.column.visible and fr2.drawers["view"].visible
+    assert not fr2.drawers["data"].visible and fr2.pin.active
+    assert "left" not in fr2.column.styles                              # pinned: beside
+    assert fr2.rail_buttons["view"].button_type == "primary"
+    assert fr2.title.text == "View"

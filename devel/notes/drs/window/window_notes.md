@@ -133,3 +133,71 @@ other files that read moved constants (`test_help_text`,
   needs `ssh`, which the sandbox does not have.
 - `page_json.py` is worth keeping for M0b and M0c, where code moves out of
   `_build_sidebar` and `_build_toolbar`: the page must come out the same.
+
+---
+
+## 2. M0b1 and M0b2: the status area and the drawers as classes (2026-12-16, base `a2ff7321`)
+
+Branch `shared-toolbox` (Darrell, 2026-12-16, from `55-second-ui-refactor`
+with M0a committed as `a2ff7321`).
+
+M0b is split in four, so each part can be checked on its own:
+
+| Slice | What | How it is checked |
+|---|---|---|
+| **M0b1** | the status area: `window.status.StatusArea` | page identical |
+| **M0b2** | the drawers and the rail: `window.drawers.Drawers` | page identical |
+| M0b3 | the page around them (`_build_layout`: the page's CSS and background, the body row, the root column, the page-wide scripts) | page identical |
+| M0b4 | the toolbar's frame, the keys and the theme switch, whose JavaScript names visplot's controls today | JavaScript changes, so not identical: tests and a check in a browser |
+
+### M0b1: `StatusArea`
+
+`_build_status_bar` made the status line, the message line, every help
+row, the area's fixed height and the JavaScript that keeps them in step.
+The making moves; what is shown stays. `StatusArea(status_text)` makes the
+two lines and their row; `area.hint(spec)` makes a help row (a plain
+string, or (tracking, label) for **?**); `area.finish(hints)` caps each
+row at the area's height, wires the message line's JavaScript
+(`NOTIFY_CHANGED_JS`, `STATUS_TEXT_CUE_JS`) and returns the column. visplot
+still decides which help rows exist and keeps each as `self._hint_<name>`
+(its `_hover` and `_hint_divs` find them there). The styles are
+`HINT_STYLE`, `STATUS_STYLE`, `NOTIFY_STYLE`.
+
+### M0b2: `Drawers`
+
+`_build_sidebar` built the drawer container, each drawer, the header
+(title, 📌, ✕) and the rail. `Drawers(contents, titles, start=, pinned=,
+uid=, width=, column_width=, stylesheet=, title_color=, hover=)` does it
+now; `script_args()` gives `DRAWER_JS`'s arguments for the page script in
+`_build_layout`. visplot gives the drawers' contents, the titles
+(`_DRAWER_TITLES`), the drawer open at start (the `sidebar_open`
+preference), its sizes and section color, and `hover` (its `_hover`, which
+attaches a help row). The attributes visplot had (`_drawers`,
+`_drawer_title`, `_drawer_pin`, `_drawer_close`, `_sidebar_col`,
+`_rail_btns`, `_rail`) are the frame's models, so everything that used
+them is unchanged.
+
+### Checks
+
+- **The page, before and after**, with `page_json.py`, which gains
+  `--canonical` (ids renamed by where they first appear, so the same
+  models made in another order still compare equal) and `--prefs` (a
+  preference layer as JSON). Identical, **with Bokeh's own ids too** (the
+  models are made in the same order as before), for: the default page;
+  `layout="grid"`; and the Data drawer open and pinned in the light theme
+  (`--prefs '{"app": {"sidebar_open": true, "theme": "light"}}'`, compared
+  with the untouched `f522cbb2`).
+- **New tests** in `tests/manual/window/test_window_moves.py`: the status
+  area's lines, rows, height and wiring; the drawers floating or pinned,
+  the drawer open at start, the rail's buttons, `hover` called for each
+  control, `script_args`. 16 tests.
+- **visplot's files that cover these parts**, one process each, against
+  the untouched code: `test_drawers` 24, `test_help_labels` 7,
+  `test_build_layout_visibility` 6, `test_flag_reach` 56,
+  `test_startup_settings` 6, `test_open_ms` 15, `test_prefs` 82: as
+  before. `test_layout_pin_and_stepping` fails as before on the tiny MS.
+  `test_help_text` had one failure, a test reading the moved lines from
+  `visibility_plotter.py`'s source; it now reads them from `StatusArea`'s
+  and checks that visplot uses it (166 pass).
+- Eight test files in **one** pytest process ran the sandbox out of
+  memory; run them one per process (`run_suite.py` does).

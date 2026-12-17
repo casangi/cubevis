@@ -19,13 +19,17 @@ M0a (2026-12-16), moved from ``cubevis.toolbox.visplot`` unchanged:
 ``theme``
     the light and dark styles for Bokeh's widgets, tabs and tables.
 ``drawers``
-    the rail down the left edge and the drawers it opens (``DRAWER_JS``).
+    the rail down the left edge and the drawers it opens (``DRAWER_JS``);
+    ``Drawers`` builds them, the application giving each drawer's
+    contents (M0b2).
 ``view_menu``
     the View menu's pop-up (``VIEW_MENU_JS``).
 ``toolbar``
     the chips' style, small icon buttons, the gear icon.
 ``status``
-    the status area at the bottom and the help shown in it.
+    the status area at the bottom and the help shown in it;
+    ``StatusArea`` builds it, the application giving the status text and
+    its help rows (M0b1).
 ``page``
     page-wide JavaScript installed once: guards on Bokeh's views, no
     autofill, the connection status while a call waits.
@@ -45,8 +49,8 @@ moved constant under its old name, so existing imports keep working.
 Not yet here, still visplot's, because they name visplot's own controls:
 the key bindings and their sheet (``_HOTKEYS``, ``_HOTKEYS_JS``), the
 chips' contents (``_STEP_SUMMARY_JS``), the theme switch's restyle list
-(``_THEME_RESTYLE_JS``), the rail's and toolbar's construction
-(``_build_sidebar``, ``_build_toolbar``).  They come in M0b, split into
-what is shared and what each application passes in.  ``open_tab.list_dir``
+(``_THEME_RESTYLE_JS``), the toolbar's construction (``_build_toolbar``)
+and the page around them (``_build_layout``).  They come in M0b3 and M0b4,
+split into what is shared and what each application passes in.  ``open_tab.list_dir``
 still recognizes measurement sets only; calplot adds cal tables.
 """

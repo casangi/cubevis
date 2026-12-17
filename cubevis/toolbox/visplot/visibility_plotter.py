@@ -152,6 +152,7 @@ from ..window.theme import (
     DARK_TABS_CSS as _DARK_TABS_CSS,
     LIGHT_TABS_CSS as _LIGHT_TABS_CSS,
 )
+from ..window.drawers import Drawers as _Drawers
 from ..window.drawers import (
     RAIL_WIDTH as _RAIL_WIDTH,
     DRAWER_FLOAT_STYLES as _DRAWER_FLOAT_STYLES,
@@ -168,6 +169,7 @@ from ..window.toolbar import (
     GEAR_ICON_SVG as _GEAR_ICON_SVG,
     GEAR_ICON_DATA_URI as _GEAR_ICON_DATA_URI,
 )
+from ..window.status import StatusArea as _StatusArea
 from ..window.status import (
     STATUS_HEIGHT as _STATUS_HEIGHT,
     HINT_ALERT_ROW_PX as _HINT_ALERT_ROW_PX,
@@ -10369,12 +10371,7 @@ html, body { height: 100%; margin: 0; }
         # the row is the box it is placed in), then the plots.
         self._app_context.add_init_script(
             code=_DRAWER_JS,
-            args=dict(sidebar=self._sidebar_col, drawers=dict(self._drawers),
-                      rail=dict(self._rail_btns), title=self._drawer_title,
-                      pin=self._drawer_pin, titles=dict(_DRAWER_TITLES),
-                      float_styles=dict(_DRAWER_FLOAT_STYLES),
-                      start=self._drawer_start or "", pinned=self._drawer_pinned,
-                      uid=self._hotkey_scope_id),
+            args=self._drawer_frame.script_args(),
             description="drawers",
         )
         body = row(
@@ -11902,94 +11899,27 @@ if (!r.ok) {
         self._drawer_start = "data" if _start_open else None
         self._drawer_pinned = _start_open
 
-        def _drawer(name, kids):
-            d = column(*kids, width=_SIDEBAR_WIDTH, visible=(name == self._drawer_start),
-                       css_classes=[f"cv-drawer-{name}"], margin=(0, 0, 0, 0))
-            # Every section keeps its own height (2026-10-08).  Bokeh's
-            # layout stylesheet caps each child of a column at
-            # ``max-height: 100%``; in a drawer that scrolls, a section
-            # taller than the window (the Flagging panel) was cut to the
-            # window's height and the next section drawn over the rest of
-            # it.  The drawer scrolls instead.
-            for child in kids:
-                child.styles = {**dict(child.styles or {}), "max-height": "none"}
-            d.styles = {"max-height": "none"}
-            return d
-
-        self._drawers = {"data": _drawer("data", data_kids),
-                         "view": _drawer("view", view_kids)}
+        # The drawers, their header and the rail are the window's (M0b2,
+        # 2026-12-16; cubevis.toolbox.window.drawers.Drawers); what each
+        # drawer holds, the titles and the drawer open at start are
+        # visplot's.
+        _contents = {"data": data_kids, "view": view_kids}
         if flag_kids:
-            self._drawers["flag"] = _drawer("flag", flag_kids)
-
-        # Header: which drawer this is, Pin, and close.
-        self._drawer_title = Div(
-            text=_DRAWER_TITLES.get(self._drawer_start or "data", ""),
-            width=_SIDEBAR_WIDTH - 2 * 34 - 8, stylesheets=[dark],
-            styles={"font-weight": "bold", "font-size": "14px", "color": _SECTION_DARK},
-            margin=(4, 0, 6, 0))
-        self._drawer_title.tags = ["section-label", "drawer"]
+            _contents["flag"] = flag_kids
+        frame = _Drawers(_contents, _DRAWER_TITLES,
+                         start=self._drawer_start, pinned=self._drawer_pinned,
+                         uid=self._hotkey_scope_id, width=_SIDEBAR_WIDTH,
+                         column_width=_SIDEBAR_WIDTH_COL, stylesheet=dark,
+                         title_color=_SECTION_DARK, hover=self._hover)
+        self._drawer_frame = frame
+        self._drawers = frame.drawers
+        self._drawer_title = frame.title
         self._section_divs.append(self._drawer_title)
-        self._drawer_pin = Toggle(label="📌", active=self._drawer_pinned,
-                                  width=30, height=26, button_type="default",
-                                  stylesheets=[dark], margin=(2, 2, 6, 2))
-        self._drawer_close = Button(label="✕", width=30, height=26,
-                                    button_type="default", stylesheets=[dark],
-                                    margin=(2, 0, 6, 2))
-        _uid = self._hotkey_scope_id
-        self._drawer_pin.js_on_change("active", CustomJS(
-            args={"uid": _uid}, code=_DRAWER_CALL_JS + "_d.pin(cb_obj.active);"))
-        self._drawer_close.js_on_click(CustomJS(
-            args={"uid": _uid}, code=_DRAWER_CALL_JS + "_d.open(null);"))
-        _drawer_head = row(self._drawer_title,
-                           self._hover(self._drawer_pin, "drawer_pin"),
-                           self._hover(self._drawer_close, "drawer_close"),
-                           width=_SIDEBAR_WIDTH, margin=(0, 0, 0, 0),
-                           styles={"max-height": "none"})
-
-        self._sidebar_col = column(
-            _drawer_head,
-            *self._drawers.values(),
-            width       = _SIDEBAR_WIDTH_COL,
-            visible     = self._drawer_start is not None,
-            sizing_mode = "stretch_height",
-            css_classes = ["cv-sidebar"],
-            styles      = {
-                "background":    "#1e1e2e",
-                "padding":       "8px",
-                "border-right":  "1px solid #45475a",
-                "overflow-y":    "auto",
-                # sizing_mode="stretch_height" above (2026-09, third
-                # attempt at this, verified in an actual headless
-                # browser this time -- see _build_layout()'s matching
-                # comment on plot_area/body/root for the full story).
-                # Matches plot_area's own sizing_mode="stretch_both" so
-                # both fill body's real height and their bottoms align,
-                # each still scrolling independently via its own
-                # overflow-y here.
-                **({} if self._drawer_pinned else _DRAWER_FLOAT_STYLES),
-            },
-        )
-
-        # ---- The rail (issue #55) -------------------------------------------
-        # One button per drawer, down the left edge; replaces the toolbar's
-        # sidebar toggle.  A click opens that drawer, or closes it if it is
-        # the one open.
-        self._rail_btns = {}
-        rail_css = InlineStyleSheet(css=_RAIL_BTN_CSS)
-        for name in self._drawers:
-            b = Button(label=_DRAWER_TITLES[name], width=_RAIL_WIDTH - 4, height=86,
-                       button_type="primary" if name == self._drawer_start else "default",
-                       stylesheets=[rail_css], margin=(4, 2, 2, 2))
-            b.js_on_click(CustomJS(args={"name": name, "uid": _uid},
-                                   code=_DRAWER_CALL_JS + "_d.open(name);"))
-            self._rail_btns[name] = b
-        self._rail = column(
-            *[self._hover(b, f"rail_{n}") for n, b in self._rail_btns.items()],
-            width=_RAIL_WIDTH, sizing_mode="stretch_height",
-            css_classes=["cv-rail"],
-            styles={"background": "var(--cv-bar-bg, #181825)",
-                    "border-right": "1px solid var(--cv-bar-border, #45475a)"},
-        )
+        self._drawer_pin = frame.pin
+        self._drawer_close = frame.close
+        self._sidebar_col = frame.column
+        self._rail_btns = frame.rail_buttons
+        self._rail = frame.rail
         toggle_btn = self._rail
         self._sidebar_toggle_js = None
 
@@ -14353,69 +14283,17 @@ if (x != null && !isNaN(x)) {
     # ---------------------------------------------------------------------- #
 
     def _build_status_bar(self):
-        _hint_style = {
-            "font-size":   "12px",
-            "font-family": "monospace",
-            "padding":     "4px 10px",
-            "background":  "#181825",
-            "color":       "#89dceb",     # cyan — distinct from status green
-            "border-top":  "1px solid #45475a",
-        }
-        _status_style = {
-            "font-size":   "12px",
-            "font-family": "monospace",
-            "padding":     "4px 10px",
-            "background":  "#181825",
-            "color":       "#a6e3a1",
-            "border-top":  "1px solid #45475a",
-        }
-
-        # cv_status_row: ? reads these only while the status row shows
-        # (help_text.OPEN_HELP_JS); a message may carry a help marker.
-        self._status_div = Div(
-            text        = self._status_text(),
-            sizing_mode = "stretch_width",
-            visible     = True,
-            tags        = [{"cv_status_row": True}],
-            styles      = _status_style,
-        )
-        self._notify_div = Div(
-            text        = "",
-            sizing_mode = "stretch_width",
-            tags        = [{"cv_status_row": True}],
-            styles      = {
-                "font-size":    "12px",
-                "font-family":  "monospace",
-                "padding":      "4px 10px",
-                "background":   "#181825",
-                "color":        "#f38ba8",
-                "min-height":   "18px",
-                "text-align":   "right",
-                "border-top":   "1px solid #45475a",
-                "border-left":  "1px solid #45475a",
-            },
-        )
-        # Shared status-bar line: dataset/config summary (green) on the
-        # left half, flagging feedback (red, via _notify()) on the right
-        # half. Both halves hide together during a sidebar-field hint
-        # (see _focus_blur in _build_sidebar), which needs the full row
-        # width for itself.
-        self._status_row = row(
-            self._status_div, self._notify_div,
-            sizing_mode="stretch_width",
-        )
-
+        # The area itself is the window's (M0b1, 2026-12-16): the status
+        # and message lines, the help rows' style, the fixed height and
+        # the JavaScript that keeps them in step.  What it shows is
+        # visplot's: the status text, and the help rows made below.
+        area = _StatusArea(self._status_text())
+        self._status_div = area.status_div
+        self._notify_div = area.notify_div
+        self._status_row = area.status_row
         # Pre-built hint divs — one per sidebar widget that benefits from help.
         # All start hidden; focus/blur JS toggles visibility.
-        def _hint(spec):
-            # A plain string, or (tracking, label) -- help_text.py.  The
-            # label (the documentation entry ? opens) rides in the Div's
-            # tags, where the key handler finds the one showing.
-            tracking, label = _helptext.split_spec(spec)
-            return Div(text=tracking, sizing_mode="stretch_width",
-                       visible=False, styles=_hint_style,
-                       tags=_helptext.help_tag(label))
-
+        _hint = area.hint
         self._hint_field    = _hint("")   # filled in _build_sidebar with MS data
         self._hint_spw      = _hint("")
         self._hint_corr     = _hint("")
@@ -14460,29 +14338,9 @@ if (x != null && !isNaN(x)) {
         for name, _label, _width, text in _PRESET_BUTTONS:
             setattr(self, f"_hint_preset_{name}", _hint(text))
 
-        # A fixed height (2026-10-09).  The help shown on hover is longer
-        # than the status lines it replaces, and a growing status area
-        # shrank the sidebar and the plots above it: hovering a control
-        # near the bottom of the sidebar pushed that control out from
-        # under the pointer, the help vanished, everything moved back --
-        # the bottom of the sidebar could not be reached.  Now nothing
-        # above moves; a help text longer than the area scrolls inside it.
-        for d in self._hint_divs():
-            d.styles = {**dict(d.styles or {}), "max-height": f"{_STATUS_HEIGHT}px",
-                        "overflow-y": "auto"}
-        self._notify_div.js_on_change("text", CustomJS(
-            args={"all_hints": self._hint_divs(), "status_row": self._status_row,
-                  "status_div": self._status_div},
-            code=_NOTIFY_CHANGED_JS))
-        for d in (self._notify_div, self._status_div):
-            d.js_on_change("text", CustomJS(code=_STATUS_TEXT_CUE_JS))
-        self._status_col = column(
-            self._status_row,
-            *self._hint_divs(),
-            sizing_mode="stretch_width",
-            height=_STATUS_HEIGHT,
-            styles={"overflow": "hidden", "background": "#181825"},
-        )
+        # Every hint is created above, before any control is wrapped by
+        # _hover(); the area caps each at its height (StatusArea.finish).
+        self._status_col = area.finish(self._hint_divs())
         return self._status_col
 
 

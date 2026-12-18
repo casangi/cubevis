@@ -123,7 +123,8 @@ const vals = {view: {short: q, full: q}, spw: ticked(spw_cbg), antenna: ticked(a
 
 # window.__cvCalplot[uid]: what the selection widgets, the steppers and All
 # call.  Args: uid, pipe, ids, grid_key, view_rg, spw_cbg, ant_cbg, flag_cb,
-# status_div, notify_div, probe (the grid's cursor readout), grid_layout,
+# status_div, notify_div, probe (the grid's cursor readout), grid_layout (the
+# grid's area, shown when the panel is not),
 # panel_col, back_btn, start_panel (the first view is one plot), grid_bits
 # (the grid's own controls, shown with it).
 _CALPLOT_JS = r"""
@@ -543,13 +544,16 @@ class CalPlotter:
         back_btn.js_on_click(_call(uid, "C.back()"))
         self.panel = PanelFigures(back_btn, theme=self._theme)
         start_panel = self.shown.layout != "grid"
-        self.view.layout.visible = not start_panel
         nav_row.visible = readout.visible = not start_panel
         self.panel.layout.visible = start_panel
         ac.add_init_script(code=PANEL_JS, args=self.panel.script_args(uid),
                            description="calplot panel")
-        grid_area = column(self.view.layout, self.panel.layout, sizing_mode="stretch_both",
-                           styles={"overflow": "auto"}, css_classes=["cv-plot-area"])
+        # The panel is the grid area's neighbour in the window's row, not
+        # inside it: a second child there, even hidden, stops the grid's
+        # cells being painted.  One of the two is shown at a time.
+        grid_area = column(self.view.layout, sizing_mode="stretch_both",
+                           styles={"overflow": "auto"}, css_classes=["cv-plot-area"],
+                           visible=not start_panel)
         self.view.fit_to(grid_area)
 
         # ---- Data drawer ----------------------------------------------
@@ -636,7 +640,7 @@ class CalPlotter:
             args=dict(uid=uid, pipe=self._pipe, ids=ids, grid_key=self.view.key,
                       view_rg=view_rg, spw_cbg=spw_cbg, ant_cbg=ant_cbg, flag_cb=flag_cb,
                       status_div=area.status_div, notify_div=area.notify_div,
-                      probe=gw["probe"], grid_layout=self.view.layout,
+                      probe=gw["probe"], grid_layout=grid_area,
                       panel_col=self.panel.layout, back_btn=back_btn,
                       grid_bits=[nav_row, readout],
                       start_panel=start_panel),
@@ -726,7 +730,7 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
                            + ";\n" + wtheme.THEME_RESTYLE_JS,
                            args=restyle_args, description="theme at start")
 
-        body = wpage.body_row(drawers.rail, drawers.column, grid_area)
+        body = wpage.body_row(drawers.rail, drawers.column, grid_area, self.panel.layout)
         ac.ui = wpage.root_column(wpage.page_css_div(), toolbar, body, readout, status_col,
                                   uid=uid)
         self._models = dict(toolbar=toolbar, chips=chips, ant_cbg=ant_cbg, spw_cbg=spw_cbg,

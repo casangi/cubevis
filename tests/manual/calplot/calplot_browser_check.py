@@ -7,7 +7,9 @@ websocket to Python), driven by Playwright.
 
 For each table, one line per check (PASS/FAIL), and screenshots in DIR:
 
-    opens        the type's default view, one cell per antenna; the chips
+    opens        the type's default view, one cell per antenna, painted on
+                 the screen (not only sent: a screenshot of a cell holds
+                 the data's colors); the chips
                  say Quantity <view>, SPW all, Ant all.  A type whose first
                  view is one plot (K: delay by antenna) opens to that
                  plot, and the checks below go on from its first grid view
@@ -20,7 +22,7 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
                  (a grid), or its plot (one plot)
     cell         a click on a cell opens that antenna alone in one plot
                  (and the view's second quantity below it, if it has one);
-                 Ant ▶ steps it there; Esc goes back to the grid
+                 Ant ▶ steps it there; Esc goes back to the grid, painted
     spw ▶        one window: the status line says which
     drawer       the Data drawer opens from the rail
     light        Light / Dark: a light page, the cells drawn again; back
@@ -141,6 +143,19 @@ def check_table(table, a, check) -> None:
                     return [r.left + r.width / 2, r.top + r.height / 2]; }}""", label)
                 pg.mouse.click(*xy)
 
+            def painted(label):
+                """Distinct colors in a screenshot of the cell of *label*: a
+                blank cell has a handful, a drawn one hundreds."""
+                box = pg.evaluate(f"""(n) => {{
+                    const g = {MODELS}.find(m => m.type === 'GridPlot');
+                    const f = g.children.map(c => c[0]).find(f => f.title.text.split(' (')[0] === n);
+                    const r = Bokeh.index.find_one_by_id(f.id).el.getBoundingClientRect();
+                    return {{x: r.left, y: r.top, width: r.width, height: r.height}}; }}""", label)
+                from io import BytesIO
+                from PIL import Image
+                im = Image.open(BytesIO(pg.screenshot(clip=box))).convert("RGB")
+                return len(im.getcolors(1 << 20) or [])
+
             def set_view(i):
                 pg.evaluate(f"""(i) => {{ const g = {MODELS}.find(m => m.type === 'RadioGroup');
                     g.active = i; }}""", i)
@@ -224,10 +239,13 @@ def check_table(table, a, check) -> None:
             gv = views[gi]
             src = CalGridSource(r, gv)
             yname0 = src.axis_names()[1]
-            ok = shown() == ants and has_text(yname0) and chips_ok(gv)
+            s_g = r.read(gv.quantity)
+            live = [a for a in range(len(ants)) if (~s_g.flag[s_g.antenna == a]).any()]
+            colors = painted(ants[live[0]])
+            ok = shown() == ants and has_text(yname0) and chips_ok(gv) and colors > 20
             check("opens" if views[0].layout == "grid" else "grid", ok,
-                  f"{shown()}; {yname0!r}; chips {chip('Quantity')!r} {chip('SPW')!r} "
-                  f"{chip('Ant')!r}")
+                  f"{shown()}; {yname0!r}; {ants[live[0]]} painted ({colors} colors); "
+                  f"chips {chip('Quantity')!r} {chip('SPW')!r} {chip('Ant')!r}")
 
             pg.mouse.move(700, 500)
             mark(); toolbar_btn(ants, 1); wait_drawn()
@@ -270,8 +288,6 @@ def check_table(table, a, check) -> None:
                 check("quantity \u25b6", True, "one view only")
 
             # a cell opened, stepped, closed: an antenna with solutions to show
-            s_g = r.read(gv.quantity)
-            live = [a for a in range(len(ants)) if (~s_g.flag[s_g.antenna == a]).any()]
             a1 = live[1] if len(live) > 1 else live[0]
             a2 = (a1 + 1) % len(ants)
             busy(); click_cell(ants[a1]); wait_panel()
@@ -285,11 +301,13 @@ def check_table(table, a, check) -> None:
             ok2 = (all(t.startswith(ants[a2] + " ") for t in tips_next)
                    and (bool(tips_next) == (a2 in live)))
             mark(); pg.keyboard.press("Escape"); wait_drawn()
-            ok3 = shown() == ants
+            pg.wait_for_timeout(500)
+            back_colors = painted(ants[live[0]])
+            ok3 = shown() == ants and back_colors > 20
             check("cell", ok1 and ok2 and ok3,
                   f"{ants[a1]}: {len(tips)} solutions, below {'shown' if vis2 else 'none'}"
                   f" ({len(tips2)}); \u25b6 {len(tips_next)} of {ants[a2]}; "
-                  f"Esc: {len(shown())} cells")
+                  f"Esc: {len(shown())} cells, painted ({back_colors} colors)")
 
             spw_labels = pg.evaluate(f"""(ants) => {{ const c = {MODELS}.find(m => m.type === 'CheckboxGroup'
                 && JSON.stringify(m.labels) !== JSON.stringify(ants) && m.labels.length > 1

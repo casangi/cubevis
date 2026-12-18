@@ -1,0 +1,276 @@
+(cp-help)=
+
+# calplot controls, in full
+
+This page is the long form of the descriptions in the `calplot` window's
+status area: what a **ⓘ** there leads to. Pressing **?** in the window
+opens this page at the entry for what the status area is showing; the
+toolbar's **? Help** opens it here, at the top. Starting `calplot` and
+its arguments are in [](calplot_starting.md).
+
+*Updated 2026-12-18 (first version of calplot).*
+
+(cp-status)=
+
+## The status line
+
+The line at the bottom of the window says what is shown, in this order:
+
+* the table's file name and its type (G, B, K, Fringe, Tsys, ...);
+* the view (for example *Delay against time*): see {ref}`cp-views`;
+* the antennas shown (all of them, a few by name, or *n of m*) and the
+  spectral windows (*spw all of 4*, or the ids);
+* *flagged shown*, when flagged solutions are drawn: see {ref}`cp-flagged`;
+* the phase and receptor options in use (*relative to BR*, *R/L*,
+  *unwrapped*), with a note in parentheses when one does not apply to the
+  quantity shown: see {ref}`cp-phase`;
+* the badges and the cells' order (*badges: noise, worst first, 2
+  outlined*): see {ref}`cp-badges`;
+* *solutions in order* when the time axis is not clock time: see
+  {ref}`cp-time-axis`;
+* *Esc: back to the grid* while a cell is open: see {ref}`cp-cell`.
+
+While the pointer is over a control, its description takes this line's
+place.
+
+## What is plotted
+
+(cp-table)=
+
+### The table
+
+The Data drawer's top lists what the table is: its type (and CASA's name
+for it when that differs, such as *Fringe Jones*), how many antennas and
+spectral windows it has, its receptors (by polarization when the table's
+spectral windows say which: R and L, X and Y; otherwise *pol_0*, *pol_1*),
+its reference antenna when it records one, the time its solutions cover,
+and how many solutions it holds and how many of those are flagged.
+
+`calplot` reads the table itself, without CASA (with
+[arcae](https://github.com/ratt-ru/arcae)); it also opens a calibration
+table saved as a Zarr store by `cubevis.xarray.caltab`.
+
+(cp-views)=
+
+### Views
+
+A table opens with the first view of its type. The others are in the
+View drawer, under **Quantity**, and on the toolbar's **Quantity** chip
+(◀ ▶, keys ↑ ↓). A view is either a **grid**, one small plot (a *cell*)
+per antenna, or **one plot** of every antenna selected.
+
+| Type | Views (the first opens) |
+|---|---|
+| G, T | Phase against time (an opened cell shows amplitude below it); amplitude against time; phase, and amplitude, against time with the antennas overlaid in one plot; SNR against time |
+| B | Amplitude against frequency (an opened cell shows phase below it); phase against frequency; SNR against frequency |
+| K | Delay by antenna, one plot: every solution of every antenna, side by side per window and receptor around the antenna's place; delay against time, a grid; SNR |
+| Fringe | Delay, rate, phase, dispersive delay and SNR, each against time |
+| Tsys | Tsys against time; against frequency when the table has channels |
+| Accor | Amplitude against time |
+| Another type | Each stored parameter by antenna, one plot per parameter; then each against time, as a grid |
+
+In a grid the receptors are colored (the legend is the same for every
+cell); in a plot of antennas overlaid each antenna has a color. Units are
+the table's, made readable: phase in degrees, delay in ns, a fringe
+rate in Hz with the prefix its values need (mHz).
+
+(cp-stepping)=
+
+### Stepping: Quantity, SPW, Ant
+
+The toolbar's chips say what is plotted; their ◀ ▶ step it.
+
+* **Quantity** ◀ ▶ (↑ ↓): the previous or next view of this type,
+  wrapping round at the ends.
+* **SPW** ◀ ▶ (`[` `]`): one spectral window at a time. From all windows,
+  ▶ shows the first and ◀ the last; then each step moves to the next.
+* **Ant** ◀ ▶ (← →): one antenna at a time, in the same way. A single
+  antenna fills the whole plot area.
+* **A** shows all antennas and windows again.
+
+The Data drawer's ◀ ▶ do the same as the chips'.
+
+(cp-selection)=
+
+### Antennas and spectral windows
+
+In the Data drawer, tick the antennas and windows to show. None ticked
+and all ticked both mean all. Each antenna ticked is one cell, in the
+table's order (or the badge's: see {ref}`cp-badges`); the windows ticked
+share each cell.
+
+**All antennas and windows** ticks everything again, and closes an
+opened cell.
+
+(cp-grid)=
+
+### The grid: rows, columns, scale, pages
+
+The grid has as many cells as fit about squarely (at most 6 × 6; with
+more antennas than that, the rest are on further pages). In the View
+drawer, **Rows** and **Cols** set its shape and **Scale** whether the
+cells share their axes (**common**: one scale, so cells compare at a
+glance) or each has its own (**per cell**: each antenna's detail).
+
+The toolbar's ⏮ ◀ ▶ ⏭ (PgUp, PgDn) move between pages. **Save PNG**
+saves the page as shown.
+
+Drag in a cell to zoom; with a common scale every cell follows. The line
+under the grid describes the solution nearest the pointer: antenna,
+receptor, window, time (or frequency and channel), the value with its
+error when the table has meaningful errors, the scan, and the reference
+antenna of that solution.
+
+(cp-cell)=
+
+### A cell opened
+
+Click a cell to see that antenna alone in one plot drawn with Bokeh's own
+glyphs: hovering over a solution describes it, and the toolbar zooms and
+pans. For G and T tables the amplitude is shown below the phase, for B
+the phase below the amplitude.
+
+While a cell is open, the **Ant** ◀ ▶ (← →) step to the next antenna;
+ticking several antennas in the Data drawer shows them together, each in
+its own color. **◀ Grid**, **Esc** or **G** go back to the grid and the
+antennas it showed.
+
+One plot holds at most 50,000 solutions; beyond that it says so, and
+fewer antennas or windows must be chosen.
+
+(cp-flagged)=
+
+## Flagged and missing solutions
+
+Two different things can leave a gap in a plot:
+
+* **Flagged**: the table has the solution, marked bad. Flagged solutions
+  are hidden, and a line breaks where one was. **Show flagged
+  solutions** (View drawer) draws them as gray crosses, on the same
+  scale. An antenna whose solutions are all flagged has an empty cell
+  marked *all flagged*.
+
+(cp-missing)=
+
+* **Missing**: the table has no solution at all for that antenna at a
+  time when other antennas in the same window have one (the solver did
+  not converge, or the antenna was not there). Nothing is drawn, the line
+  breaks there instead of joining across, and with the pointer there the
+  line under the grid says *no solution*.
+
+A line also breaks where the time to the next solution is more than three
+times the usual step: a change of scan.
+
+Some tables have solutions at different times for each antenna (Tsys):
+there, "missing" has no meaning, and only the last rule breaks a line.
+
+(cp-time-axis)=
+
+## The time axis
+
+**Clock time** draws each solution at its time. In observations whose
+scans are short and far apart (VLBI calibrators), most of such an axis is
+empty.
+
+**Solutions in order** draws each solution at its time's place among all
+the table's solution times instead: the first time is 0, the next 1, and
+so on. The empty time between scans goes, and thin gray lines mark where
+the scan changes. The line under the grid still gives each solution's
+clock time.
+
+(cp-badges)=
+
+## Badges, outlines and worst first
+
+**Badge** (View drawer, *Cells*) puts a number in each cell's top right
+corner: a statistic of the solutions the cell shows (the unflagged ones),
+line by line (each window, receptor and channel against time, or each
+window, receptor and solution time against frequency):
+
+* **noise** (σ) — the RMS of the differences between one solution and
+  the next, divided by √2. For solutions that only scatter at random it
+  is their standard deviation; a slow drift or the shape of a bandpass
+  changes it hardly at all, so it finds the noisy antenna. Phase steps
+  are taken around the circle (179° to −179° is 2°).
+* **spread** (±) — the RMS about each line's mean (for phase, its
+  circular mean). Drifts and shapes count: it finds the antenna whose
+  solutions wander most.
+* **% flagged** — the share of the cell's solutions that are flagged.
+* **median SNR** — offered when the table records SNR.
+
+A cell whose statistic is far beyond the others', on the worse side
+(high noise, spread or flagging; low SNR), gets an **orange outline**:
+more than three robust standard deviations from the median of the
+antennas shown (1.4826 × the median absolute deviation), and at least 5
+percentage points (% flagged) or 10% of the median (the others) away from
+it. Values on the better side are never outlined.
+
+**Worst first** orders the cells by the badge's statistic, the worst on
+page 1; antennas without a value come last. Clicking a cell still opens
+the right antenna. The order applies to the antennas ticked.
+
+Which to use: *noise* to find a bad receiver or a low-SNR antenna;
+*spread* to find a drifting one; *% flagged* to see where the solver
+failed; *median SNR* where the table has it.
+
+## Phase and receptors
+
+(cp-phase)=
+
+### Wrapped or unwrapped
+
+Phases are shown in −180° to 180° (**Wrapped**). **Unwrapped** adds or
+takes away whole turns so that each line changes smoothly: along time, or
+along frequency for a bandpass. It uses the unflagged solutions; a
+flagged one moves with the one before it. With unwrapped phases the axis
+is no longer fixed at ±180°.
+
+(cp-refant)=
+
+### Relative to another antenna
+
+A calibration solves for each antenna's phase relative to one reference
+antenna, whose own phase is set to zero. **Relative to** shows the table
+as if it had been solved with another antenna as the reference: each
+solution less that antenna's at the same window, time, receptor and
+channel. Phase is wrapped again to ±180°.
+
+* It applies to phase and to its slopes, delay, rate and dispersive
+  delay. Amplitude, Tsys and SNR do not depend on the reference; with
+  one of those shown, the status line says the option does not apply.
+* Where the chosen antenna has no solution, there is no point; where its
+  solution is flagged, the point is flagged.
+* The result agrees with solving again: for the simulated set, the
+  phases of a table solved with antenna 0 and taken relative to W08
+  match those `gaincal` gives with W08 as the reference
+  (`refantmode="strict"`) to within 0.0001°.
+
+(cp-receptors)=
+
+### Receptors
+
+A table with two receptors (R and L, or X and Y) shows both, colored.
+**R / L** (the names are the table's) shows the two as one:
+
+* **amplitude**, Tsys and SNR as their **ratio**, R/L (unitless);
+* **phase**, delay, rate and other quantities as their **difference**,
+  R − L (phase wrapped to ±180°).
+
+Only solutions where both receptors have a value are shown; if either is
+flagged, the result is.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| ← → | previous / next antenna |
+| `[` `]` | previous / next spectral window |
+| ↑ ↓ | previous / next quantity |
+| PgUp PgDn | previous / next page of the grid |
+| A | all antennas and windows again (and back to the grid) |
+| Esc, G | back to the grid from an opened cell (Esc closes a drawer first) |
+| D, V | open or close the Data, View drawer |
+| ? | the entry for what the status area shows; with nothing marked, the list of keys |
+
+The keys act while the pointer is over the window (in a notebook, over
+the cell), and never while typing in a field.

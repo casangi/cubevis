@@ -202,3 +202,13 @@ name = "calplot-grid"
 pytest = ["tests/manual/gridplot/test_points.py", "tests/manual/calplot/test_cal_grid.py"]
 args = ["-q"]
 requires = ["xarray", "arcae"]
+
+[[suite]]
+name = "calplot-help"
+# calplot's in-window help: every cp- label its controls name is defined in
+# docs/source (calplot_help.md), none twice, cp-help the top of the page;
+# texts without an entry fit the status area; every help is wired to a
+# control in cal_plotter.py; cubevis.docs('calplot').  Read from the
+# sources: no documentation build, no Bokeh window
+pytest = ["tests/manual/calplot/test_calplot_help.py"]
+args = ["-q"]

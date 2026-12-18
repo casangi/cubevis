@@ -27,6 +27,7 @@ TIMEOUT = 3.0            # seconds to wait for versions.json
 PAGES = {
     "install":  "applications/installing.html",
     "visplot":  "applications/visplot_starting.html",
+    "calplot":  "applications/calplot_starting.html",
     "vispanel": "applications/vispanel_starting.html",
     "iclean":   "applications/iclean_starting.html",
     "notebooks": "applications/notebooks.html",
@@ -118,7 +119,7 @@ def docs(page: Optional[str] = None, launch: Optional[bool] = None) -> DocsURL:
     ----------
     page : str, optional
         A page to open instead of the front page: ``'install'``,
-        ``'visplot'``, ``'vispanel'``, ``'iclean'``, ``'notebooks'`` or
+        ``'visplot'``, ``'calplot'``, ``'vispanel'``, ``'iclean'``, ``'notebooks'`` or
         ``'remote'``, or a path in the documentation such as
         ``'applications/visplot'``.
     launch : bool, optional

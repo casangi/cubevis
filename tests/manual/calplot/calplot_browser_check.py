@@ -28,10 +28,14 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
                  antenna (the Y axis says so, or the status line says the
                  view's quantity does not depend on it), then the
                  receptors' ratio or difference; the cells painted
-    cells        badges (scatter), worst first: the first cell is the
+    cells        badges (noise), worst first: the first cell is the
                  antenna Python finds worst, with its badge in the corner;
                  the outlined cells are Python's outliers; then "solutions
                  in order" on the time axis; the cells painted (C1d)
+    help         the pointer over the Badge control shows its help in the
+                 status area, with its \u24d8; ? opens help/cp-badges.html; the
+                 Help button help/cp-help.html (window.open recorded, not
+                 followed)
     drawer       the Data drawer opens from the rail
     light        Light / Dark: a light page, the cells drawn again; back
     console      no errors in the browser console
@@ -363,13 +367,13 @@ def check_table(table, a, check) -> None:
             check("options", ok and "relative to" not in status(), detail)
 
             # cells: badges, worst first, outlines; solutions in order
-            exp = CalGridSource(r, gv, stat="scatter", worst_first=True)
+            exp = CalGridSource(r, gv, stat="noise", worst_first=True)
             want_first = ants[exp.antennas[0]]
             want_badge = exp.badge(exp.antennas[0])
             want_out = sorted(ants[a] for a in exp._outliers)
             mark()
             pg.evaluate(f"""() => {{ const ms = {MODELS};
-                ms.find(m => m.type === 'Select' && m.title === 'Badge').value = 'scatter';
+                ms.find(m => m.type === 'Select' && m.title === 'Badge').value = 'noise';
                 ms.find(m => m.type === 'CheckboxGroup' && m.labels[0].startsWith('Worst first'))
                   .active = [0]; }}""")
             wait_drawn()
@@ -405,6 +409,49 @@ def check_table(table, a, check) -> None:
                   .active = []; }}""")
             wait_drawn()
             check("cells", ok and shown() == ants, detail)
+
+            # help: hover, ?, the Help button
+            pg.evaluate("""() => { window.__opened = [];
+                window.open = (u, n) => { window.__opened.push(u); return {focus() {}}; }; }""")
+            pg.keyboard.press("v")
+            pg.wait_for_timeout(500)
+            box = pg.evaluate(f"""() => {{
+                const s = {MODELS}.find(m => m.type === 'Select' && m.title === 'Badge');
+                const v = Bokeh.index.find_one_by_id(s.id);
+                v.el.scrollIntoView({{block: 'center'}});
+                const r = v.el.getBoundingClientRect();
+                return [r.left + r.width / 2, r.top + r.height / 2]; }}""")
+            pg.mouse.move(box[0] - 30, box[1])
+            pg.mouse.move(*box)
+            pg.wait_for_timeout(400)
+            shown_help = pg.evaluate(f"""() => {{
+                const d = {MODELS}.find(m => m.type === 'Div' && m.visible
+                    && (m.tags || []).some(t => t && t.cv_help === 'cp-badges'));
+                return d ? d.text.replace(/<[^>]*>/g, '') : null; }}""")
+            # its \u24d8: window.help_text.CUE_JS puts a .cv-info box in the
+            # help Div's shadow root
+            cue = pg.evaluate(f"""() => {{
+                const d = {MODELS}.find(m => m.type === 'Div' && m.visible
+                    && (m.tags || []).some(t => t && t.cv_help === 'cp-badges'));
+                const v = d && Bokeh.index.find_one_by_id(d.id);
+                return !!(v && v.shadow_el && v.shadow_el.querySelector('.cv-info')); }}""")
+            pg.keyboard.press("?")
+            pg.wait_for_timeout(300)
+            pg.screenshot(path=os.path.join(out, "help.png"))
+            pg.mouse.move(700, 500)
+            pg.keyboard.press("Escape")
+            pg.wait_for_timeout(300)
+            hb = pg.evaluate(f"""() => {{
+                const b = {MODELS}.find(m => m.type === 'Button' && m.label === '? Help');
+                const r = Bokeh.index.find_one_by_id(b.id).el.getBoundingClientRect();
+                return [r.left + r.width / 2, r.top + r.height / 2]; }}""")
+            pg.mouse.click(*hb)
+            pg.wait_for_timeout(300)
+            opened = pg.evaluate("() => window.__opened")
+            ok = (shown_help is not None and shown_help.startswith("Badge") and cue
+                  and len(opened) == 2 and opened[0].endswith("help/cp-badges.html")
+                  and opened[1].endswith("help/cp-help.html"))
+            check("help", ok, f"{(shown_help or '')[:50]!r}\u2026; \u24d8 {cue}; opened {opened}")
 
             pg.keyboard.press("d")
             pg.wait_for_timeout(400)

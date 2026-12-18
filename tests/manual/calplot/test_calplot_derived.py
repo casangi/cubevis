@@ -246,17 +246,29 @@ def test_cell_statistic_and_outliers():
     from cubevis.toolbox.calplot.grid_source import cell_statistic, outliers
     g = np.zeros((4, 1))
     assert cell_statistic("flagged", np.ones(4), np.array([1, 0, 0, 0], bool), g, False) == 25.0
-    assert np.isclose(cell_statistic("scatter", np.array([1.0, 3.0, 1.0, 3.0]),
+    assert np.isclose(cell_statistic("spread", np.array([1.0, 3.0, 1.0, 3.0]),
                                      np.zeros(4, bool), g, False), 1.0)
     # phase about its circular mean: 179 and -179 are 1 degree from 180
-    assert np.isclose(cell_statistic("scatter", np.array([179.0, -179.0]), np.zeros(2, bool),
+    assert np.isclose(cell_statistic("spread", np.array([179.0, -179.0]), np.zeros(2, bool),
                                      np.zeros((2, 1)), True), 1.0)
     assert cell_statistic("snr", np.array([5.0, 7.0, 100.0]), np.array([0, 0, 1], bool),
                           np.zeros((3, 1)), False) == 6.0
-    assert np.isnan(cell_statistic("scatter", np.ones(1), np.zeros(1, bool), np.zeros((1, 1)),
+    assert np.isnan(cell_statistic("spread", np.ones(1), np.zeros(1, bool), np.zeros((1, 1)),
                                    False))
+    # noise: successive differences / sqrt 2, in x order; a drift hardly counts
+    x = np.arange(8.0)
+    ramp = np.linspace(0, 70, 8)                              # 10 a step: no noise about it
+    g8, f8 = np.zeros((8, 1)), np.zeros(8, bool)
+    assert np.isclose(cell_statistic("noise", ramp, f8, g8, False, x), 10 / np.sqrt(2))
+    assert cell_statistic("spread", ramp, f8, g8, False, x) > 20
+    order = np.array([3, 0, 7, 1, 5, 2, 6, 4])                 # given out of order: sorted by x
+    assert np.isclose(cell_statistic("noise", ramp[order], f8, g8, False, x[order]),
+                      10 / np.sqrt(2))
+    # phase around the circle: 179 then -179 is a step of 2
+    assert np.isclose(cell_statistic("noise", np.array([179.0, -179.0]), np.zeros(2, bool),
+                                     np.zeros((2, 1)), True, np.arange(2.0)), 2 / np.sqrt(2))
     v = {0: 1.0, 1: 1.1, 2: 0.9, 3: 1.05, 4: 5.0, 5: 0.2}
-    assert outliers(v, "scatter") == {4}                     # high is worse; 0.2 is not
+    assert outliers(v, "spread") == {4}                     # high is worse; 0.2 is not
     assert outliers({0: 30.0, 1: 31.0, 2: 29.0, 3: 2.0}, "snr") == {3}
     assert outliers({0: 0.0, 1: 0.0, 2: 0.0, 3: 2.0}, "flagged") == set()   # under 5 points
     assert outliers({0: 0.0, 1: 0.0, 2: 0.0, 3: 40.0}, "flagged") == {3}
@@ -271,7 +283,7 @@ def test_badges_order_and_outline():
     names = list(r.info().antennas)
     src = CalGridSource(r, CalView("phase"))
     assert src.badge(0) == "" and src.labels() == names
-    src.set(stat="scatter")
+    src.set(stat="noise")
     assert src.badge(2).startswith("\u03c3 ") and src.badge(2).endswith("\u00b0")
     assert src.labels() == names                              # not reordered yet
     src.set(worst_first=True)
@@ -316,9 +328,9 @@ def test_window_cells_options(tmp_path):
     from cubevis.xarray.caltab import write_caltab
     g = str(tmp_path / "y.G")
     write_caltab(synthetic_caltab("G", nant=5, seed=8), g)
-    p = CalPlotter(g, badge="scatter", worst_first=True, time_axis="index")
+    p = CalPlotter(g, badge="noise", worst_first=True, time_axis="index")
     st = p.status_text()
-    assert "badges: scatter, worst first" in st and "solutions in order" in st
+    assert "badges: noise, worst first" in st and "solutions in order" in st
     with pytest.raises(ValueError, match="by which statistic"):
         CalPlotter(g, worst_first=True)
     with pytest.raises(ValueError, match="badge="):

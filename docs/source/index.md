@@ -12,6 +12,8 @@ Python or CASA with a single function call:
   sets and in Xradio's MSv4 / Processing Sets.
 - **`vispanel`**: one plot panel of `visplot` on its own, a raster or a
   scatter plot, for a quick look or a PNG.
+- **`calplot`**: plot calibration tables, one small plot per antenna, with
+  the views each table type needs (first version).
 
 Each runs in a browser tab from Python or CASA, or in a Jupyter notebook
 cell.
@@ -34,7 +36,7 @@ import cubevis
 cubevis.docs()               # or a page: cubevis.docs('visplot')
 ```
 
-The pages it knows by name are `'install'`, `'visplot'`, `'vispanel'`,
+The pages it knows by name are `'install'`, `'visplot'`, `'calplot'`, `'vispanel'`,
 `'iclean'`, `'notebooks'` and `'remote'`. `docs()` opens the documentation of your `cubevis` release
 (1.2.x opens the 1.2 documentation) when it is published, and this, the
 latest documentation, otherwise. It uses the browser named by the
@@ -57,6 +59,8 @@ applications/remote_kernels
 applications/visplot_starting
 applications/visplot
 applications/visplot_help
+applications/calplot_starting
+applications/calplot_help
 applications/capabilities/index
 applications/vispanel_starting
 applications/iclean_starting

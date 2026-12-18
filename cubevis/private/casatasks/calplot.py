@@ -80,9 +80,10 @@ class _calplot:
     unwrap : bool
         Phase unwrapped along time (frequency for B) instead of in ±180°.
     badge : str | None
-        A statistic in each cell's corner: "scatter" (about each line's
-        mean; phase about its circular mean), "flagged" (% of solutions),
-        "snr" (median).  A cell far beyond the others on the worse side
+        A statistic in each cell's corner: "noise" (from one solution to
+        the next: smooth drifts and bandpass shapes leave it alone),
+        "spread" (about each line's mean: they count), "flagged" (% of
+        solutions), "snr" (median).  A cell far beyond the others on the worse side
         is outlined.
     worst_first : bool
         Order the cells by the badge's statistic, worst first (needs

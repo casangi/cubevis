@@ -28,8 +28,8 @@ solved and it has no row.  The readout says so there.  In a ``ragged``
 table (Tsys: each antenna has its own times) only the first rule holds.
 
 Cells (C1d): a **badge** in each cell's corner gives a statistic of what
-it shows (``stat``: the scatter about each line's mean, the % flagged,
-the median SNR); a cell whose value is far beyond the median of the
+it shows (``stat``: the noise from one solution to the next, the spread
+about each line's mean, the % flagged, the median SNR); a cell whose value is far beyond the median of the
 cells, on the worse side, is **outlined**; ``worst_first`` orders the
 cells by it (plan 9.4, items 7 and 8).  ``time_axis="index"`` draws time
 views against each solution time's place in the table, so the empty
@@ -134,11 +134,13 @@ def default_views(info) -> list:
 
 
 PHASE_MODES = ("wrapped", "unwrapped")
-#: what a badge may give: the scatter about each line's mean (phase about
-#: its circular mean), the % of solutions flagged, the median SNR
-STATS = ("scatter", "flagged", "snr")
+#: what a badge may give: the noise from one solution to the next (RMS of
+#: successive differences / sqrt 2; ignores drifts and shapes), the spread
+#: about each line's mean (phase about its circular mean; includes them),
+#: the % of solutions flagged, the median SNR
+STATS = ("noise", "spread", "flagged", "snr")
 #: which way is worse, per statistic
-_WORSE_HIGH = {"scatter": True, "flagged": True, "snr": False}
+_WORSE_HIGH = {"noise": True, "spread": True, "flagged": True, "snr": False}
 #: an outlier's outline
 OUTLIER_COLOR = "#f08c00"
 #: a scan change on a "solutions in order" axis
@@ -164,11 +166,21 @@ def scan_changes(s, every: np.ndarray) -> list:
 
 
 def cell_statistic(stat: str, y: np.ndarray, flag: np.ndarray, groups: np.ndarray,
-                   phase: bool) -> float:
-    """*stat* over one cell's solutions: "scatter" -- the RMS about each
-    group's (line's) mean of the unflagged ones, about the circular mean
-    for *phase* (degrees); "flagged" -- the % flagged; "snr" -- the median
-    of the unflagged (*y* being SNR).  NaN when there is nothing to say."""
+                   phase: bool, x: Optional[np.ndarray] = None) -> float:
+    """*stat* over one cell's solutions, the unflagged ones, line by line
+    (*groups*; ordered along *x*):
+
+    * "noise" -- the RMS of the differences between successive solutions,
+      divided by sqrt 2: the scatter of one solution about the next, which
+      a smooth drift or a bandpass shape hardly changes (for white noise
+      it is the noise's standard deviation);
+    * "spread" -- the RMS about each line's mean: drifts and shapes
+      included;
+    * "flagged" -- the % flagged (all of them);
+    * "snr" -- the median (*y* being SNR).
+
+    *phase* (degrees): differences taken around the circle, the mean the
+    circular mean.  NaN when there is nothing to say."""
     if not len(y):
         return float("nan")
     if stat == "flagged":
@@ -180,9 +192,18 @@ def cell_statistic(stat: str, y: np.ndarray, flag: np.ndarray, groups: np.ndarra
     _, inv = np.unique(groups[good], axis=0, return_inverse=True)
     inv = inv.ravel()
     yg = y[good]
+    xg = None if x is None else x[good]
     for g in range(int(inv.max()) + 1 if inv.size else 0):
         v = yg[inv == g]
         if v.size < 2:
+            continue
+        if stat == "noise":
+            if xg is not None:
+                v = v[np.argsort(xg[inv == g], kind="stable")]
+            d = np.diff(v)
+            if phase:
+                d = (d + 180.0) % 360.0 - 180.0
+            dev.append(d / np.sqrt(2.0))
             continue
         if phase:
             c = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(v)))))
@@ -510,7 +531,8 @@ class CalGridSource:
                     g = np.stack([s.spw[m], s.receptor[m], other], 1)
                 phase = (self.view.quantity == "phase" and self._units == "deg"
                          and self.phase != "unwrapped")
-                self._stats[a] = cell_statistic(self.stat, y, f, g, phase)
+                xs = None if self.stat == "snr" else self._x[m]
+                self._stats[a] = cell_statistic(self.stat, y, f, g, phase, xs)
             self._outliers = outliers(self._stats, self.stat)
         ants = list(self._selected)
         if self.stat and self.worst_first:
@@ -530,10 +552,11 @@ class CalGridSource:
         if self.stat == "snr":
             return f"SNR {v:.3g}"
         from ..gridplot.tick_format import si_scale
+        sign = "\u03c3" if self.stat == "noise" else "\u00b1"     # noise; spread
         if self._units == "deg":
-            return f"\u03c3 {v:.3g}\u00b0"
+            return f"{sign} {v:.3g}\u00b0"
         shown, unit = si_scale(v, self._units) if self._units else (v, "")
-        return f"\u03c3 {shown:.3g} {unit}".rstrip()
+        return f"{sign} {shown:.3g} {unit}".rstrip()
 
     def stat_note(self) -> str:
         """Why the statistic chosen says nothing here, or ""."""

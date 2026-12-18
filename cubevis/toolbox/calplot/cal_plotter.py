@@ -282,9 +282,10 @@ class CalPlotter:
     receptor_pair : show the two receptors as one: their ratio (amplitude,
         Tsys, SNR) or difference (phase, delay, ...)
     unwrap : phase unwrapped along time (or frequency) instead of in ±180°
-    badge : a statistic in each cell's corner: "scatter" (about each line's
-        mean), "flagged" (%), "snr" (median); cells far beyond the others
-        on the worse side are outlined
+    badge : a statistic in each cell's corner: "noise" (from one solution to
+        the next), "spread" (about each line's mean), "flagged" (%), "snr"
+        (median); cells far beyond the others on the worse side are
+        outlined
     worst_first : order the cells by the badge's statistic, worst first
     time_axis : "clock" (default) or "index": time views against each
         solution time's place in the table, without the gaps between scans
@@ -426,7 +427,8 @@ class CalPlotter:
             parts.append("solutions in order")
         if self.drilled:
             parts.append("Esc: back to the grid")
-        return " \u00b7 ".join(parts)
+        from .help_text import status_marker
+        return " \u00b7 ".join(parts) + status_marker()
 
     def _options(self) -> dict:
         s = self.source
@@ -437,7 +439,8 @@ class CalPlotter:
         s = self.source
         if not s.stat or self.shown.layout != "grid" or self.drilled:
             return ""
-        what = {"scatter": "scatter", "flagged": "% flagged", "snr": "median SNR"}[s.stat]
+        what = {"noise": "noise", "spread": "spread", "flagged": "% flagged",
+                "snr": "median SNR"}[s.stat]
         note = s.stat_note()
         return (f"badges: {what}" + (", worst first" if s.worst_first else "")
                 + (f" ({note})" if note else "")
@@ -484,7 +487,7 @@ class CalPlotter:
         ``show_flagged``, ``drill`` (a cell was opened), ``refant`` (an
         antenna's index, -1: as solved), ``pair`` (receptor ratio or
         difference), ``phase`` ("wrapped", "unwrapped"), ``stat`` (a badge:
-        "scatter", "flagged", "snr", or ""), ``worst`` (worst first),
+        "noise", "spread", "flagged", "snr", or ""), ``worst`` (worst first),
         ``time_axis`` ("clock", "index").  Returns
         ``{"status", "n", "mode", "panels"}``: the status text, the number
         of cells, ``"grid"`` or ``"panel"``, and for a panel what it shows
@@ -612,6 +615,15 @@ class CalPlotter:
         # ---- the status area ------------------------------------------
         area = StatusArea(self.status_text())
         self._status = area
+        # help in the status area while the pointer is over a control
+        # (help_text.HELP; the window's hover, M0d): every row first, since
+        # showing one hides the others
+        from .help_text import HELP, INDEX
+        hints = {name: area.hint(spec) for name, spec in HELP.items()}
+        area.all_hints = list(hints.values())
+
+        def helped(widget, name):
+            return area.hover(widget, hints[name])
 
         # ---- the grid -------------------------------------------------
         self.view = GridView(self.source, cm, rows=self._rows, cols=self._cols, pool=(6, 6),
@@ -625,7 +637,7 @@ class CalPlotter:
         # the grid's own controls: its pages (toolbar), what it drew and the
         # cursor readout -- hidden with the grid
         nav = list(gw["nav"])
-        nav_row = row(*nav, align="center")
+        nav_row = helped(row(*nav, align="center"), "pages")
         readout = row(gw["status"], gw["probe"], margin=(2, 0, 0, 10))
 
         # ---- one plot (a view of one, or a cell opened) ---------------
@@ -633,7 +645,7 @@ class CalPlotter:
         back_btn = Button(label="\u25c0 Grid", width=70, height=26, visible=False,
                           stylesheets=[dark], margin=(0, 4, 0, 4))
         back_btn.js_on_click(_call(uid, "C.back()"))
-        self.panel = PanelFigures(back_btn, theme=self._theme)
+        self.panel = PanelFigures(helped(back_btn, "back"), theme=self._theme)
         start_panel = self.shown.layout != "grid"
         nav_row.visible = readout.visible = not start_panel
         self.panel.layout.visible = start_panel
@@ -687,11 +699,15 @@ class CalPlotter:
         all_btn = Button(label="All antennas and windows", width=SIDEBAR_WIDTH - 4,
                          stylesheets=[dark], margin=(8, 0, 4, 0))
         data_kids = [
-            section("Table", margin=(0, 0, 2, 0)), path_div, facts_div,
-            section("Antennas"), step_row((ant_prev, ant_next), "one at a time; tick several for a grid"),
-            ant_cbg,
-            section("Spectral windows"), step_row((spw_prev, spw_next), "one at a time"),
-            spw_cbg, all_btn,
+            section("Table", margin=(0, 0, 2, 0)),
+            helped(column(path_div, facts_div, width=SIDEBAR_WIDTH), "table"),
+            section("Antennas"),
+            helped(column(step_row((ant_prev, ant_next), "one at a time; tick several for a grid"),
+                          ant_cbg, width=SIDEBAR_WIDTH), "antennas"),
+            section("Spectral windows"),
+            helped(column(step_row((spw_prev, spw_next), "one at a time"), spw_cbg,
+                          width=SIDEBAR_WIDTH), "spws"),
+            helped(all_btn, "all"),
         ]
 
         # ---- View drawer ----------------------------------------------
@@ -706,8 +722,8 @@ class CalPlotter:
         axis_rb = RadioButtonGroup(labels=["Clock time", "Solutions in order"],
                                    active=1 if self.source.time_axis == "index" else 0,
                                    width=SIDEBAR_WIDTH - 4, stylesheets=[dark])
-        stats = [("", "none"), ("scatter", "scatter about each line's mean"),
-                 ("flagged", "% flagged")]
+        stats = [("", "none"), ("noise", "noise, solution to solution"),
+                 ("spread", "spread about each line's mean"), ("flagged", "% flagged")]
         if any(q.name == "snr" for q in info.quantities):
             stats.append(("snr", "median SNR"))
         stat_sel = Select(title="Badge", value=self.source.stat or "", options=stats,
@@ -732,24 +748,28 @@ class CalPlotter:
         theme_btn = Toggle(label="\U0001f319 Dark" if self._theme == "light" else "\u2600 Light",
                            active=self._theme == "light", width=SIDEBAR_WIDTH - 4,
                            stylesheets=[dark], margin=(4, 0, 4, 0))
-        grid_widgets = list(gw["shape"]) + [gw["color"]]
+        # (the grid's Color control is left out: a cal table's colors are
+        # receptors or windows, not a value range)
+        grid_widgets = list(gw["shape"])
         for w in grid_widgets + [gw["save"]]:
             w.stylesheets = [dark] + list(w.stylesheets or [])
         gw["save"].width = SIDEBAR_WIDTH - 4
         view_kids = [
             section("Quantity", margin=(0, 0, 2, 0)),
-            step_row((view_prev, view_next),
-                     "the views of a " + html.escape(info.caltype or "") + " table"),
-            view_rg, flag_cb,
-            section("Time axis"), axis_rb,
-            section("Cells"), stat_sel, worst_cb,
+            helped(column(step_row((view_prev, view_next),
+                                   "the views of a " + html.escape(info.caltype or "") + " table"),
+                          view_rg, width=SIDEBAR_WIDTH), "quantity"),
+            helped(flag_cb, "flagged"),
+            section("Time axis"), helped(axis_rb, "time_axis"),
+            section("Cells"), helped(stat_sel, "badge"), helped(worst_cb, "worst"),
             muted("a cell far beyond the others, on the worse side, is outlined"),
-            section("Phase and receptors"), phase_rb, ref_sel, pair_rb,
+            section("Phase and receptors"), helped(phase_rb, "phase"), helped(ref_sel, "refant"),
+            helped(pair_rb, "pair"),
             muted("relative to: phase, delay and rate; "
                   + (f"{rec[0]} / {rec[1]}: amplitude ratio, phase difference" if len(rec) > 1
                      else "one receptor")),
-            section("Grid"), row(*gw["shape"]), gw["color"], gw["save"],
-            section("Theme"), theme_btn,
+            section("Grid"), helped(row(*gw["shape"]), "grid"), helped(gw["save"], "save"),
+            section("Theme"), helped(theme_btn, "theme"),
         ]
 
         drawers = Drawers({"data": data_kids, "view": view_kids}, DRAWER_TITLES,
@@ -806,8 +826,20 @@ class CalPlotter:
         name_div = Div(text=f"<b>calplot</b> &nbsp;{html.escape(os.path.basename(self._path))}",
                        styles={"color": "var(--cv-chip-b, #cdd6f4)", "line-height": "30px",
                                "padding-left": "8px", "white-space": "nowrap"})
-        toolbar = toolbar_row([name_div], [row(*chip_parts, align="center")],
-                              [nav_row])
+        # the Help button, and ? anywhere (help_text, shared with visplot)
+        from cubevis.toolbox.window import help_text as wht
+        base = wht.docs_base()
+        help_btn = Button(label="? Help", width=70, height=26, stylesheets=[dark],
+                          margin=(0, 8, 0, 8), align="center")
+        help_btn.js_on_click(CustomJS(args={"base": base, "index": INDEX},
+                                      code=wht.HELP_BUTTON_JS))
+        ac.add_init_script(
+            code=wht.KEY_HANDLER_JS,
+            args={"base": base, "status_row": area.status_row,
+                  "sources": list(hints.values()) + [area.notify_div, area.status_div]},
+            description="help key")
+        toolbar = toolbar_row([name_div], [helped(row(*chip_parts, align="center"), "chips")],
+                              [nav_row, helped(help_btn, "help")])
 
         # ---- the keys -------------------------------------------------
         steps = {"antenna": [ant_prev, ant_next], "spw": [spw_prev, spw_next],
@@ -822,9 +854,9 @@ class CalPlotter:
         themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, phase_rb, ref_sel, pair_rb, axis_rb,
                    stat_sel, worst_cb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
-                   gw["save"]] + grid_widgets + [b for b in nav if hasattr(b, "label")]
+                   gw["save"], help_btn] + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])
-        hints = []
+        hints = list(hints.values())
         status_col = area.finish(hints)
         restyle_args = dict(
             figs=list(self.panel.figs), info_divs=[], sidebar=drawers.column,

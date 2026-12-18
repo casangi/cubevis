@@ -47,6 +47,11 @@ SECTION_DARK = "#cdd6f4"
 SECTION_LIGHT = "#1e293b"
 #: the room the grid has before the browser has measured it, px
 GRID_AREA = (1100, 640)
+#: an inline CheckboxGroup that wraps at the drawer's width (Bokeh's does not)
+WRAP_CSS = """
+.bk-input-group { flex-wrap: wrap !important; row-gap: 2px; column-gap: 2px; }
+.bk-input-group > label { margin-right: 6px; }
+"""
 #: ◀ ▶ (visplot's stepper buttons)
 BTN_DIMS = {"width": 24, "height": 24}
 
@@ -402,8 +407,20 @@ class CalPlotter:
                        styles={"color": "var(--cv-muted, #a6adc8)", "font-size": "12px"})
 
         def stepper(name):
-            return (Button(label="\u25c0", stylesheets=[dark], margin=(0, 2, 0, 0), **BTN_DIMS),
-                    Button(label="\u25b6", stylesheets=[dark], margin=(0, 2, 0, 0), **BTN_DIMS))
+            # icon-button sizing as the toolbar's (and visplot's) steppers:
+            # without it the theme's padding makes them wider than BTN_DIMS
+            return (Button(label="\u25c0", stylesheets=[dark, icon], margin=(0, 2, 0, 0),
+                           **BTN_DIMS),
+                    Button(label="\u25b6", stylesheets=[dark, icon], margin=(0, 6, 0, 0),
+                           **BTN_DIMS))
+
+        def step_row(btns, text):
+            return row(*btns, Div(text=text, width=SIDEBAR_WIDTH - 2 * BTN_DIMS["width"] - 12,
+                                  styles={"color": "var(--cv-muted, #a6adc8)",
+                                          "font-size": "12px", "line-height": "24px",
+                                          "white-space": "nowrap", "overflow": "hidden",
+                                          "text-overflow": "ellipsis"}),
+                       margin=(2, 0, 4, 0))
 
         # ---- the status area ------------------------------------------
         area = StatusArea(self.status_text())
@@ -443,7 +460,9 @@ class CalPlotter:
                                 active=list(self.source.antennas)
                                 if len(self.source.antennas) < len(info.antennas)
                                 else list(range(len(info.antennas))),
-                                inline=True, width=SIDEBAR_WIDTH, stylesheets=[dark])
+                                inline=True, width=SIDEBAR_WIDTH,
+                                # stylesheets[0] is the theme's (swapped by Light / Dark)
+                                stylesheets=[dark, InlineStyleSheet(css=WRAP_CSS)])
         spw_labels = [f"{w.id} ({w.frequency[0] / 1e9:.3f} GHz)"
                       if w.frequency and w.frequency[0] else str(w.id) for w in info.spws]
         spw_now = self.source.spw
@@ -457,10 +476,9 @@ class CalPlotter:
                          stylesheets=[dark], margin=(8, 0, 4, 0))
         data_kids = [
             section("Table", margin=(0, 0, 2, 0)), path_div, facts_div,
-            section("Antennas"), row(ant_prev, ant_next, muted("one at a time; tick several "
-                                                               "for a grid")),
+            section("Antennas"), step_row((ant_prev, ant_next), "one at a time; tick several for a grid"),
             ant_cbg,
-            section("Spectral windows"), row(spw_prev, spw_next, muted("one at a time")),
+            section("Spectral windows"), step_row((spw_prev, spw_next), "one at a time"),
             spw_cbg, all_btn,
         ]
 
@@ -481,8 +499,8 @@ class CalPlotter:
         gw["save"].width = SIDEBAR_WIDTH - 4
         view_kids = [
             section("Quantity", margin=(0, 0, 2, 0)),
-            row(view_prev, view_next, muted("the views of a " + html.escape(info.caltype or "")
-                                            + " table")),
+            step_row((view_prev, view_next),
+                     "the views of a " + html.escape(info.caltype or "") + " table"),
             view_rg, flag_cb,
             section("Grid"), row(*gw["shape"]), gw["color"], gw["save"],
             section("Theme"), theme_btn,

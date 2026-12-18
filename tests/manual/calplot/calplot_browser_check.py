@@ -226,6 +226,9 @@ def check_table(table, a, check) -> None:
                 return c ? c.visible : null; }}""")
             pg.screenshot(path=os.path.join(out, "data_drawer.png"))
             check("drawer", vis is True, f"drawer visible: {vis}")
+            pg.keyboard.press("v")
+            pg.wait_for_timeout(400)
+            pg.screenshot(path=os.path.join(out, "view_drawer.png"))
             pg.keyboard.press("Escape")
 
             mark()

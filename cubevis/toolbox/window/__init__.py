@@ -63,6 +63,14 @@ cases (``_HOTKEYS``, ``_HOTKEY_CASES_JS``), its chips' values
 (``_STEP_VALUES_JS``), which controls go on its toolbar
 (``_build_toolbar``), and the theme switch's callback around the restyle
 (it asks visplot's server side for re-shaded images).  Flagging's shared
-parts move in M0c (``cubevis.toolbox.flagging``).  ``open_tab.list_dir``
-still recognizes measurement sets only; calplot adds cal tables.
+parts move in M0c (``cubevis.toolbox.flagging``).
+
+Opened up for calplot in M0d (2026-12-18): ``status.hover`` and
+``StatusArea.hover`` (help while the pointer is over a control, moved from
+visplot's ``_hover``); ``help_text.PREFIXES`` and ``INDEX_LABELS`` (a help
+label prefix and index per application, ``vp-`` and ``cp-``, which the
+documentation extension shares); ``open_tab.list_dir(want=)``, which lists
+calibration tables too (kind ``"caltable"``), and
+``open_tab.sibling_arguments(data_arguments=, path_arg=)``; and the
+``calplot`` preferences group.
 """

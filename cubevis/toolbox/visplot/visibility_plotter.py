@@ -101,7 +101,7 @@ from bokeh.models import (
 )
 
 from cubevis.bokeh import BokehInit
-from cubevis.bokeh.models import BokehAppContext, Showable, EvTextInput, EvHover, Tip
+from cubevis.bokeh.models import BokehAppContext, Showable, EvTextInput, Tip
 from bokeh.models import Tooltip
 from bokeh.models.dom import HTML as BokehHTML
 from cubevis.bokeh.transport import CommMgr
@@ -8637,6 +8637,10 @@ for (const dt of other.tools) {
                     "message": f"{path} is a folder"}
         if kind == "missing":
             return {"status": "error", "message": f"{path!r}: no such file or directory"}
+        if kind == "caltable":
+            return {"status": "error",
+                    "message": f"{path!r} is a calibration table, not a measurement set; "
+                               f"plot it with calplot(caltable={path!r})"}
         if kind not in ("msv2", "msv4"):
             return {"status": "error",
                     "message": f"{path!r} is a file; a measurement set is a directory "
@@ -8915,21 +8919,13 @@ window.__cvPlotPending(true);
         returned unwrapped: missing help must never break the GUI (a
         test checks the expected ones are present).
         """
-        hint = getattr(self, f"_hint_{name}", None)
-        row = getattr(self, "_status_row", None)
-        if hint is None or row is None:
-            return widget
-        kw = {}
-        if getattr(widget, "width", None) is not None:
-            kw["width"] = widget.width
-        wrap = EvHover(child=widget, **kw)
-        args = {"hint": hint, "status_row": row, "all_hints": self._hint_divs(),
-                "status_div": getattr(self, "_status_div", None),
-                "notify_div": getattr(self, "_notify_div", None)}
-        # A warning stays visible above the help (_SHOW_HINT_JS).
-        wrap.js_on_event(MouseEnter, CustomJS(args=args, code=_SHOW_HINT_JS))
-        wrap.js_on_event(MouseLeave, CustomJS(args=args, code=_HIDE_HINT_JS))
-        return wrap
+        # The wrapping is shared with calplot (window.status.hover, M0d).
+        from cubevis.toolbox.window.status import hover
+        return hover(widget, getattr(self, f"_hint_{name}", None),
+                     status_row=getattr(self, "_status_row", None),
+                     all_hints=self._hint_divs(),
+                     status_div=getattr(self, "_status_div", None),
+                     notify_div=getattr(self, "_notify_div", None))
 
     def _tick_text_input(self, placeholder: str, dark):
         """A one-line "tick from text" box for a selection table.

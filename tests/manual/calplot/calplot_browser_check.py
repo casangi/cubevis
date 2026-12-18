@@ -8,13 +8,19 @@ websocket to Python), driven by Playwright.
 For each table, one line per check (PASS/FAIL), and screenshots in DIR:
 
     opens        the type's default view, one cell per antenna; the chips
-                 say Quantity <view>, SPW all, Ant all
+                 say Quantity <view>, SPW all, Ant all.  A type whose first
+                 view is one plot (K: delay by antenna) opens to that
+                 plot, and the checks below go on from its first grid view
     ant ▶        the toolbar's Ant ▶: one cell, the first antenna, its
                  name on the chip and in the status line; ▶ again the
                  second, ◀ back to the first
     key A        all antennas and windows again
     key →        the next antenna (the keys act on the window)
     quantity ▶   the next view of the type: its quantity on the Y axis
+                 (a grid), or its plot (one plot)
+    cell         a click on a cell opens that antenna alone in one plot
+                 (and the view's second quantity below it, if it has one);
+                 Ant ▶ steps it there; Esc goes back to the grid
     spw ▶        one window: the status line says which
     drawer       the Data drawer opens from the rail
     light        Light / Dark: a light page, the cells drawn again; back
@@ -109,6 +115,36 @@ def check_table(table, a, check) -> None:
                 pg.evaluate(f"""() => {{ for (const d of {MODELS})
                     if (d.type === 'Div' && d.text.startsWith('drawn in')) d.text = ''; }}""")
 
+            def wait_panel():
+                pg.wait_for_function("(() => { const C = Object.values(window.__cvCalplot || {})[0];"
+                                     " return C && C.mode === 'panel' && !window.__cvCalBusy; })()",
+                                     timeout=60000)
+                pg.wait_for_timeout(300)
+
+            def busy():
+                pg.evaluate("() => { window.__cvCalBusy = true; }")
+
+            def panel(i=0):
+                """Panel figure *i*: [visible, tips]."""
+                return pg.evaluate(f"""(i) => {{
+                    const fs = {MODELS}.filter(m => m.type === 'Figure' && m.toolbar.tools.some(t =>
+                        t.type === 'HoverTool' && t.tooltips === '@tip{{safe}}'));
+                    const f = fs[i]; if (!f) return [false, []];
+                    const sc = f.renderers.find(x => x.data_source && 'tip' in x.data_source.data);
+                    return [f.visible, [...sc.data_source.data.tip]]; }}""", i)
+
+            def click_cell(label):
+                xy = pg.evaluate(f"""(n) => {{
+                    const g = {MODELS}.find(m => m.type === 'GridPlot');
+                    const f = g.children.map(c => c[0]).find(f => f.title.text.split(' (')[0] === n);
+                    const r = Bokeh.index.find_one_by_id(f.id).el.getBoundingClientRect();
+                    return [r.left + r.width / 2, r.top + r.height / 2]; }}""", label)
+                pg.mouse.click(*xy)
+
+            def set_view(i):
+                pg.evaluate(f"""(i) => {{ const g = {MODELS}.find(m => m.type === 'RadioGroup');
+                    g.active = i; }}""", i)
+
             def wait_drawn():
                 pg.wait_for_function(
                     f"(() => {MODELS}.filter(m => m.type === 'Div')"
@@ -123,7 +159,8 @@ def check_table(table, a, check) -> None:
                         .sort((a, b) => a[0] - b[0] || a[1] - b[1]); }}""")
 
             def shown():
-                return [t[2] for t in titles() if t[2].strip()]
+                # a cell's title is its antenna, with a note ("W04 (all flagged)")
+                return [t[2].split(" (")[0] for t in titles() if t[2].strip()]
 
             def chip(key_name):
                 return pg.evaluate(f"""(n) => {{ const d = {MODELS}.find(m => m.type === 'Div'
@@ -168,14 +205,29 @@ def check_table(table, a, check) -> None:
                 click_toolbar_for("""ms.find(m => m.type === 'Button' && cbs(m).some(cb =>
                     (cb.code || '').includes('C.stepView(' + arg + ')')))""", d)
 
-            wait_drawn()
-            pg.screenshot(path=os.path.join(out, "opens.png"))
-            src = CalGridSource(r, views[0])
+            gi = next(i for i, v in enumerate(views) if v.layout == "grid")
+            chips_ok = lambda v: ((chip("Quantity") or "").endswith(v.name)       # noqa: E731
+                                  and (chip("SPW") or "").endswith("all")
+                                  and (chip("Ant") or "").endswith("all"))
+            if views[0].layout != "grid":
+                wait_panel()
+                pg.screenshot(path=os.path.join(out, "opens.png"))
+                vis, tips = panel(0)
+                seen = sorted({t.split()[0] for t in tips})
+                ok = vis and seen == sorted(ants) and chips_ok(views[0])
+                check("opens", ok, f"one plot: {len(tips)} solutions of {seen}; "
+                                   f"chip {chip('Quantity')!r}")
+                mark(); set_view(gi); wait_drawn()
+            else:
+                wait_drawn()
+                pg.screenshot(path=os.path.join(out, "opens.png"))
+            gv = views[gi]
+            src = CalGridSource(r, gv)
             yname0 = src.axis_names()[1]
-            ok = (shown() == ants and has_text(yname0) and (chip("Quantity") or "").endswith(views[0].name)
-                  and (chip("SPW") or "").endswith("all") and (chip("Ant") or "").endswith("all"))
-            check("opens", ok, f"{shown()}; {yname0!r}; chips {chip('Quantity')!r} {chip('SPW')!r} "
-                               f"{chip('Ant')!r}")
+            ok = shown() == ants and has_text(yname0) and chips_ok(gv)
+            check("opens" if views[0].layout == "grid" else "grid", ok,
+                  f"{shown()}; {yname0!r}; chips {chip('Quantity')!r} {chip('SPW')!r} "
+                  f"{chip('Ant')!r}")
 
             pg.mouse.move(700, 500)
             mark(); toolbar_btn(ants, 1); wait_drawn()
@@ -199,14 +251,45 @@ def check_table(table, a, check) -> None:
             mark(); pg.keyboard.press("a"); wait_drawn()
 
             if len(views) > 1:
-                mark(); view_btn(1); wait_drawn()
-                y1 = CalGridSource(r, views[1]).axis_names()[1]
-                ok = has_text(y1) and (chip("Quantity") or "").endswith(views[1].name)
-                check("quantity \u25b6", ok, f"{y1!r}; chip {chip('Quantity')!r}")
-                pg.screenshot(path=os.path.join(out, "view1.png"))
+                nv = views[(gi + 1) % len(views)]
+                if nv.layout == "grid":
+                    mark(); view_btn(1); wait_drawn()
+                    y1 = CalGridSource(r, nv).axis_names()[1]
+                    ok = has_text(y1)
+                    what = repr(y1)
+                else:
+                    busy(); view_btn(1); wait_panel()
+                    vis, tips = panel(0)
+                    ok = vis and len(tips) > 0
+                    what = f"one plot, {len(tips)} solutions"
+                ok = ok and (chip("Quantity") or "").endswith(nv.name)
+                check("quantity \u25b6", ok, f"{what}; chip {chip('Quantity')!r}")
+                pg.screenshot(path=os.path.join(out, "view_next.png"))
                 mark(); view_btn(-1); wait_drawn()
             else:
                 check("quantity \u25b6", True, "one view only")
+
+            # a cell opened, stepped, closed: an antenna with solutions to show
+            s_g = r.read(gv.quantity)
+            live = [a for a in range(len(ants)) if (~s_g.flag[s_g.antenna == a]).any()]
+            a1 = live[1] if len(live) > 1 else live[0]
+            a2 = (a1 + 1) % len(ants)
+            busy(); click_cell(ants[a1]); wait_panel()
+            vis, tips = panel(0)
+            vis2, tips2 = panel(1)
+            pg.screenshot(path=os.path.join(out, "cell.png"))
+            ok1 = (vis and tips and all(t.startswith(ants[a1] + " ") for t in tips)
+                   and vis2 == bool(gv.also) and (not gv.also or tips2))
+            busy(); toolbar_btn(ants, 1); wait_panel()
+            _, tips_next = panel(0)
+            ok2 = (all(t.startswith(ants[a2] + " ") for t in tips_next)
+                   and (bool(tips_next) == (a2 in live)))
+            mark(); pg.keyboard.press("Escape"); wait_drawn()
+            ok3 = shown() == ants
+            check("cell", ok1 and ok2 and ok3,
+                  f"{ants[a1]}: {len(tips)} solutions, below {'shown' if vis2 else 'none'}"
+                  f" ({len(tips2)}); \u25b6 {len(tips_next)} of {ants[a2]}; "
+                  f"Esc: {len(shown())} cells")
 
             spw_labels = pg.evaluate(f"""(ants) => {{ const c = {MODELS}.find(m => m.type === 'CheckboxGroup'
                 && JSON.stringify(m.labels) !== JSON.stringify(ants) && m.labels.length > 1

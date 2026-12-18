@@ -21,7 +21,7 @@ pytest.importorskip("xarray")
 
 from cubevis.toolbox.calplot.reader import CalTableReader                          # noqa: E402
 from cubevis.toolbox.calplot.grid_source import (CalGridSource, CalView,           # noqa: E402
-                                                 FLAGGED_COLOR, default_views)
+                                                 FLAGGED_COLOR, default_views, grid_views)
 from cubevis.toolbox.gridplot.grid_source import GridSource                         # noqa: E402
 from cubevis.toolbox.gridplot.points import rgba                                     # noqa: E402
 from cubevis.xarray.caltab import synthetic_caltab                                  # noqa: E402
@@ -105,8 +105,10 @@ def test_dispersive_delay_has_its_unit():
 # --- views ------------------------------------------------------------------------------------
 
 @pytest.mark.parametrize("caltype, first", [
-    ("G", CalView("phase")), ("T", CalView("phase")), ("B", CalView("amplitude", "frequency")),
-    ("K", CalView("delay")), ("Fringe", CalView("delay")), ("Tsys", CalView("tsys")),
+    ("G", CalView("phase", also="amplitude")), ("T", CalView("phase", also="amplitude")),
+    ("B", CalView("amplitude", "frequency", also="phase")),
+    ("K", CalView("delay", "antenna", layout="one", lines=False)),
+    ("Fringe", CalView("delay")), ("Tsys", CalView("tsys")),
     ("Accor", CalView("amplitude"))])
 def test_default_views(caltype, first):
     views = default_views(_reader(caltype).info())
@@ -116,8 +118,23 @@ def test_default_views(caltype, first):
 
 
 def test_views_of_an_unknown_type():
-    views = default_views(_reader("Mystery").info())
-    assert views[0].quantity == "value"
+    info = _reader("Mystery").info()
+    views = default_views(info)
+    assert views[0].quantity == "value" and views[0].x == "antenna" and views[0].layout == "one"
+    assert CalGridSource(_reader("Mystery")).view == CalView("value")   # a grid all the same
+
+
+def test_grid_views_and_names():
+    info = _reader("G").info()
+    names = [v.name for v in default_views(info)]
+    assert names == ["Phase against time", "Amplitude against time",
+                     "Phase against time, antennas overlaid",
+                     "Amplitude against time, antennas overlaid", "SNR against time"]
+    assert [v.name for v in grid_views(info)] == ["Phase against time", "Amplitude against time",
+                                                  "SNR against time"]
+    assert default_views(_reader("K").info())[0].name == "Delay by antenna"
+    with pytest.raises(ValueError, match="one plot"):
+        CalGridSource(_reader("K"), default_views(_reader("K").info())[0])
 
 
 # --- the grid source --------------------------------------------------------------------------
@@ -167,6 +184,33 @@ def test_receptor_colors_and_polarization_names():
     assert rgba(src._colors[-1]) in img                        # the last receptor drawn on top
 
 
+def test_lines_break_where_there_is_no_solution():
+    tree = synthetic_caltab("G", nant=3, ntime=20, nscan=1, nspw=1)
+    node = tree["spw_0"]
+    row = node["SOURCE_ROW"].copy()
+    row[10, 1] = -1                                                  # antenna 1, time 10: no row
+    node["SOURCE_ROW"] = row
+    src = CalGridSource(CalTableReader.open(tree))
+    t = np.unique(src.samples.time)
+    assert list(src._missing) == [(1, 0)] and src._missing[(1, 0)].tolist() == [t[10]]
+    for ant, want in ((1, 1), (0, 0)):
+        br = [lay.breaks for lay in src._layers(src._cell(ant))]
+        assert all((b.sum() if b is not None else 0) == want for b in br)
+    y = float(src._y[src._cell(1)][0])
+    assert src.probe(1, float(t[10]), y).endswith("no solution")
+    assert "no solution" not in src.probe(1, float(t[9]), y)
+    assert "no solution" not in src.probe(0, float(t[10]), y)
+
+
+def test_gap_breaks():
+    from cubevis.toolbox.calplot.grid_source import gap_breaks
+    t = np.arange(10.0)
+    assert gap_breaks(t, None) is None
+    assert gap_breaks(t, np.array([4.5])).nonzero()[0].tolist() == [5]
+    assert gap_breaks(t, np.array([4.0])) is None                    # at a solution: not a gap
+    assert gap_breaks(np.r_[t, 100.0], None).nonzero()[0].tolist() == [10]
+
+
 def test_color_by_spw():
     src = CalGridSource(_reader("G", nspw=3), CalView("amplitude", color_by="spw"))
     assert src._categories == ("spw 0", "spw 1", "spw 2") and len(set(src._colors)) == 3
@@ -211,8 +255,7 @@ def test_all_flagged_and_no_solutions_are_noted():
 def test_lines_break_at_gaps():
     src = CalGridSource(_reader("G", nant=1, ntime=20, nscan=2, nspw=1))
     layers = src._layers(src._cell(0))
-    br = [lay.breaks for lay in layers if lay.breaks is not None]
-    assert br and all(b.sum() == 0 for b in br)                      # even spacing: no break
+    assert all(lay.breaks is None for lay in layers)                 # even spacing: no break
     x = src._x.copy()
     late = x > np.median(x)
     src._x = np.where(late, x + 3600.0, x)                           # an hour's gap
@@ -250,7 +293,7 @@ def test_probe():
     ("tl016b.accor", 0, "Gain amplitude"), ("tl016b.sbd", 0, "Delay (ns)")])
 def test_real_tables(table, view, yname):
     r = CalTableReader.open(os.path.join(REAL, table))
-    src = CalGridSource(r, default_views(r.info())[view])
+    src = CalGridSource(r, grid_views(r.info())[view])
     assert src.axis_names()[1] == yname
     assert src._err is None                                          # CASA's fills, not errors
     cells = src.render(range(10), src.extent(), (120, 80))

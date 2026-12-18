@@ -7,7 +7,7 @@ Playwright.
         [--view N] [--chrome PATH] [--out DIR]
 
 For each table, its default view (``--view``: another of
-``default_views``), one line per check (PASS/FAIL), and screenshots in
+``grid_views``), one line per check (PASS/FAIL), and screenshots in
 DIR:
 
     cells        one cell per antenna, titled by its name; every antenna
@@ -44,9 +44,9 @@ from uuid import uuid4
 from cubevis import exe
 from cubevis.toolbox.gridplot.grid_app import GridApp
 from cubevis.toolbox.calplot.reader import CalTableReader
-from cubevis.toolbox.calplot.grid_source import CalGridSource, default_views
+from cubevis.toolbox.calplot.grid_source import CalGridSource, grid_views
 r = CalTableReader.open({table!r})
-src = CalGridSource(r, default_views(r.info())[{view}])
+src = CalGridSource(r, grid_views(r.info())[{view}])
 app = GridApp(src, rows={rows}, cols={cols}, pool=(6, 6), title="calplot grid check")
 ctx = exe.Context(exe.Mode.SYNC)
 ui, task = app(ctx, uuid4())
@@ -69,9 +69,9 @@ def chrome_exe(chrome):
 def check_table(table, view, a, check) -> None:
     sys.path.insert(0, ROOT)
     from cubevis.toolbox.calplot.reader import CalTableReader
-    from cubevis.toolbox.calplot.grid_source import CalGridSource, default_views
+    from cubevis.toolbox.calplot.grid_source import CalGridSource, grid_views
     r = CalTableReader.open(table)
-    src = CalGridSource(r, default_views(r.info())[view])
+    src = CalGridSource(r, grid_views(r.info())[view])
     labels = list(src.labels())
     xname, yname = src.axis_names()
     n = len(labels)
@@ -153,7 +153,9 @@ def check_table(table, view, a, check) -> None:
 
             wait_drawn()
             pg.screenshot(path=os.path.join(out, "page1.png"))
-            cs = sorted(cells())
+            # a cell's title is its antenna, with a note when it is empty
+            # ("W04 (all flagged)")
+            cs = [[r_, c_, t.split(" (")[0], *rest] for r_, c_, t, *rest in sorted(cells())]
             titles = [c[2] for c in cs]
             empty = {labels[i] for i, rp in enumerate(src.render(range(n), src.extent(), (40, 30)))
                      if rp.image is None}
@@ -167,19 +169,22 @@ def check_table(table, view, a, check) -> None:
                                 yname)
             check("y axis", found, f"{yname!r}")
 
-            x, y = cell_xy(0, 1, 0.45, 0.5)
+            # a cell with something drawn in it
+            live = [c for c in cs[:n] if c[2] not in empty]
+            pr, pc, plabel = (live[1] if len(live) > 1 else live[0])[:3]
+            x, y = cell_xy(pr, pc, 0.45, 0.5)
             pg.mouse.move(x - 5, y)
             pg.mouse.move(x, y, steps=3)
             pg.wait_for_timeout(600)
             text = pg.evaluate("""(a) => [...Bokeh.documents[0]._all_models.values()]
                 .filter(m => m.type === 'Div').map(d => d.text).find(t => t.startsWith(a + ' '))""",
-                               labels[1])
+                               plabel)
             unit = yname.rsplit("(", 1)[-1].rstrip(")") if "(" in yname else ""
             ok = bool(text) and " spw " in text and (not unit or unit.split()[-1][-1:] in text)
             check("probe", ok, f"{text!r}")
 
             set_status_marker(); select("Scale", "per cell"); wait_drawn()
-            cs2 = sorted(cells())
+            cs2 = [[r_, c_, t.split(" (")[0], *rest] for r_, c_, t, *rest in sorted(cells())]
             check("per cell", all((c[3] > 1) == (c[2] not in empty) for c in cs2[:n]),
                   "every cell drawn at its own range")
             pg.screenshot(path=os.path.join(out, "per_cell.png"))

@@ -11,9 +11,9 @@ rasterizer), and calplot's window (`CalPlotter`, the `calplot` task):
 | `test_caltab_flags.py` | flags committed to a table, with backup and read-back |
 | `test_calplot_reader.py` | `CalTableReader`: selection, quantities, evaluation, flags |
 | `test_cal_grid.py` | calplot C1a: `CalGridSource` and the reader's additions |
-| `test_calplot_window.py` | calplot C1b: `CalPlotter`'s arguments and selection, cal-table detection, the source's antenna subset |
+| `test_calplot_window.py` | calplot C1b and C1c: `CalPlotter`'s arguments and selection, cal-table detection, the source's antenna subset; one plot (K by antenna), a cell opened, the panel's data (lines broken where there is no solution, flagged shown) |
 | `cal_grid_browser_check.py` | calplot C1a in Chromium (not pytest; see its docstring) |
-| `calplot_browser_check.py` | calplot C1b, the window, in Chromium: stepping, keys, drawers, Light / Dark (not pytest) |
+| `calplot_browser_check.py` | calplot's window in Chromium: stepping, keys, drawers, Light / Dark (C1b); one plot, a cell opened, stepped and closed (C1c) (not pytest) |
 
 Most of it runs on synthetic tables, with no data and no CASA.
 

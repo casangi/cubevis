@@ -9,8 +9,14 @@ table type's default view first.
 
 What is calplot's own here: the table and its selection (antennas,
 spectral windows), the views of its type (``default_views``), the keys'
-meanings, and the status text.  The Flag drawer comes with flagging
-(C2), the drill-down to a single panel and the other layouts with C1c.
+meanings, and the status text.  The Flag drawer comes with flagging (C2).
+
+One plot (C1c): a view whose ``layout`` is ``"one"`` (K's delay by
+antenna, phases of all antennas overlaid), and a cell tapped in the grid
+(its antenna alone, with the view's ``also`` below: a gain's amplitude
+under its phase), are drawn in place of the grid by ``panel.py``, with
+Bokeh's glyphs.  ◀ ▶ step the antenna there; Esc (or G) goes back to the
+grid and the antennas it showed.
 
 Same protocol as visplot, iclean and ``GridApp`` (``cubevis.exe``):
 ``plotter(exec_context, app_id)`` returns ``(app_context, task)``;
@@ -61,9 +67,10 @@ KEYS = (
     ("[  ]", "previous / next spectral window"),
     ("↑  ↓", "previous / next quantity (the views of this table type)"),
     ("PgUp  PgDn", "previous / next page of the grid"),
-    ("A", "all antennas and windows again"),
+    ("A", "all antennas and windows again (and back to the grid)"),
+    ("click a cell", "that antenna alone, in one plot (◀ ▶ step it)"),
+    ("Esc  G", "back to the grid from a cell opened (Esc: the drawer first)"),
     ("D  V", "open or close the Data / View drawer"),
-    ("Esc", "close the drawer (unless pinned)"),
     ("?", "this list"),
 )
 
@@ -71,6 +78,10 @@ _KEY_HELPERS_JS = """
     const step = (axis, d) => {
         const p = steps[axis];
         return p ? press(p[d < 0 ? 0 : 1]) : false;
+    };
+    const back = () => {
+        const C = (window.__cvCalplot || {})[uid];
+        return C ? C.back() : false;
     };
     const page = (d) => {
         const g = window.__cvGrid && window.__cvGrid[grid_key];
@@ -88,6 +99,11 @@ _KEY_CASES_JS = """
         case 'PageUp':   done = page(-1); break;
         case 'PageDown': done = page(1); break;
         case 'a': case 'A': done = press(all_btn); break;
+        case 'g': case 'G': done = back(); break;
+        case 'Escape':
+            if (dr && st.open && !st.pinned) { dr.open(null); done = true; }
+            else done = back();
+            break;
         case 'd': case 'D': if (dr) { dr.open('data'); done = true; } break;
         case 'v': case 'V': if (dr) { dr.open('view'); done = true; } break;
 """
@@ -107,20 +123,26 @@ const vals = {view: {short: q, full: q}, spw: ticked(spw_cbg), antenna: ticked(a
 
 # window.__cvCalplot[uid]: what the selection widgets, the steppers and All
 # call.  Args: uid, pipe, ids, grid_key, view_rg, spw_cbg, ant_cbg, flag_cb,
-# status_div, notify_div, probe (the grid's cursor readout).
+# status_div, notify_div, probe (the grid's cursor readout), grid_layout,
+# panel_col, back_btn, start_panel (the first view is one plot), grid_bits
+# (the grid's own controls, shown with it).
 _CALPLOT_JS = r"""
 window.__cvCalplot = window.__cvCalplot || {};
 if (window.__cvCalplot[uid]) return;
 """ + "@STEP@" + r"""
 let timer = null, gen = 0;
 const C = {
-    // what is selected, sent to Python; the grid draws page 1 again
+    mode: start_panel ? 'panel' : 'grid',   // or 'panel': one plot in place of the grid
+    drill: false,          // a cell was opened (Esc goes back)
+    before: null,          // the antennas ticked when it was
+    // what is selected, sent to Python; the grid draws page 1 again, or
+    // the panel is filled
     apply() {
         clearTimeout(timer);
         timer = setTimeout(() => {
             const my = ++gen;
             const msg = {view: view_rg.active, spw: [...spw_cbg.active], antennas: [...ant_cbg.active],
-                         show_flagged: flag_cb.active.includes(0)};
+                         show_flagged: flag_cb.active.includes(0), drill: C.drill};
             window.__cvCalBusy = true;
             probe.text = '\u00a0';                  // it described the cells as they were
             pipe.send(ids.select, msg, (resp) => {
@@ -133,7 +155,24 @@ const C = {
                 notify_div.text = '';
                 status_div.text = resp.status;
                 const g = window.__cvGrid && window.__cvGrid[grid_key];
-                if (g) g.reload('drawing', resp.n);
+                const was = C.mode;
+                C.mode = resp.mode;
+                back_btn.visible = C.drill;
+                for (const m of grid_bits) m.visible = resp.mode !== 'panel';
+                if (resp.mode === 'panel') {
+                    grid_layout.visible = false;
+                    panel_col.visible = true;
+                    const fill = (window.__cvCalPanel || {})[uid];
+                    if (fill) fill(resp.panels);
+                } else {
+                    panel_col.visible = false;
+                    grid_layout.visible = true;
+                    if (g) {
+                        // the grid was hidden: measure its room again, then draw
+                        if (was === 'panel') setTimeout(() => { g.refit(); g.reload('drawing', resp.n); }, 60);
+                        else g.reload('drawing', resp.n);
+                    }
+                }
                 if (window.__cvStepSummary) window.__cvStepSummary();
             });
         }, 40);
@@ -151,17 +190,41 @@ const C = {
         if (n) view_rg.active = ((view_rg.active + d) % n + n) % n;
     },
     all() {
-        // both back to all; one request (the two changes call apply)
+        // both back to all, and out of an opened cell; one request
+        C.drill = false;
         ant_cbg.active = ant_cbg.labels.map((_, i) => i);
         spw_cbg.active = spw_cbg.labels.map((_, i) => i);
+        C.apply();
+    },
+    // a grid cell tapped: its antenna alone, in the panel
+    drillTo(ant) {
+        if (!C.drill) C.before = [...ant_cbg.active];
+        C.drill = true;
+        if (ant_cbg.active.length === 1 && ant_cbg.active[0] === ant) C.apply();
+        else ant_cbg.active = [ant];
+    },
+    // back to the grid and the antennas it showed; false if no cell is open
+    back() {
+        if (!C.drill) return false;
+        C.drill = false;
+        const was = C.before || [];
+        C.before = null;
+        const same = was.length === ant_cbg.active.length && was.every((v, i) => v === ant_cbg.active[i]);
+        if (same) C.apply();
+        else ant_cbg.active = was;
+        return true;
     },
 };
 window.__cvCalplot[uid] = C;
+if (start_panel) C.apply();
 // The cells to the room the window gives the grid: the grid measures it
 // when the page is laid out, which may be after its first page was asked
 // for at the default size.
 for (const ms of [200, 800, 2000])
-    setTimeout(() => { const g = (window.__cvGrid || {})[grid_key]; if (g) g.refit(); }, ms);
+    setTimeout(() => {
+        const g = (window.__cvGrid || {})[grid_key];
+        if (g && grid_layout.visible) g.refit();          // hidden: measured when shown
+    }, ms);
 """
 
 
@@ -231,7 +294,11 @@ class CalPlotter:
         self._theme = "light" if theme == "light" else "dark"
         self._owns_window = bool(owns_window)
         vi = self._view_index(view)
-        self.source = CalGridSource(self.reader, self.views[vi],
+        #: the view shown; the grid's source keeps the last grid view
+        self.shown = self.views[vi]
+        self.drilled = False
+        grid_view = self.shown if self.shown.layout == "grid" else None
+        self.source = CalGridSource(self.reader, grid_view,
                                     spw=self._spw_ids(spw), antennas=self._antenna_indices(antenna),
                                     show_flagged=show_flagged, theme=self._theme)
         rows, cols = _grid_shape(len(self.info.antennas))
@@ -308,30 +375,58 @@ class CalPlotter:
                 else ", ".join(info.antennas[a] for a in s.antennas) if na <= 4
                 else f"{na} of {len(info.antennas)} antennas")
         parts = [f"<b>{html.escape(os.path.basename(self._path))}</b>",
-                 html.escape(info.caltype or "calibration"), html.escape(s.view.name),
+                 html.escape(info.caltype or "calibration"), html.escape(self.shown.name),
                  ants, f"spw {spw} of {nw}"]
         if s.show_flagged:
             parts.append("flagged shown")
+        if self.drilled:
+            parts.append("Esc: back to the grid")
         return " \u00b7 ".join(parts)
+
+    def panels(self) -> list:
+        """What the panel shows now (``panel_data`` dicts): the view's
+        quantity, and its ``also`` when a cell was opened."""
+        from .panel import panel_data
+        v = self.shown
+        if self.drilled and len(self.source.antennas) > 1 and v.color_by == "receptor":
+            import dataclasses
+            v = dataclasses.replace(v, color_by="antenna")      # several ticked: tell them apart
+        kw = dict(spw=self.source.spw, antennas=self.source.antennas,
+                  show_flagged=self.source.show_flagged, theme=self._theme)
+        out = [panel_data(self.reader, v, **kw)]
+        if self.drilled and v.also:
+            out.append(panel_data(self.reader, v, v.also, **kw))
+        return out
 
     def select(self, msg: dict) -> dict:
         """The browser's selection, applied: ``view`` (index), ``spw`` and
         ``antennas`` (positions in the Data drawer's lists; empty: all),
-        ``show_flagged``.  Returns ``{"status", "n"}`` (the status text and
-        the number of cells), or ``{"error"}``."""
+        ``show_flagged``, ``drill`` (a cell was opened).  Returns
+        ``{"status", "n", "mode", "panels"}``: the status text, the number
+        of cells, ``"grid"`` or ``"panel"``, and for a panel what it shows
+        (``panels()``); or ``{"error"}``."""
         try:
-            vi = int(msg.get("view", self.views.index(self.source.view)
-                             if self.source.view in self.views else 0))
+            vi = int(msg.get("view", self.views.index(self.shown)))
             view = self.views[min(max(0, vi), len(self.views) - 1)]
             spw_pos = [int(i) for i in (msg.get("spw") or [])]
             spw = [self.info.spws[i].id for i in spw_pos if 0 <= i < len(self.info.spws)]
             ants = [int(i) for i in (msg.get("antennas") or [])]
-            self.source.set(view=view, spw=spw or None, antennas=sorted(ants) or None,
-                            show_flagged=msg.get("show_flagged"))
+            self.shown = view
+            self.drilled = bool(msg.get("drill"))
+            self.source.set(view=view if view.layout == "grid" else None, spw=spw or None,
+                            antennas=sorted(ants) or None, show_flagged=msg.get("show_flagged"))
+            panel = self.drilled or view.layout != "grid"
+            out = {"n": len(self.source.labels()), "mode": "panel" if panel else "grid",
+                   "panels": self.panels() if panel else []}
         except Exception as exc:                                    # noqa: BLE001 -- shown
             log.exception("calplot selection failed")
             return {"error": f"{type(exc).__name__}: {exc}"}
-        return {"status": self.status_text(), "n": len(self.source.labels())}
+        out["status"] = self.status_text()
+        return out
+
+    def drill(self, index: int, label: str = "") -> dict:
+        """A grid cell tapped: its antenna, for the browser to open alone."""
+        return {"antenna": int(self.source.antennas[index]), "text": ""}
 
     def set_theme(self, theme: str) -> dict:
         self._theme = "light" if theme == "light" else "dark"
@@ -429,9 +524,31 @@ class CalPlotter:
         # ---- the grid -------------------------------------------------
         self.view = GridView(self.source, cm, rows=self._rows, cols=self._cols, pool=(6, 6),
                              area=GRID_AREA, theme=self._theme, app_context=ac, embedded=True,
-                             idle_text="")
+                             idle_text="", on_drill=self.drill,
+                             drill_js=CustomJS(args={"uid": uid}, code=(
+                                 "const C = (window.__cvCalplot || {})[uid];\n"
+                                 "if (C && cb_obj && cb_obj.antenna !== undefined) "
+                                 "C.drillTo(cb_obj.antenna);")))
         gw = self.view.widgets
-        grid_area = column(self.view.layout, sizing_mode="stretch_both",
+        # the grid's own controls: its pages (toolbar), what it drew and the
+        # cursor readout -- hidden with the grid
+        nav = list(gw["nav"])
+        nav_row = row(*nav, align="center")
+        readout = row(gw["status"], gw["probe"], margin=(2, 0, 0, 10))
+
+        # ---- one plot (a view of one, or a cell opened) ---------------
+        from .panel import PANEL_JS, PanelFigures
+        back_btn = Button(label="\u25c0 Grid", width=70, height=26, visible=False,
+                          stylesheets=[dark], margin=(0, 4, 0, 4))
+        back_btn.js_on_click(_call(uid, "C.back()"))
+        self.panel = PanelFigures(back_btn, theme=self._theme)
+        start_panel = self.shown.layout != "grid"
+        self.view.layout.visible = not start_panel
+        nav_row.visible = readout.visible = not start_panel
+        self.panel.layout.visible = start_panel
+        ac.add_init_script(code=PANEL_JS, args=self.panel.script_args(uid),
+                           description="calplot panel")
+        grid_area = column(self.view.layout, self.panel.layout, sizing_mode="stretch_both",
                            styles={"overflow": "auto"}, css_classes=["cv-plot-area"])
         self.view.fit_to(grid_area)
 
@@ -484,7 +601,7 @@ class CalPlotter:
 
         # ---- View drawer ----------------------------------------------
         view_rg = RadioGroup(labels=[v.name for v in self.views],
-                             active=self.views.index(self.source.view),
+                             active=self.views.index(self.shown),
                              width=SIDEBAR_WIDTH, stylesheets=[dark])
         view_prev, view_next = stepper("view")
         flag_cb = CheckboxGroup(labels=["Show flagged solutions"],
@@ -519,7 +636,10 @@ class CalPlotter:
             args=dict(uid=uid, pipe=self._pipe, ids=ids, grid_key=self.view.key,
                       view_rg=view_rg, spw_cbg=spw_cbg, ant_cbg=ant_cbg, flag_cb=flag_cb,
                       status_div=area.status_div, notify_div=area.notify_div,
-                      probe=gw["probe"]),
+                      probe=gw["probe"], grid_layout=self.view.layout,
+                      panel_col=self.panel.layout, back_btn=back_btn,
+                      grid_bits=[nav_row, readout],
+                      start_panel=start_panel),
             description="calplot selection")
         apply = _call(uid, "C.apply()")
         later = CustomJS(code=CHIPS_LATER_JS)
@@ -547,7 +667,6 @@ class CalPlotter:
                            args=dict(chips=dict(chips), view_rg=view_rg, spw_cbg=spw_cbg,
                                      ant_cbg=ant_cbg, uid=uid),
                            description="what is plotted (toolbar)")
-        nav = list(gw["nav"])
         for b in nav:
             if hasattr(b, "label"):
                 b.stylesheets = [dark] + list(b.stylesheets or [])
@@ -556,7 +675,7 @@ class CalPlotter:
                        styles={"color": "var(--cv-chip-b, #cdd6f4)", "line-height": "30px",
                                "padding-left": "8px", "white-space": "nowrap"})
         toolbar = toolbar_row([name_div], [row(*chip_parts, align="center")],
-                              [row(*nav, align="center")])
+                              [nav_row])
 
         # ---- the keys -------------------------------------------------
         steps = {"antenna": [ant_prev, ant_next], "spw": [spw_prev, spw_next],
@@ -568,21 +687,23 @@ class CalPlotter:
             description="calplot keys")
 
         # ---- Light / Dark ---------------------------------------------
-        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, theme_btn, all_btn, drawers.pin,
+        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
                    gw["save"]] + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])
         hints = []
         status_col = area.finish(hints)
         restyle_args = dict(
-            figs=[], info_divs=[], sidebar=drawers.column, status_div=area.status_div,
+            figs=list(self.panel.figs), info_divs=[], sidebar=drawers.column,
+            status_div=area.status_div,
             notify_div=area.notify_div, status_col=status_col, hint_divs=hints,
             path_div=path_div, source_basename=os.path.basename(self._path), widgets=themed,
             cmap_figs=[], cmap_icons=[], gear_cols=[],
             dark_css=wtheme.DARK_WIDGET_CSS, light_css=wtheme.LIGHT_WIDGET_CSS,
             dark_tabs_css=wtheme.DARK_TABS_CSS, light_tabs_css=wtheme.LIGHT_TABS_CSS,
             section_divs=section_divs, section_dark=SECTION_DARK, section_light=SECTION_LIGHT,
-            pipe=self._pipe, ids=ids, grid_key=self.view.key, grid_layout=self.view.layout)
+            pipe=self._pipe, ids=ids, grid_key=self.view.key, grid_layout=self.view.layout,
+            uid=uid)
         theme_btn.js_on_change("active", CustomJS(args=restyle_args, code=(
             "const light = cb_obj.active;\n" + wtheme.THEME_RESTYLE_JS + r"""
 cb_obj.label = light ? '\U0001f319 Dark' : '\u2600 Light';
@@ -594,7 +715,10 @@ _step('grid', () => {
 });
 pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
     const g = (window.__cvGrid || {})[grid_key];
-    if (resp && resp.status === 'ok' && g) g.redraw();
+    const C = (window.__cvCalplot || {})[uid];
+    if (!resp || resp.status !== 'ok') return;
+    if (C && C.mode === 'panel') C.apply();          // its colors come from Python
+    else if (g) g.redraw();
 });
 """)))
         # the page as it starts: the path, and a light start restyled once
@@ -602,7 +726,6 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
                            + ";\n" + wtheme.THEME_RESTYLE_JS,
                            args=restyle_args, description="theme at start")
 
-        readout = row(gw["status"], gw["probe"], margin=(2, 0, 0, 10))
         body = wpage.body_row(drawers.rail, drawers.column, grid_area)
         ac.ui = wpage.root_column(wpage.page_css_div(), toolbar, body, readout, status_col,
                                   uid=uid)

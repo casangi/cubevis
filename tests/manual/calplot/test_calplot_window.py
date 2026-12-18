@@ -41,6 +41,13 @@ def gtable(tmp_path_factory):
 
 
 @pytest.fixture(scope="module")
+def ktable(tmp_path_factory):
+    p = str(tmp_path_factory.mktemp("cal") / "syn.K")
+    write_caltab(synthetic_caltab("K", nant=6, seed=5), p)
+    return p
+
+
+@pytest.fixture(scope="module")
 def ftable(tmp_path_factory):
     p = str(tmp_path_factory.mktemp("cal") / "syn.fringe")
     write_caltab(synthetic_caltab("Fringe", nant=5, seed=4), p)
@@ -192,3 +199,67 @@ def test_tl016b_status():
     p = CalPlotter(GFF)
     assert p.status_text().startswith("<b>tl016b.gff</b> \u00b7 Fringe \u00b7 Delay against time")
     assert p.select({"antennas": [0]})["n"] == 1
+
+
+# ---------------------------------------------------------------------- #
+# One plot (C1c): K opens as one; a cell opened; the panel's data          #
+# ---------------------------------------------------------------------- #
+
+def test_k_opens_as_one_plot(ktable):
+    p = CalPlotter(ktable)
+    assert p.shown.name == "Delay by antenna" and p.shown.layout == "one"
+    assert p.source.view.layout == "grid"                     # the grid keeps a grid view
+    r = p.select({"view": 0})
+    assert r["mode"] == "panel" and len(r["panels"]) == 1
+    d = r["panels"][0]
+    assert d["x_kind"] == "antenna" and d["ticks"] == list(p.info.antennas)
+    assert d["n"] > 0 and not d["lines"]["xs"]                # points by antenna, no lines
+    assert all(-0.5 < x < len(d["ticks"]) - 0.5 for x in d["pts"]["x"])
+    r = p.select({"view": 1})                                 # delay against time: a grid
+    assert r["mode"] == "grid" and r["panels"] == [] and p.source.view == p.views[1]
+
+
+def test_drill_down(gtable):
+    import json
+    p = CalPlotter(gtable)
+    ants = list(p.info.antennas)
+    assert p.drill(3)["antenna"] == 3
+    r = p.select({"view": 0, "antennas": [3], "drill": True})
+    assert r["mode"] == "panel" and len(r["panels"]) == 2       # phase, amplitude below
+    a, b = r["panels"]
+    assert a["title"] == f"Phase \u2014 {ants[3]}" and b["title"].startswith("Amplitude")
+    assert a["x_kind"] == "time" and a["y_range"] == [-190.0, 190.0]
+    assert a["lines"]["xs"] and all(t.startswith(ants[3]) for t in a["pts"]["tip"])
+    json.dumps(r, allow_nan=False)                            # plain JSON, no NaN
+    assert "Esc: back to the grid" in r["status"]
+    r = p.select({"view": 0, "antennas": [1, 2], "drill": True})   # several ticked: by antenna
+    assert [n for n, _ in r["panels"][0]["legend"]] == [ants[1], ants[2]]
+    r = p.select({"view": 0, "antennas": []})
+    assert r["mode"] == "grid" and "Esc" not in r["status"]
+    # a grid cell's index is into the antennas shown
+    p.select({"view": 0, "antennas": [4, 5]})
+    assert p.drill(1)["antenna"] == 5
+
+
+def test_panel_data_breaks_and_flags(tmp_path):
+    from cubevis.toolbox.calplot.grid_source import CalView
+    from cubevis.toolbox.calplot.panel import panel_data
+    tree = synthetic_caltab("G", nant=3, ntime=20, nscan=1, nspw=1, seed=2)
+    node = tree["spw_0"]
+    row = node["SOURCE_ROW"].copy()
+    row[10, 1] = -1                                           # antenna 1: no solution at time 10
+    node["SOURCE_ROW"] = row
+    r = CalTableReader.open(tree)
+    d = panel_data(r, CalView("amplitude"), antennas=[1], theme="light")
+    n_rec = len(r.info().receptors)
+    assert len(d["lines"]["xs"]) == 2 * n_rec                 # each receptor's line in two
+    d0 = panel_data(r, CalView("amplitude"), antennas=[0])
+    assert len(d0["lines"]["xs"]) == n_rec
+    flagged = synthetic_caltab("G", nant=2, ntime=20, nspw=1, flag_fraction=0.3, seed=3)
+    rf = CalTableReader.open(flagged)
+    hid = panel_data(rf, CalView("amplitude"), antennas=[0])
+    shown = panel_data(rf, CalView("amplitude"), antennas=[0], show_flagged=True)
+    assert "x" not in hid["pts"]["marker"] and "x" in shown["pts"]["marker"]
+    assert shown["n"] > hid["n"]
+    assert panel_data(rf, CalView("amplitude"), antennas=[0], max_points=3)["note"].startswith(
+        f"{hid['n']:,} solutions: too many")

@@ -22,7 +22,17 @@ delay and rate, 0.1 K for Tsys, 0 for a K table), which is not drawn.
 Flagged solutions are hidden by default, and a line breaks where one was;
 ``show_flagged`` draws them as gray crosses.  A line also breaks where
 the time to the next solution is much longer than usual (more than three
-times its median step) -- a scan change, a gap in the solutions.
+times its median step) -- a scan change -- and where the antenna has **no
+solution** (slice C1c): a time of its window at which other antennas were
+solved and it has no row.  The readout says so there.  In a ``ragged``
+table (Tsys: each antenna has its own times) only the first rule holds.
+
+Views (C1c) also say how they are laid out: ``layout="grid"``, one cell
+per antenna, drawn here; or ``"one"``, one plot of the selected antennas
+(K's delay against antenna, phases of all antennas overlaid), drawn with
+Bokeh's own glyphs by ``panel.py``, which a cell also opens into.  A
+view's ``also`` is a second quantity that panel shows below the first
+(a gain's amplitude under its phase).
 
 No Bokeh; the reader is the only way to the data.
 """
@@ -36,7 +46,9 @@ import numpy as np
 from ..gridplot.panel_spec import ColorBand, PanelSpec, RenderedPanel
 from ..gridplot.points import PointLayer, rasterize
 
-__all__ = ["CalView", "CalGridSource", "default_views", "FLAGGED_COLOR"]
+__all__ = ["CalView", "CalGridSource", "default_views", "FLAGGED_COLOR", "missing_times",
+           "grid_views",
+           "gap_breaks", "quantity_name"]
 
 #: flagged solutions, when shown (visplot's default for flagged data)
 FLAGGED_COLOR = "#7f849c"
@@ -47,17 +59,31 @@ Viewport = Tuple[float, float, float, float]
 @dataclass(frozen=True)
 class CalView:
     """What each cell shows: *quantity* (a ``read`` quantity) against *x*
-    ("time" or "frequency"), colored by *color_by* ("receptor" or "spw")."""
+    ("time", "frequency", or "antenna" in one plot), colored by *color_by*
+    ("receptor", "spw", or "antenna" in one plot).  *layout*: "grid" (a
+    cell per antenna) or "one" (one plot).  *also*: a second quantity the
+    panel of one antenna shows below the first."""
     quantity: str
     x: str = "time"
     color_by: str = "receptor"
     lines: bool = True
     errors: bool = True
+    layout: str = "grid"
+    also: Optional[str] = None
 
     @property
     def name(self) -> str:
-        q = _QUANTITY_NAMES.get(self.quantity, self.quantity.replace('_', ' ').capitalize())
+        q = quantity_name(self.quantity)
+        if self.x == "antenna":
+            return f"{q} by antenna"
+        if self.color_by == "antenna":
+            return f"{q} against {self.x}, antennas overlaid"
         return f"{q} against {self.x}"
+
+
+def quantity_name(quantity: str) -> str:
+    """A quantity as a view names it ("SNR", "Dispersive delay")."""
+    return _QUANTITY_NAMES.get(quantity, quantity.replace("_", " ").capitalize())
 
 
 #: quantities whose names are not their capitalized identifiers
@@ -66,16 +92,18 @@ _QUANTITY_NAMES = {"snr": "SNR", "tsys": "Tsys", "disp_delay": "Dispersive delay
 
 def default_views(info) -> list:
     """The views of a table of *info*'s type, the default first
-    (proposal 3.4; C1a: the grids by antenna)."""
+    (proposal section 3.4)."""
     have = {q.name for q in info.quantities}
     chans = any(w.nchan > 1 for w in info.spws)
     t = info.caltype
+    one = dict(layout="one", color_by="antenna", errors=False)
     if t in ("G", "T"):
-        views = [CalView("phase"), CalView("amplitude")]
+        views = [CalView("phase", also="amplitude"), CalView("amplitude"),
+                 CalView("phase", **one), CalView("amplitude", **one)]
     elif t == "B":
-        views = [CalView("amplitude", "frequency"), CalView("phase", "frequency")]
+        views = [CalView("amplitude", "frequency", also="phase"), CalView("phase", "frequency")]
     elif t == "K":
-        views = [CalView("delay")]
+        views = [CalView("delay", "antenna", layout="one", lines=False), CalView("delay")]
     elif t == "Fringe":
         views = [CalView("delay"), CalView("rate"), CalView("phase"), CalView("disp_delay")]
     elif t == "Tsys":
@@ -83,10 +111,60 @@ def default_views(info) -> list:
     elif t == "Accor":
         views = [CalView("amplitude")]
     else:
-        views = [CalView(info.quantities[0].name)] if info.quantities else []
+        # a type calplot does not know: each stored parameter against antenna
+        stored = [q.name for q in info.quantities if q.name != "snr"]
+        views = ([CalView(q, "antenna", layout="one", lines=False) for q in stored]
+                 + [CalView(q) for q in stored])
     views = [v for v in views if v.quantity in have]
-    views.append(CalView("snr", "frequency" if t == "B" else "time", errors=False))
+    if v_also_missing := [v for v in views if v.also and v.also not in have]:
+        views = [CalView(v.quantity, v.x, v.color_by, v.lines, v.errors, v.layout)
+                 if v in v_also_missing else v for v in views]
+    if "snr" in have:
+        views.append(CalView("snr", "frequency" if t == "B" else "time", errors=False))
     return views
+
+
+def grid_views(info) -> list:
+    """The views of :func:`default_views` drawn as a grid (C1a's)."""
+    return [v for v in default_views(info) if v.layout == "grid"]
+
+
+def missing_times(samples, ragged: bool = False) -> dict:
+    """``{(antenna, spw): times}``: the solution times of each window at
+    which some antenna has a row and this one has none (no solution).
+    Empty for a ``ragged`` table, where those are the other antennas' own
+    times."""
+    out: dict = {}
+    if ragged or len(samples) == 0:
+        return out
+    for w in np.unique(samples.spw):
+        in_w = samples.spw == w
+        every = np.unique(samples.time[in_w])
+        for a in np.unique(samples.antenna[in_w]):
+            have = np.unique(samples.time[in_w & (samples.antenna == a)])
+            miss = np.setdiff1d(every, have, assume_unique=True)
+            if miss.size:
+                out[(int(a), int(w))] = miss
+    return out
+
+
+def gap_breaks(t: np.ndarray, missing: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    """For solutions at sorted times *t*: True at *i* where the line from
+    *i - 1* to *i* should not be drawn -- a step more than three times the
+    median (a scan change), or a time in *missing* between them."""
+    if t.size < 2:
+        return None
+    dt = np.diff(t)
+    pos = dt[dt > 0]
+    breaks = np.zeros(t.size, bool)
+    if pos.size:
+        breaks[1:] |= dt > 3 * float(np.median(pos))
+    if missing is not None and missing.size:
+        # a missing time strictly between t[i-1] and t[i]
+        k = np.searchsorted(missing, t, side="left")          # first missing >= t[i]
+        j = np.searchsorted(missing, t, side="right")         # first missing > t[i]
+        breaks[1:] |= k[1:] > j[:-1]
+    return breaks if breaks.any() else None
 
 
 # quantity -> (display units, how a stored value becomes one)
@@ -129,13 +207,25 @@ class CalGridSource:
                  show_flagged: bool = False, theme: str = "light", marker: float = 2.5) -> None:
         self.reader = reader
         self.info = reader.info()
-        self.view = view or default_views(self.info)[0]
+        self.view = self._grid_view(view)
         self.spw = spw
         self.antennas = self._antenna_list(antennas)
         self.show_flagged = bool(show_flagged)
         self.theme = "dark" if theme == "dark" else "light"
         self.marker = float(marker)
         self._load()
+
+    def _grid_view(self, view: Optional[CalView]) -> CalView:
+        """*view*, or the type's first grid view; a "one" view is not a grid's."""
+        if view is not None:
+            if view.layout != "grid":
+                raise ValueError(f"{view.name!r} is one plot, not a grid (calplot's panel)")
+            return view
+        for v in default_views(self.info):
+            if v.layout == "grid":
+                return v
+        q = self.info.quantities[0].name if self.info.quantities else "snr"
+        return CalView(q)
 
     def _antenna_list(self, antennas) -> list:
         n = len(self.info.antennas)
@@ -157,7 +247,7 @@ class CalGridSource:
         reload = False
         changed = False
         if view is not None and view != self.view:
-            self.view, reload = view, True
+            self.view, reload = self._grid_view(view), True
         if spw is not ...:
             spw = None if spw is None or len(spw) == 0 else sorted(int(w) for w in spw)
             if spw is not None and len(spw) == len(self.info.spws):
@@ -204,6 +294,7 @@ class CalGridSource:
         self._colors = tuple(pal[2 * i] for i in range(len(names)))   # the dark half of each pair
         shown = np.ones(len(s), bool) if self.show_flagged else ~s.flag
         self._extent = self._full_extent(shown)
+        self._missing = missing_times(s, self.info.ragged) if v.x == "time" else {}
 
     def _full_extent(self, shown) -> Viewport:
         x, y = self._x[shown], self._y[shown]
@@ -279,10 +370,9 @@ class CalGridSource:
                 y[hidden[sel]] = np.nan                                  # a line breaks there
                 x = self._x[sel]
                 breaks = None
-                if v.x == "time" and x.size > 2:
-                    dt = np.diff(x)
-                    step = np.median(dt[dt > 0]) if (dt > 0).any() else 0.0
-                    breaks = np.concatenate([[False], dt > 3 * step]) if step > 0 else None
+                if v.x == "time":
+                    breaks = gap_breaks(x, self._missing.get((int(s.antenna[sel[0]]),
+                                                              int(s.spw[sel[0]]))))
                 err = None if self._err is None else self._err[sel]
                 layers.append(PointLayer(x, y, color, err=err, breaks=breaks,
                                          size=self.marker, line=v.lines))
@@ -337,6 +427,24 @@ class CalGridSource:
         shown = cell if self.show_flagged else cell & ~self.samples.flag
         return self._full_extent(shown)
 
+    def _gap_near(self, ant: int, x: float, within: float) -> str:
+        """"<antenna>: no solution at <time>" when the time of the pointer is
+        nearer a missing solution of *ant* than *within* (its nearest one)."""
+        best = None
+        for (a, w), miss in self._missing.items():
+            if a != ant:
+                continue
+            i = int(np.argmin(np.abs(miss - x)))
+            d = abs(float(miss[i]) - x)
+            if d < within and (best is None or d < best[0]):
+                best = (d, float(miss[i]), w)
+        if best is None:
+            return ""
+        import datetime
+        t = datetime.datetime.fromtimestamp(best[1], datetime.timezone.utc)
+        return (f"{self.info.antennas[ant]}  spw {best[2]}  {t:%Y-%m-%d %H:%M:%S}  "
+                "no solution")
+
     def probe(self, index: int, x: float, y: float) -> str:
         """The solution nearest (x, y) in cell *index*."""
         index = self._ant(index)
@@ -354,6 +462,9 @@ class CalGridSource:
         d = (((self._x[idx] - x) / ((x1 - x0) or 1.0)) ** 2
              + ((self._y[idx] - y) / ((y1 - y0) or 1.0)) ** 2)
         k = idx[int(np.nanargmin(d))]
+        gap = self._gap_near(index, x, abs(float(self._x[k]) - x))
+        if gap:
+            return gap
         parts = [name, self._categories[int(self._key[k])] if self.view.color_by == "receptor"
                  else f"{self.info.receptors[int(s.receptor[k])]}",
                  f"spw {int(s.spw[k])}"]

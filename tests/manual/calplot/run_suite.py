@@ -89,7 +89,7 @@ casa_python = ""
 # makes, a path or an http(s) URL (empty: the one below), with its SHA-256
 # if you have it ...
 tl016b_tgz = "https://casa.nrao.edu/download/devel/casavis/data/vlba_tl016b_caltables_v1.tar.gz"
-tl016b_sha256 = ""
+tl016b_sha256 = "b44ae503a96325f996c801291db5f6b75bff8c75db1e552f91854186ae2625c6"
 # ... or, used instead when given, the TL016B data to make them from, with
 # casa_python: the guide's
 # TL016B.idifits (3.8 GB; CASA guide "VLBA Basic Phase-referencing
@@ -179,6 +179,7 @@ def describe(cfg: dict) -> list:
 # --------------------------------------------------------------------------- #
 
 TL016B_URL = "https://casa.nrao.edu/download/devel/casavis/data/vlba_tl016b_caltables_v1.tar.gz"
+TL016B_SHA256 = "b44ae503a96325f996c801291db5f6b75bff8c75db1e552f91854186ae2625c6"
 FETCH_DEFAULTS = {"casa_python": "", "tl016b_tgz": "", "tl016b_sha256": "", "tl016b_source": "",
                   "make_sim": True, "casangi": [],
                   "casangi_manifest": "https://downloadnrao.org/file.download.json"}
@@ -269,7 +270,8 @@ def fetch(cfg: dict) -> int:
     else:
         tgz = f["tl016b_tgz"] or TL016B_URL
         try:
-            tables = _unpack_tables(_local(tgz, downloads, f["tl016b_sha256"]), tl)
+            digest = f["tl016b_sha256"] or (TL016B_SHA256 if tgz == TL016B_URL else "")
+            tables = _unpack_tables(_local(tgz, downloads, digest), tl)
             print(f"  unpacked {len(tables)} tables into {tl}: {', '.join(tables)}")
         except Exception as exc:                                        # noqa: BLE001
             print(f"  ** could not get {tgz}: {exc}\n"

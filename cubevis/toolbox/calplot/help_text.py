@@ -82,7 +82,8 @@ HELP = {
     "grid": ("<b>Rows, Cols, Scale</b> \u2014 the grid's shape, and whether the cells "
              "share their axes (common) or each has its own (per cell).",
              "cp-grid"),
-    "save": ("<b>Save PNG</b> \u2014 the page as shown, as a PNG file.",
+    "save": ("<b>Save PNG</b> \u2014 the page as shown, as a PNG file, the status line "
+             "under it. calplot(..., plotfile=...) writes pages without the window.",
              "cp-grid"),
     "theme": ("<b>Light / Dark</b> \u2014 the window's colors and the cells' palettes.",
               None),

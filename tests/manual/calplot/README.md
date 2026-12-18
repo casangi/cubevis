@@ -14,8 +14,9 @@ rasterizer), and calplot's window (`CalPlotter`, the `calplot` task):
 | `test_calplot_window.py` | calplot C1b and C1c: `CalPlotter`'s arguments and selection, cal-table detection, the source's antenna subset; one plot (K by antenna), a cell opened, the panel's data (lines broken where there is no solution, flagged shown) |
 | `test_calplot_derived.py` | calplot C1d: phase relative to another antenna, the receptors' ratio or difference, unwrapped phase (`CalTableReader.read`), in the grid, the panel and the window; with CASA, a phase made relative to an antenna against `gaincal` solving with it as the reference |
 | `test_calplot_help.py` | calplot's in-window help: every `cp-` label in the code defined in the documentation (`calplot_help.md`), once; texts without an entry fit the status area; every help wired to a control; `cubevis.docs('calplot')` |
+| `test_calplot_export.py` | calplot C1e1: `plotfile=` without a window: file names (`{antenna}`, `{spw}`, `{page}`), `exprange`, a grid page the same pixels as the window's Save PNG, one-plot views, badges and outlines in the PNG |
 | `cal_grid_browser_check.py` | calplot C1a in Chromium (not pytest; see its docstring) |
-| `calplot_browser_check.py` | calplot's window in Chromium: stepping, keys, drawers, Light / Dark (C1b); one plot, a cell opened, stepped and closed (C1c); badges and worst first (C1d); hover help, ? and the Help button opening the documentation (not pytest) |
+| `calplot_browser_check.py` | calplot's window in Chromium: stepping, keys, drawers, Light / Dark (C1b); one plot, a cell opened, stepped and closed (C1c); badges and worst first (C1d); hover help, ? and the Help button opening the documentation; Save PNG and `plotfile=` the same pixels (C1e1) (not pytest) |
 
 Most of it runs on synthetic tables, with no data and no CASA.
 

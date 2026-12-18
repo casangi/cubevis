@@ -113,7 +113,10 @@ cells share their axes (**common**: one scale, so cells compare at a
 glance) or each has its own (**per cell**: each antenna's detail).
 
 The toolbar's ⏮ ◀ ▶ ⏭ (PgUp, PgDn) move between pages. **Save PNG**
-saves the page as shown.
+saves the page as shown, the badges and outlines included, with the
+status line under the cells. `calplot(..., plotfile=...)` writes the same
+pages without the window (see
+{ref}`writing-png-files`).
 
 Drag in a cell to zoom; with a common scale every cell follows. The line
 under the grid describes the solution nearest the pointer: antenna,

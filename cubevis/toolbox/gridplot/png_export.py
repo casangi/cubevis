@@ -882,6 +882,7 @@ def _draw_cell(ax, panel: Optional[RenderedPanel], theme: Theme,
 
     if panel is None:
         return
+    _draw_marks(ax, panel, theme)
 
     if panel.image is not None:
         rgba = panel.rgba()
@@ -913,6 +914,25 @@ def _draw_cell(ax, panel: Optional[RenderedPanel], theme: Theme,
             ha="center", va="center", fontsize=8,
             color=theme.error if is_error else theme.muted,
             style="normal" if is_error else "italic", zorder=3)
+
+
+def _draw_marks(ax, panel: RenderedPanel, theme: Theme) -> None:
+    """A cell's badge (a statistic, top right, over a translucent patch)
+    and outline (an outlier's frame), as the browser's grid draws them
+    (``grid_view``; calplot C1d).  Panels without either are untouched."""
+    outline = getattr(panel, "outline", None)
+    if outline:
+        for sp in ax.spines.values():
+            sp.set_visible(True)
+            sp.set_edgecolor(outline)
+            sp.set_linewidth(1.9)                 # the browser's 2.5 px, at 96 px/in
+            sp.set_zorder(4)
+    badge = getattr(panel, "badge", "")
+    if badge:
+        ax.text(0.985, 0.975, str(badge), transform=ax.transAxes, ha="right", va="top",
+                fontsize=7.5, color=theme.text, zorder=5,
+                bbox=dict(boxstyle="square,pad=0.15", facecolor=theme.axes,
+                          edgecolor="none", alpha=0.7))
 
 
 def _wrap(text: str, width: int) -> str:

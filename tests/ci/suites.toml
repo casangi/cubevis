@@ -198,8 +198,10 @@ name = "calplot-grid"
 # line rasterizer (gridplot.points), the reader's additions (reference
 # antenna and time per solution, missing solutions, the fringe delay's
 # unit) and CalGridSource, on synthetic tables; the TL016B tables need
-# CALTABLES.  The browser half: tests/manual/calplot/cal_grid_browser_check.py
-pytest = ["tests/manual/gridplot/test_points.py", "tests/manual/calplot/test_cal_grid.py"]
+# CALTABLES.  The browser half: tests/manual/calplot/cal_grid_browser_check.py.
+# C1e1: the pages calplot(plotfile=...) writes (test_calplot_export)
+pytest = ["tests/manual/gridplot/test_points.py", "tests/manual/calplot/test_cal_grid.py",
+          "tests/manual/calplot/test_calplot_export.py"]
 args = ["-q"]
 requires = ["xarray", "arcae"]
 

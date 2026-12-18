@@ -3498,42 +3498,9 @@ cb_obj.outer = {
 """
 
 
-def fit_grid_shape(rows: int, cols: int, n: int) -> tuple:
-    """Rows x cols is the most a page holds: when all *n* cells fit on
-    one page the grid shrinks to fit them (one cell, one plot; four,
-    2 x 2; five, 2 x 3), as the browser's grid does (gridplot, 2026-11-12)."""
-    rows, cols = int(rows), int(cols)
-    if 0 < n < rows * cols:
-        rows = -(-n // min(cols, n))        # fewest rows, then fewest columns
-        cols = -(-n // rows)
-    return rows, cols
-
-
-def parse_exprange(value) -> object:
-    """``exprange=`` (gridplot G2): ``"current"`` (the first page),
-    ``"all"``, or 1-based page numbers (``"2"``, ``"1-3,5"``) as a sorted
-    list.  Raises ``ValueError`` on anything else."""
-    v = str(value if value is not None else "current").strip().lower()
-    if v in ("", "current", "first"):
-        return "current"
-    if v == "all":
-        return "all"
-    pages = set()
-    for part in v.replace(" ", "").split(","):
-        if not part:
-            continue
-        lo, _, hi = part.partition("-")
-        try:
-            a, b = int(lo), int(hi) if hi else int(lo)
-        except ValueError:
-            raise ValueError(f"exprange must be 'current', 'all' or page numbers "
-                             f"such as '1-3,5'; got {value!r}") from None
-        if a < 1 or b < a:
-            raise ValueError(f"exprange: bad page range {part!r} in {value!r}")
-        pages.update(range(a, b + 1))
-    if not pages:
-        raise ValueError(f"exprange: no pages in {value!r}")
-    return sorted(pages)
+# fit_grid_shape and parse_exprange moved to gridplot.grid_view (calplot C1e,
+# 2026-12-18): calplot's plotfile= writes pages without importing Bokeh.
+from ..gridplot.grid_view import fit_grid_shape, parse_exprange  # noqa: E402,F401
 
 
 # Panel mode's status line (vispanel), px; its gear's width (step 4).

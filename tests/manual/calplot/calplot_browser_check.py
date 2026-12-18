@@ -1,4 +1,4 @@
-"""calplot C1b live in a browser: the window (``CalPlotter``) on a table,
+"""calplot C1b live in a browser (and C1e1: Save PNG against plotfile=): the window (``CalPlotter``) on a table,
 served as the task serves it (``cubevis.exe``, the page from a file, a
 websocket to Python), driven by Playwright.
 
@@ -387,6 +387,30 @@ def check_table(table, a, check) -> None:
             pg.screenshot(path=os.path.join(out, "cells.png"))
             ok = (got and got[0][2] == want_first and got[0][3] == want_badge
                   and out_cells == want_out and painted(got[0][2]) > 20)
+
+            # C1e1: the window's Save PNG, and the same page written with no
+            # window (calplot(plotfile=...)) at the cell size the browser
+            # measured: the same pixels, badges, outlines and order included
+            st = pg.evaluate("() => Object.values(window.__cvGrid)[0].state()")
+            with pg.expect_download(timeout=60000) as dl:
+                pg.evaluate("() => Object.values(window.__cvGrid)[0].save()")
+            saved = os.path.join(out, "save_png.png")
+            dl.value.save_as(saved)
+            from cubevis.toolbox.calplot.cal_plotter import CalPlotter
+            head = CalPlotter(table, view=gv.name, badge="noise", worst_first=True).export_png(
+                os.path.join(out, "plotfile.png"), exprange="current",
+                size=tuple(st["frame"]))
+            import numpy as np
+            from PIL import Image
+            pa = np.asarray(Image.open(saved).convert("RGBA"))
+            pb = np.asarray(Image.open(head).convert("RGBA"))
+            same = pa.shape == pb.shape and np.array_equal(pa, pb)
+            check("pngs", same, f"Save PNG {pa.shape[1]}x{pa.shape[0]} and plotfile "
+                  f"{pb.shape[1]}x{pb.shape[0]}, {st['shownRows']}x{st['shownCols']} cells of "
+                  f"{st['frame'][0]}x{st['frame'][1]}: "
+                  + ("the same pixels" if same else
+                     f"{int((pa != pb).any(-1).sum()) if pa.shape == pb.shape else 'other size'}"
+                     " pixels differ"))
             detail = (f"first {got[0][2] if got else None} {got[0][3] if got else ''!r} "
                       f"(want {want_first} {want_badge!r}); outlined {out_cells} "
                       f"(want {want_out})")

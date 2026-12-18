@@ -6,9 +6,8 @@ statistics that point at the antennas worth a look, and the reference
 antenna changeable after the fact. It reads CASA calibration tables
 without CASA.
 
-*Updated 2026-12-18. This is the first version: PNG pages without the
-window (`plotfile=`), remote kernels, opening another table from the
-window, and flagging solutions come next.*
+*Updated 2026-12-18. This is the first version: remote kernels, opening
+another table from the window, and flagging solutions come next.*
 
 ## Before you start
 
@@ -54,12 +53,52 @@ given a calibration table says to use `calplot`.
 | `time_axis` | `"clock"` | `"index"`: the solutions in order, without the time between scans: see {ref}`cp-time-axis` |
 | `theme` | `"dark"` | `"dark"` or `"light"` |
 | `gridrows`, `gridcols` | about square, at most 6 × 6 | The grid's shape: see {ref}`cp-grid` |
+| `plotfile` | none | Write PNG files instead of opening the window: see {ref}`writing-png-files` |
+| `exprange` | `"all"` | Which pages `plotfile` writes: `"all"`, `"current"` (the first), or numbers (`"1-3,5"`) |
+| `dpi` | `100` | The resolution of the PNGs' labels and lines |
 
 For example, a fringe table's delays relative to KP, the noisiest
 antenna first:
 
 ```python
 calplot(caltable="tl016b.gff", refant="KP", badge="noise", worst_first=True)
+```
+
+(writing-png-files)=
+
+## Writing PNG files
+
+With `plotfile`, `calplot` writes the plots to PNG files instead of
+opening the window, and returns the files' paths. No browser is needed,
+so it runs in a script, a pipeline or on a computer without a screen:
+
+```python
+calplot(caltable="tl016b.bpass", plotfile="bandpass.png")
+```
+
+A grid view is written a page at a time, each page exactly as the
+window's **Save PNG** writes it (the same cells, badges and outlines),
+with the status line under the cells to say what the file shows. A view
+of one plot (K's delay by antenna, the antennas overlaid) is one picture.
+
+`plotfile` is a pattern; these names in braces are replaced:
+
+| In `plotfile` | What it does |
+|---|---|
+| `{antenna}` | one antenna on each page, its name in the file name |
+| `{spw}` | each spectral window on pages of its own, its id in the file name |
+| `{page}` | the page's number, `01`, `02`, … (`{page:03d}`: `001`, …) |
+
+Without `{page}` or `{antenna}`, several pages are written as
+`bandpass_page01.png`, `bandpass_page02.png`, …; a single page is
+`plotfile` itself. `exprange` picks the pages (with `{antenna}`, a page is
+an antenna: `"1-3"` is the first three). The other arguments apply as in
+the window, so for one file per antenna and window, the noisiest
+antenna first, as `plotbandpass` writes them:
+
+```python
+calplot(caltable="tl016b.bpass", plotfile="bp.{antenna}.spw{spw}.png",
+        badge="noise", worst_first=True)
 ```
 
 ## In a Jupyter notebook

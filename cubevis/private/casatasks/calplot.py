@@ -29,8 +29,9 @@
 
 Written by hand, not by ``scripts/sync_layers`` (visplot's task is
 generated from ``VisibilityPlotter``'s signature); calplot's arguments are
-few while it grows (slice C1b, 2026-12-17).  ``plotfile=``, remote kernels
-and Open cal table… come in C1e.
+few while it grows (slice C1b, 2026-12-17).  ``plotfile=`` (C1e1,
+2026-12-18) writes PNG files instead of opening the window; remote kernels
+and Open cal table… come in C1e2 and C1e3.
 """
 from __future__ import annotations
 
@@ -92,10 +93,25 @@ class _calplot:
         "clock" (default), or "index": time views against each solution
         time's place in the table, without the empty time between scans,
         the scan changes marked.
+    plotfile : str | None
+        Write PNG files instead of opening the window, and return their
+        paths.  A template: ``{antenna}`` puts one antenna on each page
+        and its name in the file name, ``{spw}`` gives each window pages
+        of its own, ``{page}`` numbers them (``01``; ``{page:03d}``).
+        Without ``{page}`` or ``{antenna}``, several pages are named
+        ``<name>_pageNN.png``.  Example: ``"bp.{antenna}.spw{spw}.png"``.
+    exprange : str
+        Which pages plotfile writes: "all" (default), "current" (the
+        first), or numbers ("1-3,5").  With ``{antenna}`` a page is an
+        antenna.
+    dpi : int
+        The PNGs' resolution for labels and lines (default 100); the
+        plotted pixels stay as the window draws them.
 
     Returns
     -------
-    None, when the window is closed.
+    None, when the window is closed; with plotfile, the path written (or
+    a list of paths).
     """
 
     def __call__(self, caltable: str, view=None, spw=None, antenna=None,
@@ -103,7 +119,8 @@ class _calplot:
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
                  refant=None, receptor_pair: bool = False, unwrap: bool = False,
                  badge: Optional[str] = None, worst_first: bool = False,
-                 time_axis: str = "clock"):
+                 time_axis: str = "clock", plotfile: Optional[str] = None,
+                 exprange: str = "all", dpi: int = 100):
         from cubevis import exe
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
@@ -111,6 +128,8 @@ class _calplot:
                          gridrows=gridrows, gridcols=gridcols, owns_window=True,
                          refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
                          badge=badge, worst_first=worst_first, time_axis=time_axis)
+        if plotfile:
+            return app.export_png(plotfile, exprange=exprange, dpi=dpi)
         task_id = uuid4()
         context = exe.Context(exe.Mode.SYNC)
         bokeh_ui, exec_task = app(context, task_id)
@@ -122,15 +141,19 @@ class _calplot:
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
                  refant=None, receptor_pair: bool = False, unwrap: bool = False,
                  badge: Optional[str] = None, worst_first: bool = False,
-                 time_axis: str = "clock"):
+                 time_axis: str = "clock", plotfile: Optional[str] = None,
+                 exprange: str = "all", dpi: int = 100):
         """The same window in a notebook cell (return it as the cell's
-        value, or ``display`` it)."""
+        value, or ``display`` it); with plotfile, the files' paths."""
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
-        return CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
+        app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
                           show_flagged=show_flagged, theme=theme or "dark",
                           gridrows=gridrows, gridcols=gridcols, owns_window=False,
                           refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
-                          badge=badge, worst_first=worst_first, time_axis=time_axis).show()
+                          badge=badge, worst_first=worst_first, time_axis=time_axis)
+        if plotfile:
+            return app.export_png(plotfile, exprange=exprange, dpi=dpi)
+        return app.show()
 
 
 calplot = _calplot()

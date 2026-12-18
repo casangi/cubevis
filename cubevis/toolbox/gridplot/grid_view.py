@@ -87,6 +87,80 @@ _AXIS_DEFAULT = {"x_is_time": [0], "y_is_time": [0], "x_t0": [0.0], "y_t0": [0.0
                  "x_runs": [None], "y_runs": [None]}
 
 
+def fit_grid_shape(rows: int, cols: int, n: int) -> tuple:
+    """Rows x cols is the most a page holds: when all *n* cells fit on
+    one page the grid shrinks to fit them (one cell, one plot; four,
+    2 x 2; five, 2 x 3), as the browser's grid does (gridplot, 2026-11-12; ``fitShape``).
+    Moved here from ``visibility_plotter`` (calplot C1e)."""
+    rows, cols = int(rows), int(cols)
+    if 0 < n < rows * cols:
+        rows = -(-n // min(cols, n))        # fewest rows, then fewest columns
+        cols = -(-n // rows)
+    return rows, cols
+
+
+def parse_exprange(value) -> object:
+    """``exprange=`` (gridplot G2): ``"current"`` (the first page),
+    ``"all"``, or 1-based page numbers (``"2"``, ``"1-3,5"``) as a sorted
+    list.  Raises ``ValueError`` on anything else."""
+    v = str(value if value is not None else "current").strip().lower()
+    if v in ("", "current", "first"):
+        return "current"
+    if v == "all":
+        return "all"
+    pages = set()
+    for part in v.replace(" ", "").split(","):
+        if not part:
+            continue
+        lo, _, hi = part.partition("-")
+        try:
+            a, b = int(lo), int(hi) if hi else int(lo)
+        except ValueError:
+            raise ValueError(f"exprange must be 'current', 'all' or page numbers "
+                             f"such as '1-3,5'; got {value!r}") from None
+        if a < 1 or b < a:
+            raise ValueError(f"exprange: bad page range {part!r} in {value!r}")
+        pages.update(range(a, b + 1))
+    if not pages:
+        raise ValueError(f"exprange: no pages in {value!r}")
+    return sorted(pages)
+
+
+def frame_size(area: Optional[Tuple[int, int]], cell: Tuple[int, int], rows: int,
+               cols: int, common: bool = True) -> Tuple[int, int]:
+    """Each cell's plot area at *rows* x *cols*: *cell*, or the share of
+    *area* (the browser's ``frameFor`` computes the same).  A function of
+    its own so that a page can be written with no window (calplot's
+    ``plotfile=``, C1e) at the size the window draws it."""
+    if not area:
+        return int(cell[0]), int(cell[1])
+    aw, ah = area
+    w = (aw - 36 - (36 if common else cols * 46) - cols * 8) // max(1, cols)
+    h = (ah - (24 if common else rows * 24) - rows * 26) // max(1, rows)
+    return max(MIN_FRAME[0], int(w)), max(MIN_FRAME[1], int(h))
+
+
+def write_page(source: GridSource, indices: Sequence[int], path: str, *, cols: int,
+               size: Tuple[int, int], viewport=None, common: bool = True,
+               theme: str = "light", render_kw: Optional[dict] = None,
+               footer: Optional[str] = None, dpi: int = 100) -> str:
+    """One page of *source*'s cells, *indices*, as a PNG at *path*
+    (``png_export.export_png``): what Save PNG writes, and what a headless
+    export writes with the same arguments (C1e).  Used rows only: a partly
+    filled last page is not padded with empty rows; the empty cells of its
+    last row stay framed."""
+    from .png_export import export_png
+    rendered = list(source.render(indices, viewport, tuple(size), **(render_kw or {})))
+    used_rows = max(1, math.ceil(len(rendered) / max(1, cols)))
+    own = any(getattr(rp, "own_scale", False) for rp in rendered)
+    # the cells' size is their images'; a page with none (every cell empty
+    # or all flagged) is drawn at the size asked, not export_png's default
+    drawn = any(rp is not None and rp.image is not None for rp in rendered)
+    return export_png(rendered, path, nrows=used_rows, ncols=cols, theme=theme,
+                      footer=footer, dpi=dpi, cell_size=None if drawn else tuple(size),
+                      axes="outer" if common and not own else "each")
+
+
 def _axis_state(spec) -> Optional[dict]:
     """The tick formatter's keys from a cell's spec (``None`` if it has
     no usable spec)."""
@@ -139,6 +213,8 @@ class GridView:
         controls (``widgets``) where its own controls are -- visplot puts
         the shape in its sidebar, paging in its toolbar, the readout over
         its status bar
+    footer : what Save PNG writes under the cells (the application's status
+        line, say), asked for at each save; default none
     app_context : the application's ``BokehAppContext``: the view's script
         is one of its init scripts (else it runs on ``curdoc()``'s
         DocumentReady, which a page saved from the app context may not
@@ -156,7 +232,8 @@ class GridView:
                  app_context=None,
                  idle_text: str = "", embedded: bool = False,
                  color: Optional[str] = None, scale: str = "common",
-                 speed: float = 1, loop: bool = True) -> None:
+                 speed: float = 1, loop: bool = True,
+                 footer: Optional[Callable[[], str]] = None) -> None:
         pr, pc = int(pool[0]), int(pool[1])
         if not (1 <= pr <= MAX_POOL[0] and 1 <= pc <= MAX_POOL[1]):
             raise ValueError(f"pool must be within 1 x 1 .. {MAX_POOL[0]} x {MAX_POOL[1]}")
@@ -190,6 +267,7 @@ class GridView:
         self._scale = scale if scale in SCALES else "common"
         self._speed = _speed_option(speed)
         self._loop = bool(loop)
+        self._footer = footer
         self._labels = list(source.labels())
         self._comm_mgr = comm_mgr
         self._pipe = comm_mgr.open(squash_queue=False, description="grid view")
@@ -365,7 +443,6 @@ class GridView:
     def save(self, msg: dict, path: Optional[str] = None) -> dict:
         """The page as a PNG (``png_export.export_png``): ``{name, png}``,
         *png* base64 for the browser to download; or written to *path*."""
-        from .png_export import export_png
         self._labels = list(self._source.labels())
         rows = min(max(1, int(msg.get("rows", self._rows))), self._pool[0])
         cols = min(max(1, int(msg.get("cols", self._cols))), self._pool[1])
@@ -380,15 +457,11 @@ class GridView:
         color, ckw = self._color_kw(msg, page, rows, cols)
         if color == "grid" and hasattr(self._source, "wait_for_grid_range"):
             self._source.wait_for_grid_range()      # the file is colored as asked
-        rendered = list(self._source.render(indices, vp, (w, h), **ckw))
-        # used rows only: a partly filled last page is not padded with
-        # empty rows; the empty cells of its last row stay framed
-        used_rows = max(1, math.ceil(len(rendered) / cols))
         name = f"grid_page{page + 1:02d}_of{self.n_pages(rows, cols):02d}.png"
         out = path or os.path.join(tempfile.mkdtemp(prefix="cubevis-grid-"), name)
-        own = any(getattr(rp, "own_scale", False) for rp in rendered)
-        export_png(rendered, out, nrows=used_rows, ncols=cols, theme=self._theme,
-                   axes="outer" if common and not own else "each")
+        write_page(self._source, indices, out, cols=cols, size=(w, h), viewport=vp,
+                   common=common, theme=self._theme, render_kw=ckw,
+                   footer=self._footer() if self._footer else None)
         if path is not None:
             return {"name": name, "path": out}
         with open(out, "rb") as f:
@@ -398,12 +471,7 @@ class GridView:
     def frame_for(self, rows: int, cols: int, common: bool = True) -> Tuple[int, int]:
         """Each cell's plot area at *rows* x *cols*: *cell*, or the share of
         *area* (what the browser's ``frameFor`` computes too)."""
-        if not self._area:
-            return self._cell
-        aw, ah = self._area
-        w = (aw - 36 - (36 if common else cols * 46) - cols * 8) // max(1, cols)
-        h = (ah - (24 if common else rows * 24) - rows * 26) // max(1, rows)
-        return max(MIN_FRAME[0], int(w)), max(MIN_FRAME[1], int(h))
+        return frame_size(self._area, self._cell, rows, cols, common)
 
     def fit_to(self, model) -> None:
         """Size the cells to fill *model* (a layout of the application's

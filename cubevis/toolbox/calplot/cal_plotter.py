@@ -519,6 +519,18 @@ class CalPlotter:
         out["status"] = self.status_text()
         return out
 
+    def export_png(self, plotfile: str, *, exprange="all", dpi: int = 100, size=None):
+        """The view as PNG files, with no window (C1e1): grid pages as the
+        window's Save PNG writes them, a one-plot view as one picture.
+        *plotfile* is a template: ``{antenna}`` (one antenna a page),
+        ``{spw}`` (each window on its own), ``{page}``, ``{value}``
+        (``export.write_pages``).  *exprange*: ``"all"`` (default),
+        ``"current"`` (the first page), or page numbers (``"1-3,5"``).
+        *dpi* scales the labels and lines, not the plots' pixels.
+        Returns the path, or a list of paths."""
+        from .export import write_pages
+        return write_pages(self, plotfile, exprange=exprange, dpi=dpi, size=size)
+
     def drill(self, index: int, label: str = "") -> dict:
         """A grid cell tapped: its antenna, for the browser to open alone."""
         return {"antenna": int(self.source.antennas[index]), "text": ""}
@@ -629,6 +641,7 @@ class CalPlotter:
         self.view = GridView(self.source, cm, rows=self._rows, cols=self._cols, pool=(6, 6),
                              area=GRID_AREA, theme=self._theme, app_context=ac, embedded=True,
                              idle_text="", on_drill=self.drill,
+                             footer=self.status_text,
                              drill_js=CustomJS(args={"uid": uid}, code=(
                                  "const C = (window.__cvCalplot || {})[uid];\n"
                                  "if (C && cb_obj && cb_obj.antenna !== undefined) "

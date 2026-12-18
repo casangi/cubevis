@@ -3297,6 +3297,127 @@ class XArrayReader(abc.ABC):
         cache[key] = out
         return out
 
+    def _values_by_baseline_with_rows(self, axis, selection=None):
+        """Return iteration-axis values with finite UVW rows, grouped by baseline.
+
+        The queried axis and antenna/baseline filters are cleared. All other
+        selection filters remain active.
+
+        Returns:
+            A tuple containing:
+                found: mapping of (antenna1, antenna2) to available values
+                n_parts: number of partitions inspected
+                seen_valid: whether at least one usable partition was found
+                unavailable: whether a partition lacked required data
+                malformed: whether coordinate and data shapes were inconsistent
+
+            The result is cached independently of antenna/baseline selections.
+        """
+        import dataclasses
+        if axis not in ("field", "scan"):
+            raise ValueError(f"Unsupported iteration axis: {axis!r}")
+        sel = selection if selection is not None else SelectionSpec()
+        coord_name = "field_name" if axis == "field" else "scan_name"
+        cache_key = repr((
+            axis,
+            sel.field_names if axis != "field" else None,
+            sel.scan if axis != "scan" else None,
+            sel.spw,
+            sel.time_range,
+            getattr(sel, "uv_range", None),
+            getattr(sel, "autocorr", None),
+        ))
+        cache = self.__dict__.setdefault("_values_with_rows_cache", {})
+        if cache_key in cache:
+            return cache[cache_key]
+        # Clear the queried axis and antenna/baseline filters so that
+        # availability can be reused for different baseline selections.
+        if axis == "field":
+            base_sel = dataclasses.replace(
+                sel,
+                field_names=None,
+                antenna_names=None,
+                baselines=None,
+            )
+        else:
+            base_sel = dataclasses.replace(
+                sel,
+                scan=None,
+                antenna_names=None,
+                baselines=None,
+            )
+        found = {}
+        n_parts = 0
+        seen_valid = False
+        unavailable = False
+        malformed = False
+        for raw_ds in self._iter_visibility_partitions(base_sel):
+            n_parts += 1
+            if coord_name not in raw_ds.coords or "UVW" not in raw_ds.data_vars:
+                unavailable = True
+                continue
+            sub = self._apply_selection(raw_ds, base_sel)
+            if coord_name not in sub.coords:
+                unavailable = True
+                continue
+            seen_valid = True
+            if sub.sizes.get("time", 0) == 0:
+                continue
+            uvw = sub["UVW"]
+            first = (
+                uvw.isel(uvw_label=0)
+                if "uvw_label" in uvw.dims
+                else uvw
+            )
+            # Identify the baseline dimension and reduce any remaining
+            # dimensions other than baseline and time.
+            bdim = next(
+                (dim for dim in first.dims if dim != "time"),
+                None,
+            )
+            if (
+                bdim is None
+                or "baseline_antenna1_name" not in sub.coords
+                or "baseline_antenna2_name" not in sub.coords
+            ):
+                malformed = True
+                break
+            other_dims = [
+                dim for dim in first.dims
+                if dim not in (bdim, "time")
+            ]
+            finite = np.isfinite(first)
+            if other_dims:
+                finite = finite.any(dim=other_dims)
+            present = np.asarray(
+                finite.transpose(bdim, "time").compute().values,
+                dtype=bool,
+            )
+            a1 = np.asarray(
+                sub.coords["baseline_antenna1_name"].values
+            ).astype(str)
+            a2 = np.asarray(
+                sub.coords["baseline_antenna2_name"].values
+            ).astype(str)
+            names = np.asarray(
+                sub.coords[coord_name].values
+            ).astype(str)
+            if (
+                present.shape[0] != len(a1)
+                or len(a1) != len(a2)
+                or present.shape[1] != len(names)
+            ):
+                malformed = True
+                break
+            for i, (ant1, ant2) in enumerate(zip(a1, a2)):
+                values = names[present[i]]
+                if len(values):
+                    pair = (ant1, ant2)
+                    found.setdefault(pair, set()).update(values.tolist())
+        result = (found, n_parts, seen_valid, unavailable, malformed)
+        cache[cache_key] = result
+        return result
+
     def scans_with_rows(self, selection=None) -> Optional[list]:
         """``["7", "9", ...]``: the names of the scans with at least one
         row in what *selection* picks by field, spectral window, time
@@ -3308,46 +3429,142 @@ class XArrayReader(abc.ABC):
         between Plots, and it never hides a scan that has data.
 
         A row is as in ``baselines_with_rows`` (finite UVW; flags do not
-        matter, so a fully flagged scan counts).  Cached per field / SPW /
-        time range / UV range / autocorrelations, so stepping through the
-        scans asks nothing new.  Names in scan order (numerically where
+        matter, so a fully flagged scan counts).  Uses the shared
+        ``_values_with_rows_cache`` from ``values_with_rows``, which stores
+        available values per baseline and selection, so stepping through
+        the scans asks nothing new.  Names in scan order (numerically where
         they are numbers).  ``[]`` when no partition matches the selection
-        (nothing has data); ``None`` when it cannot be told (no UVW or no
-        ``scan_name``), meaning "do not narrow".
+        (nothing has data); ``None`` when availability cannot be determined
+        (no usable partition with the required UVW and ``scan_name``),
+        meaning "do not narrow".
+        """
+        found, n_parts, seen_valid, unavailable, malformed = (
+            self._values_by_baseline_with_rows("scan", selection)
+        )
+        # Preserve the existing behavior: partitions missing scan_name
+        # or UVW are skipped if another usable partition is available.
+        if malformed or not seen_valid:
+            return [] if n_parts == 0 else None
+        scans = set()
+        for available in found.values():
+            scans.update(available)
+        return sorted(scans, key=_scan_sort_key)
+
+    def values_with_rows(self, axis, selection=None):
+        """Return iteration-axis values that have at least one visibility row
+        within the supplied selection.
+
+        The filter for the axis being queried is cleared, while all other
+        selection filters remain active.
+
+        For field and scan, presence is cached per baseline. This allows
+        subsequent queries with different baseline selections to reuse
+        the same partition pass.
+
+        Returns:
+            A list of available values.
+            [] if the selection was checked and no values have rows.
+            None if availability cannot be determined.
         """
         import dataclasses
         sel = selection if selection is not None else SelectionSpec()
-        key = repr((sel.field_names, sel.spw, sel.time_range,
-                    getattr(sel, "uv_range", None), getattr(sel, "autocorr", None)))
-        cache = self.__dict__.setdefault("_scan_rows_cache", {})
-        if key in cache:
-            return cache[key]
-        sel = dataclasses.replace(sel, scan=None, antenna_names=None, baselines=None)
-        found: set = set()
-        seen = False
-        n_parts = 0
-        for ds in self._iter_visibility_partitions(sel):
-            n_parts += 1
-            if "UVW" not in ds.data_vars or "scan_name" not in ds.coords:
-                continue
-            sub = self._apply_selection(ds, sel)
-            seen = True
-            if sub.sizes.get("time", 0) == 0:
-                continue
-            uvw = sub["UVW"]
-            first = uvw.isel(uvw_label=0) if "uvw_label" in uvw.dims else uvw
-            other = [d for d in first.dims if d != "time"]
-            ok = np.isfinite(first)
-            present = np.asarray((ok.any(other) if other else ok).values, bool)
-            names = np.asarray(sub.coords["scan_name"].values).astype(str)
-            if names.shape != present.shape:        # scan_name not on time alone
-                seen = False
-                break
-            found.update(np.unique(names[present]).tolist())
-        out = (sorted(found, key=_scan_sort_key) if seen
-               else [] if n_parts == 0 else None)
-        cache[key] = out
-        return out
+        # --------------------------------------------------------------
+        # Field and scan: cache the values that have rows per baseline.
+        # This avoids rereading every partition when the grid iterates
+        # over baselines and queries the inner field or scan axis.
+        # --------------------------------------------------------------
+        if axis in ("field", "scan"):
+            (
+                result,
+                _,
+                seen_valid,
+                unavailable,
+                malformed,
+            ) = self._values_by_baseline_with_rows(axis, selection)
+            # Preserve the existing behavior: availability is unknown if
+            # any partition lacks the required coordinate or UVW data.
+            if unavailable or malformed or not seen_valid:
+                return None
+            # Apply the baseline/antenna filters to the cached mapping.
+            selected_baselines = (
+                set(tuple(pair) for pair in sel.baselines)
+                if sel.baselines is not None
+                else None
+            )
+            selected_antennas = (
+                set(str(name) for name in sel.antenna_names)
+                if sel.antenna_names is not None
+                else None
+            )
+            values = set()
+            for (ant1, ant2), available in result.items():
+                if selected_baselines is not None:
+                    if (ant1, ant2) not in selected_baselines:
+                        continue
+                elif selected_antennas is not None:
+                    if (
+                        ant1 not in selected_antennas
+                        and ant2 not in selected_antennas
+                    ):
+                        continue
+                values.update(available)
+            out = list(values)
+            if axis == "scan":
+                out.sort(key=_scan_sort_key)
+            else:
+                # Preserve the existing field ordering for now.
+                out.sort()
+            return out
+        # --------------------------------------------------------------
+        # SPW: it is a partition property rather than a dimension.
+        # Cache the answer for the same selection.
+        # --------------------------------------------------------------
+        if axis == "spw":
+            cache_key = repr((
+                axis,
+                sel.field_names,
+                sel.scan,
+                sel.time_range,
+                getattr(sel, "uv_range", None),
+                getattr(sel, "autocorr", None),
+            ))
+            cache = self.__dict__.setdefault(
+                "_values_with_rows_cache", {}
+            )
+            if cache_key in cache:
+                return cache[cache_key]
+            spw_sel = dataclasses.replace(sel, spw=None)
+            found = []
+            seen_partition = False
+            seen_uvw = False
+            for raw_ds in self._iter_visibility_partitions(spw_sel):
+                seen_partition = True
+                if "UVW" not in raw_ds.data_vars:
+                    cache[cache_key] = None
+                    return None
+                ident, _kind = self._partition_spw_ident(raw_ds)
+                if ident is None:
+                    cache[cache_key] = None
+                    return None
+                sub = self._apply_selection(raw_ds, spw_sel)
+                seen_uvw = True
+                if sub.sizes.get("time", 0) == 0:
+                    continue
+                uvw = sub["UVW"]
+                first = (
+                    uvw.isel(uvw_label=0)
+                    if "uvw_label" in uvw.dims
+                    else uvw
+                )
+                if bool(np.isfinite(first).any().compute().item()):
+                    found.append(ident)
+            if not seen_partition or not seen_uvw:
+                out = None
+            else:
+                out = list(dict.fromkeys(found))
+            cache[cache_key] = out
+            return out
+        raise ValueError(f"Unsupported iteration axis: {axis!r}")
 
     def scatter_time_step(self, selection=None) -> Optional[float]:
         """How far apart a scatter's samples are along X = Time, for

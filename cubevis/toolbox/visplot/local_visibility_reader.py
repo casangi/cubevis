@@ -296,6 +296,9 @@ class LocalVisibilityReader:
     def scans_with_rows(self, selection=None):
         return self._backend.scans_with_rows(selection)
 
+    def values_with_rows(self, axis, selection=None):
+        return self._backend.values_with_rows(axis, selection)
+
     def axis_runs(self, selection=None, dim="time"):
         return self._backend.axis_runs(selection, dim)
 

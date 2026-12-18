@@ -25,6 +25,9 @@ Three groups:
     in groups of their own: a panel can switch kind, and most settings
     mean the same for both.
 
+``calplot``
+    The calibration table plotter (2026-12-18): its theme.  Its grid uses
+    the ``grid`` group.
 ``iclean``
     Interactive clean (2026-12-06): the image colormap and whether the
     statistics are of the whole channel or of the masked region.  Not the
@@ -87,7 +90,7 @@ ENV = "CUBEVIS_PREFS"
 #: ``$CUBEVIS_PREFS`` / ``prefs=`` value that means "built-in defaults only"
 NONE_VALUES = ("none", "off", "false", "0")
 
-GROUPS = ("app", "grid", "panel", "iclean")
+GROUPS = ("app", "grid", "panel", "iclean", "calplot")
 
 # Vocabularies.  Copies of the plotter's own (which live in modules that
 # import Bokeh / numpy); tests/manual/visplot/test_prefs.py pins each to
@@ -232,6 +235,13 @@ PREFS: Dict[str, Dict[str, Pref]] = {
         "palette":    Pref(None, _iclean_palette, "the image colormap (null: the default, Plasma)"),
         "statistics": Pref("channel", _choice(ICLEAN_STATISTICS),
                            "statistics of the whole channel or of the masked region"),
+    },
+    # calplot (M0d, 2026-12-18): the calibration table plotter's own look.
+    # Its grid shares the "grid" group's rows, columns and scale.  Here
+    # first so that a file holding it is read without complaint by every
+    # cubevis from now on; calplot reads it itself (no plotter argument).
+    "calplot": {
+        "theme": Pref("dark", _choice(THEMES), "dark or light chrome and palettes"),
     },
 }
 

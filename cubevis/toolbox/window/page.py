@@ -97,7 +97,7 @@ if (!window.__cvTextInputViewGuarded) {
             window.__cvTextInputViewGuarded = true;
         }
     } catch (e) {
-        console.warn('[visplot] TextInput view guard not installed:', e);
+        console.warn('[cubevis] TextInput view guard not installed:', e);
     }
 }
 """
@@ -297,7 +297,7 @@ if (!window.__cvInstallSelectViewGuard) {
                     window.__cvCheckboxGroupViewGuarded = true;
                 }
             } catch (e) {
-                console.warn('[visplot] CheckboxGroup view guard not installed:', e);
+                console.warn('[cubevis] CheckboxGroup view guard not installed:', e);
             }
         }
         if (window.__cvSelectViewGuarded && window.__cvRadioButtonGroupViewGuarded &&

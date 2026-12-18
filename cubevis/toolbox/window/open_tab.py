@@ -30,6 +30,11 @@ Same process, one plotter per tab (the issue's suggested start).  Nothing
 here assumes that: a plotter in its own process would replace
 ``WindowGroup.start`` and keep the rest.
 
+Shared with calplot (M0d, 2026-12-18): ``list_dir`` lists what an
+application opens (``want=``: measurement sets for visplot, calibration
+tables for calplot, kind ``"caltable"``), and ``sibling_arguments`` drops
+the application's own data arguments (``data_arguments=``, ``path_arg=``).
+
 Remote sessions (``kernel_name=``): the new plotter uses the first one's
 kernel, with a new worker of its own (``RemoteObjectConnection.sibling``),
 so a second MS costs no new connection (about 2.5 minutes on zuul06).  The
@@ -57,12 +62,15 @@ DATA_ARGUMENTS = frozenset((
 ))
 
 
-def sibling_arguments(init_args: Dict[str, Any], path: str) -> Dict[str, Any]:
+def sibling_arguments(init_args: Dict[str, Any], path: str, *,
+                      data_arguments=DATA_ARGUMENTS, path_arg: str = "vis") -> Dict[str, Any]:
     """The arguments for a plotter on *path* opened from one built with
-    *init_args*: every argument but ``DATA_ARGUMENTS``, and ``vis=path``
-    (either format, detected where the data are)."""
-    kw = {k: v for k, v in init_args.items() if k not in DATA_ARGUMENTS}
-    kw["vis"] = path
+    *init_args*: every argument but *data_arguments* (visplot's
+    ``DATA_ARGUMENTS`` by default), and ``<path_arg>=path`` (visplot's
+    ``vis=``, either format, detected where the data are; calplot's
+    ``caltable=``)."""
+    kw = {k: v for k, v in init_args.items() if k not in data_arguments}
+    kw[path_arg] = path
     return kw
 
 
@@ -99,13 +107,15 @@ def error_text(exc: BaseException, path: str) -> str:
     return text or type(exc).__name__
 
 
-def list_dir(path, limit=2000):
+def list_dir(path, limit=2000, want=("msv2", "msv4")):
     """The folder *path* on this machine, for the Open MS browser: what
-    *path* is (``kind``: ``"msv2"``, ``"msv4"``, ``"dir"``, ``"file"`` or
-    ``"missing"``), its absolute form and parent, and -- for a folder -- the
-    measurement sets in it (first) and the other folders, each
-    ``[name, kind, path]``.  Hidden entries and plain files are left out; an
-    MS is not looked into.
+    *path* is (``kind``: ``"msv2"``, ``"msv4"``, ``"caltable"``, ``"dir"``,
+    ``"file"`` or ``"missing"``), its absolute form and parent, and -- for a
+    folder -- the entries of a kind in *want* (first: measurement sets for
+    visplot, ``("caltable",)`` for calplot) and the other folders, each
+    ``[name, kind, path]``.  Hidden entries and plain files are left out;
+    an MS or a table is not looked into.  A calibration table is a casacore
+    table whose ``table.info`` says ``Type = Calibration``.
 
     Self-contained (its source is sent to a remote worker as it is, so it
     works on a kernel whose cubevis predates it): only ``os`` and
@@ -116,11 +126,24 @@ def list_dir(path, limit=2000):
     except Exception:                                   # noqa: BLE001
         detect_data_format = None
 
+    def caltable(q):
+        try:
+            with open(os.path.join(q, "table.info"), encoding="utf-8", errors="replace") as f:
+                for line in f:
+                    key, eq, value = line.partition("=")
+                    if eq and key.strip().lower() == "type":
+                        return value.strip().lower() == "calibration"
+        except OSError:
+            pass
+        return False
+
     def kind(q):
         if not os.path.exists(q):
             return "missing"
         if not os.path.isdir(q):
             return "file"
+        if os.path.isfile(os.path.join(q, "table.dat")) and caltable(q):
+            return "caltable"
         if detect_data_format is not None:
             try:
                 return detect_data_format(q)
@@ -147,7 +170,12 @@ def list_dir(path, limit=2000):
         if not os.path.isdir(q):
             continue
         k = kind(q)
-        (data if k in ("msv2", "msv4") else dirs).append([name, k, q])
+        if k in want:
+            data.append([name, k, q])
+        elif k == "dir":
+            dirs.append([name, k, q])
+        else:
+            continue                    # data of another kind: not this application's
         if len(data) + len(dirs) >= limit:
             out["truncated"] = True
             break
@@ -155,11 +183,12 @@ def list_dir(path, limit=2000):
     return out
 
 
-def remote_list_code(path: str) -> str:
+def remote_list_code(path: str, want=("msv2", "msv4")) -> str:
     """Statements for a remote worker's ``exec_code`` that list *path* on
     the kernel's host (``list_dir``, sent as source) into ``_result``."""
     import inspect
-    return inspect.getsource(list_dir) + f"\n_result = list_dir({str(path)!r})\n"
+    return (inspect.getsource(list_dir)
+            + f"\n_result = list_dir({str(path)!r}, want={tuple(want)!r})\n")
 
 
 class WindowGroup:
@@ -190,7 +219,7 @@ class WindowGroup:
 
         def _ended(t, plotter=plotter):
             if not t.cancelled() and t.exception() is not None:
-                log.error("visplot: the tab for %s ended with an error: %s",
+                log.error("the tab for %s ended with an error: %s",
                           plotter._source_path, t.exception())
             try:
                 self.plotters.remove(plotter)
@@ -207,6 +236,6 @@ class WindowGroup:
             pending = [t for t in self._tasks if not t.done()]
             if not pending:
                 return
-            log.info("visplot: %d other tab(s) still open; waiting for them",
+            log.info("%d other tab(s) still open; waiting for them",
                      len(pending))
             await asyncio.wait(pending)

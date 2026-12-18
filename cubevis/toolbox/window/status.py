@@ -71,6 +71,39 @@ if (window.__cvHelpCue) { window.__cvHelpCue(hint); window.__cvHelpCue(notify_di
 STATUS_TEXT_CUE_JS = "if (window.__cvHelpCue) window.__cvHelpCue(cb_obj);"
 
 
+def hover(widget, hint, *, status_row, all_hints, status_div=None, notify_div=None):
+    """*widget* wrapped so the help row *hint* shows in the status area
+    while the pointer is over it; returns what to put in the layout in the
+    widget's place.  Moved from visplot's ``_hover`` (M0d, 2026-12-18),
+    which now calls it.
+
+    The wrapper is an ``EvHover`` (``cubevis.bokeh.models``), which
+    reports the pointer entering and leaving it -- something stock Bokeh
+    widgets do not do.  A Bokeh input widget's title is part of the
+    widget, so wrapping a ``Select`` covers its title and its dropdown; for
+    a control whose title is a separate Div, wrap the column that holds
+    both.  Showing one help hides the others (*all_hints*), so help is
+    never doubled up when the pointer moves straight from one control to
+    the next; a warning stays visible above it (``SHOW_HINT_JS``).
+
+    With no *hint* or no *status_row*, *widget* is returned unwrapped:
+    missing help must never break a window."""
+    if hint is None or status_row is None:
+        return widget
+    from bokeh.events import MouseEnter, MouseLeave
+    from bokeh.models import CustomJS
+    from cubevis.bokeh.models import EvHover
+    kw = {}
+    if getattr(widget, "width", None) is not None:
+        kw["width"] = widget.width
+    wrap = EvHover(child=widget, **kw)
+    args = {"hint": hint, "status_row": status_row, "all_hints": list(all_hints),
+            "status_div": status_div, "notify_div": notify_div}
+    wrap.js_on_event(MouseEnter, CustomJS(args=args, code=SHOW_HINT_JS))
+    wrap.js_on_event(MouseLeave, CustomJS(args=args, code=HIDE_HINT_JS))
+    return wrap
+
+
 # ---------------------------------------------------------------------------
 # The status area as models (M0b1, 2026-12-16): moved from visplot's
 # ``_build_status_bar``.  What the area shows -- the status text and the
@@ -129,6 +162,13 @@ class StatusArea:
 
     ``status_div``, ``notify_div`` and ``status_row`` are the application's
     to update (messages, the status text).
+
+    A control gets its help with :meth:`hover` (M0d): make every help row
+    first, since showing one hides the others::
+
+        hints = {"scan": area.hint(("Scan: ...", "vp-scan")), ...}
+        area.all_hints = list(hints.values())
+        layout_item = area.hover(scan_box, hints["scan"])
     """
 
     def __init__(self, status_text: str = ""):
@@ -171,6 +211,16 @@ class StatusArea:
         return Div(text=tracking, sizing_mode="stretch_width",
                    visible=False, styles=dict(HINT_STYLE),
                    tags=_helptext.help_tag(label))
+
+    #: every help row, which showing one hides (set before :meth:`hover`)
+    all_hints: list = []
+
+    def hover(self, widget, hint):
+        """*widget* wrapped to show *hint* while the pointer is over it
+        (:func:`hover`, with this area's rows); *widget* itself when *hint*
+        is None."""
+        return hover(widget, hint, status_row=self.status_row, all_hints=self.all_hints,
+                     status_div=self.status_div, notify_div=self.notify_div)
 
     def finish(self, hints: list):
         """The area's column, with ``hints`` (every help row) below the

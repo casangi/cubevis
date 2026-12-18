@@ -51,10 +51,18 @@ rather than kept undocumented.  A key that opens help is kept from the
 page around visplot; with nothing marked it is left alone.
 
 The address is ``<docs>/help/<label>.html``: a stub the documentation
-build writes for every ``vp-`` label, which forwards to the entry
-wherever it is (``docs/source/extensions/vp_help.py``); ``<docs>`` is the
-copy for this cubevis' version (``cubevis._docs.base``).  The toolbar's
-**Help** button opens ``<docs>/help/index.html``, the top of the page.
+build writes for every label of an application's prefix (:data:`PREFIXES`:
+``vp-`` visplot, ``cp-`` calplot), which forwards to the entry wherever it
+is (``docs/source/extensions/vp_help.py``); ``<docs>`` is the copy for
+this cubevis' version (``cubevis._docs.base``).  The toolbar's **Help**
+button opens an application's index entry (:data:`INDEX_LABELS`):
+visplot's through ``<docs>/help/index.html``, kept as it was, calplot's
+through ``<docs>/help/cp-help.html``.
+
+Shared by the applications since M0d (2026-12-18): the help rows and
+:func:`cubevis.toolbox.window.status.hover`, the key, the ⓘ, the button.
+What is each application's own is its help texts and its documentation
+page.
 
 Typing: a key typed into a text field, text area or dropdown never opens
 help.  Bokeh renders its widgets in shadow DOM, so at document level a
@@ -76,6 +84,16 @@ TRACKING_BUDGET = 450
 
 #: Documentation labels for visplot help start with this.
 LABEL_PREFIX = "vp-"
+
+#: Each application's label prefix (M0d): a help label belongs to the
+#: application whose prefix it starts with.  The documentation build
+#: writes ``help/<label>.html`` for every label with one of these
+#: (``docs/source/extensions/vp_help.py`` reads this table from here).
+PREFIXES = {"visplot": LABEL_PREFIX, "calplot": "cp-"}
+
+#: Each application's help index: the entry its toolbar's Help button
+#: opens, at the top of its documentation page.
+INDEX_LABELS = {"visplot": "vp-help", "calplot": "cp-help"}
 
 HintSpec = Union[str, Tuple[str, Optional[str]]]
 
@@ -183,8 +201,8 @@ window.__cvHelpLabel = window.__cvHelpLabel || function(sources, status_row) {
 window.__cvOpenHelp = window.__cvOpenHelp || function(base, label) {
     const url = base + 'help/' + (label || 'index') + '.html';
     let w = null;
-    try { w = window.open(url, 'visplot-help'); } catch (e) { console.warn('[visplot] help: window.open failed', e); }
-    if (!w) { console.warn('[visplot] help: pop-up blocked:', url); return false; }
+    try { w = window.open(url, 'visplot-help'); } catch (e) { console.warn('[cubevis] help: window.open failed', e); }
+    if (!w) { console.warn('[cubevis] help: pop-up blocked:', url); return false; }
     try { w.focus(); } catch (e) {}
     return true;
 };
@@ -243,7 +261,7 @@ window.__cvHelpCue = window.__cvHelpCue || function(div) {
                 background: 'linear-gradient(to right, transparent, ' + bg + ' 14px)'});
             box.appendChild(mark);
             view.shadow_el.appendChild(box);
-        } catch (e) { console.warn('[visplot] help mark failed:', e); }
+        } catch (e) { console.warn('[cubevis] help mark failed:', e); }
     };
     // After the visibility / text change has been laid out.
     requestAnimationFrame(() => requestAnimationFrame(apply));
@@ -329,7 +347,9 @@ if (!window.__cvLeaveField) {
 
 KEY_HANDLER_JS = OPEN_HELP_JS + CUE_JS + LEAVE_FIELD_JS + _KEY_HANDLER_BODY
 
-# Toolbar Help button.  Args: base.
+# Toolbar Help button.  Args: base, and optionally index: the label of
+# the application's help index (INDEX_LABELS) -- calplot's; without it
+# (visplot), help/index.html.
 HELP_BUTTON_JS = OPEN_HELP_JS + r"""
-window.__cvOpenHelp(base, null);
+window.__cvOpenHelp(base, (typeof index !== 'undefined' && index) ? index : null);
 """

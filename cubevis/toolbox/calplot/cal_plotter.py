@@ -38,6 +38,7 @@ import html
 import logging
 import math
 import os
+from pathlib import Path
 from typing import Optional
 from uuid import uuid4
 
@@ -236,6 +237,46 @@ for (const ms of [200, 800, 2000])
 """
 
 
+# Save PNG… (C1e2): the pattern, which pages, and the grid as the browser
+# has it (its page, shape, cell size, zoom) to CalPlotter.save_png, which
+# writes where Python runs; what was written goes to the notification line.
+# Args: pipe, ids, key (the grid's), row, path_input, scope, notify_div, go.
+_SAVE_PNG_JS = """
+const G = window.__cvGrid && window.__cvGrid[key];
+const st = G ? G.state() : {};
+const msg = {pattern: (path_input.value || '').trim(),
+             scope: scope.active === 1 ? 'all' : 'page', page: st.page || 0,
+             rows: st.rows || null, cols: st.cols || null,
+             w: st.frame ? st.frame[0] : null, h: st.frame ? st.frame[1] : null,
+             viewport: st.viewport || null, common: st.common !== false};
+go.disabled = true;
+if (notify_div) notify_div.text = 'Writing PNG\u2026';
+pipe.send(ids.save_png, msg, (resp) => {
+    go.disabled = false;
+    const ok = !!(resp && resp.status === 'ok');
+    if (ok) row.visible = false;
+    window.__cvCalSaved = resp || null;
+    if (notify_div) notify_div.text = (ok ? '\u2713 ' : '\u26a0 ')
+        + ((resp && resp.message) || 'Not saved: no reply');
+});
+"""
+
+# Save my defaults… (C1e2): the Save to path and the PNG pattern in the
+# field to CalPlotter._handle_save_prefs (Python has the theme); later saves
+# go to the file just written.  Args: pipe, ids, row, path_input,
+# png_input, notify_div.
+_SAVE_PREFS_JS = """
+row.visible = false;
+pipe.send(ids.save_prefs, {path: (path_input.value || '').trim() || null,
+                           png: (png_input.value || '').trim() || null}, (resp) => {
+    if (resp && resp.status === 'ok' && resp.path) path_input.value = resp.path;
+    window.__cvCalPrefs = resp || null;
+    if (notify_div) notify_div.text = (resp && resp.status === 'ok' ? '\u2713 ' : '\u26a0 ')
+        + ((resp && resp.message) || 'Not saved: no reply');
+});
+"""
+
+
 def _call(uid: str, code: str):
     from bokeh.models import CustomJS
     return CustomJS(args={"uid": uid},
@@ -289,20 +330,26 @@ class CalPlotter:
     worst_first : order the cells by the badge's statistic, worst first
     time_axis : "clock" (default) or "index": time views against each
         solution time's place in the table, without the gaps between scans
-    theme : "dark" (default) or "light"
+    theme : "dark" or "light"; default the preference (``calplot.theme``),
+        else dark
     gridrows, gridcols : the grid's shape; default about square for the
         table's antennas (at most 6 x 6; more antennas page)
     owns_window : the window is a browser tab of its own (the task), not a
         notebook cell: keys act wherever the pointer is
+    prefs : the preferences (``toolbox.window.prefs``), as visplot's: None
+        (the user file, then ``$CUBEVIS_PREFS``), a path, a dict, or False
+        (the built-in defaults only).  calplot's group: the theme, and the
+        file name pattern Save PNG… starts with (C1e2)
     """
 
     def __init__(self, caltable: str, *, view=None, spw=None, antenna=None,
-                 show_flagged: bool = False, theme: str = "dark",
+                 show_flagged: bool = False, theme: Optional[str] = None,
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
                  owns_window: bool = True, refant=None, receptor_pair: bool = False,
                  unwrap: bool = False, badge: Optional[str] = None, worst_first: bool = False,
-                 time_axis: str = "clock") -> None:
+                 time_axis: str = "clock", prefs=None) -> None:
         from cubevis.toolbox.visplot.data_format import check_caltable
+        from cubevis.toolbox.window.prefs import load_prefs
         from .grid_source import CalGridSource, default_views
         from .reader import CalTableReader
 
@@ -313,7 +360,16 @@ class CalPlotter:
         self.views = default_views(self.info)
         if not self.views:
             raise ValueError(f"caltable={caltable!r}: no quantity to plot")
-        self._theme = "light" if theme == "light" else "dark"
+        self._prefs = load_prefs(prefs)
+        #: the prefs= file, when one was named (saving there needs no hint)
+        self._prefs_named = (Path(os.path.expanduser(prefs)) if isinstance(prefs, (str, os.PathLike))
+                             else None)
+        theme = self._prefs.resolve("calplot", "theme", theme)
+        if theme not in ("dark", "light"):
+            raise ValueError(f"theme={theme!r}: dark or light")
+        self._theme = theme
+        #: Save PNG…'s pattern, as the window's field last had it
+        self.png_pattern = self._prefs.get("calplot", "png")
         self._owns_window = bool(owns_window)
         vi = self._view_index(view)
         #: the view shown; the grid's source keeps the last grid view
@@ -465,15 +521,17 @@ class CalPlotter:
             out.append(f"({html.escape(note)})")
         return " \u00b7 ".join(out)
 
-    def panels(self) -> list:
+    def panels(self, antennas=None) -> list:
         """What the panel shows now (``panel_data`` dicts): the view's
-        quantity, and its ``also`` when a cell was opened."""
+        quantity, and its ``also`` when a cell was opened; for *antennas*
+        (indices; default those shown)."""
         from .panel import panel_data
         v = self.shown
-        if self.drilled and len(self.source.antennas) > 1 and v.color_by == "receptor":
+        ants = list(self.source.antennas) if antennas is None else list(antennas)
+        if self.drilled and len(ants) > 1 and v.color_by == "receptor":
             import dataclasses
             v = dataclasses.replace(v, color_by="antenna")      # several ticked: tell them apart
-        kw = dict(spw=self.source.spw, antennas=self.source.antennas,
+        kw = dict(spw=self.source.spw, antennas=ants,
                   show_flagged=self.source.show_flagged, theme=self._theme,
                   time_axis=self.source.time_axis, **self._options())
         out = [panel_data(self.reader, v, **kw)]
@@ -519,7 +577,8 @@ class CalPlotter:
         out["status"] = self.status_text()
         return out
 
-    def export_png(self, plotfile: str, *, exprange="all", dpi: int = 100, size=None):
+    def export_png(self, plotfile: str, *, exprange="all", dpi: int = 100, size=None,
+                   **window):
         """The view as PNG files, with no window (C1e1): grid pages as the
         window's Save PNG writes them, a one-plot view as one picture.
         *plotfile* is a template: ``{antenna}`` (one antenna a page),
@@ -527,9 +586,105 @@ class CalPlotter:
         (``export.write_pages``).  *exprange*: ``"all"`` (default),
         ``"current"`` (the first page), or page numbers (``"1-3,5"``).
         *dpi* scales the labels and lines, not the plots' pixels.
+        *size* and *window* (``rows``, ``cols``, ``viewport``, ``common``):
+        the window's grid as it is, for Save PNG… (``export.write_pages``).
         Returns the path, or a list of paths."""
         from .export import write_pages
-        return write_pages(self, plotfile, exprange=exprange, dpi=dpi, size=size)
+        return write_pages(self, plotfile, exprange=exprange, dpi=dpi, size=size, **window)
+
+    def save_png(self, msg: dict) -> dict:
+        """The window's Save PNG…: *msg* has ``pattern`` (the field),
+        ``scope`` ("page": the page shown, "all": every page) and the grid's
+        state as the browser has it (``page``, 0-based; ``rows``, ``cols``,
+        the most a page holds; ``w``, ``h``, a cell's size; ``viewport``, a
+        zoom; ``common``).  Written where Python runs, through
+        ``export_png`` (so as ``plotfile=`` writes).  Returns ``{status,
+        message, paths}``."""
+        pattern = str(msg.get("pattern") or "").strip() or self.png_pattern
+        try:
+            self.png_pattern = pattern
+            panel = self.drilled or self.shown.layout != "grid"
+            kw = {}
+            if not panel:
+                page = int(msg.get("page", 0)) + 1
+                kw = dict(exprange="all" if msg.get("scope") == "all" else str(page),
+                          rows=msg.get("rows"), cols=msg.get("cols"),
+                          common=bool(msg.get("common", True)), viewport=msg.get("viewport"))
+                if msg.get("w") and msg.get("h"):
+                    kw["size"] = (int(msg["w"]), int(msg["h"]))
+                if "{antenna}" in pattern and msg.get("scope") != "all":
+                    # this page's antennas, each in a file of its own
+                    rows, cols = int(kw["rows"] or self._rows), int(kw["cols"] or self._cols)
+                    from cubevis.toolbox.gridplot.grid_view import fit_grid_shape
+                    r, c = fit_grid_shape(rows, cols, len(self.source.labels()))
+                    first = (page - 1) * r * c
+                    last = min(len(self.source.labels()), page * r * c)
+                    kw["exprange"] = f"{first + 1}-{last}"
+            paths = self.export_png(pattern, **kw)
+        except Exception as exc:                                    # noqa: BLE001 -- shown
+            log.warning("calplot: Save PNG failed", exc_info=True)
+            return {"status": "error", "message": f"Not saved: {exc}", "paths": []}
+        paths = [paths] if isinstance(paths, str) else list(paths)
+        if len(paths) == 1:
+            message = f"Saved {paths[0]}"
+        else:
+            folder = os.path.commonpath(paths)
+            message = (f"Saved {len(paths)} files in {folder}{os.sep}: "
+                       + ", ".join(os.path.relpath(p, folder) for p in paths[:4])
+                       + (", …" if len(paths) > 4 else ""))
+        return {"status": "ok", "message": message, "paths": paths}
+
+    def _prefs_file_in_use(self):
+        """Where saving goes without a path: the ``prefs=`` (or
+        ``$CUBEVIS_PREFS``) file, else the user file; after a save, the file
+        last written (visplot's rule)."""
+        from cubevis.toolbox.window.prefs import user_prefs_path
+        return self._prefs.save_path or self._prefs.user_path or user_prefs_path()
+
+    def save_prefs(self, path=None, png: Optional[str] = None) -> str:
+        """Save calplot's defaults as they are now, as the window's "Save my
+        defaults…" does: the theme, and the PNG pattern (*png*, default the
+        one in use).  *path*: the file, default the one in use
+        (:meth:`_prefs_file_in_use`).  Only what differs from the layer
+        below is written (``prefs.save_prefs``).  Returns the path; raises
+        ``prefs.PrefError`` or ``OSError``."""
+        from cubevis.toolbox.window.prefs import PrefError, baseline_for, save_prefs
+        if path is None or str(path).strip() == "":
+            path = self._prefs_file_in_use()
+        path = Path(os.path.expanduser(str(path).strip()))
+        if path.is_dir():
+            raise PrefError(f"{path} is a directory")
+        values = {"calplot": {"theme": self._theme, "png": png or self.png_pattern}}
+        save_prefs(path, values, groups=("calplot",),
+                   baseline=baseline_for(path, self._prefs.user_path))
+        self._prefs.save_path = path
+        self._prefs.values["calplot"].update(values["calplot"])
+        return str(path)
+
+    def _saved_message(self, path) -> str:
+        path = Path(path)
+        msg = f"Saved calplot's theme and PNG name as defaults in {path}"
+        known = [p for p in (self._prefs.user_path, self._prefs_named) if p is not None]
+        if not any(path.resolve() == p.resolve() for p in known):
+            # only the user file is read without being named (visplot's rule)
+            msg += f"; to use it, give prefs='{path}' or set CUBEVIS_PREFS"
+        return msg
+
+    async def _handle_save_png(self, msg, context=None):
+        return await asyncio.to_thread(self.save_png, msg or {})
+
+    async def _handle_save_prefs(self, msg, context=None):
+        from cubevis.toolbox.window.prefs import PrefError
+        msg = msg or {}
+        try:
+            png = str(msg.get("png") or "").strip() or None
+            path = await asyncio.to_thread(self.save_prefs, msg.get("path") or None, png)
+        except (PrefError, OSError) as exc:
+            log.warning("calplot: saving preferences failed", exc_info=True)
+            return {"status": "error", "message": f"Not saved: {exc}"}
+        if png:
+            self.png_pattern = png
+        return {"status": "ok", "path": path, "message": self._saved_message(path)}
 
     def drill(self, index: int, label: str = "") -> dict:
         """A grid cell tapped: its antenna, for the browser to open alone."""
@@ -556,7 +711,8 @@ class CalPlotter:
             return
         from bokeh.layouts import column, row
         from bokeh.models import (Button, CheckboxGroup, CustomJS, Div, InlineStyleSheet,
-                                  RadioButtonGroup, RadioGroup, Select, Toggle)
+                                  RadioButtonGroup, RadioGroup, Select, TextInput, Toggle)
+        from cubevis.toolbox.window.path_row import OPEN_ROW_JS
         from cubevis.bokeh import BokehInit
         from cubevis.bokeh.models import BokehAppContext
         from cubevis.bokeh.transport import CommMgr
@@ -587,9 +743,11 @@ class CalPlotter:
         cm.resend_inflight_on_reconnect = True
         cm.reconnect_timeout = None
         self._pipe = cm.open(squash_queue=False, description="calplot")
-        ids = {"select": str(uuid4()), "theme": str(uuid4())}
+        ids = {k: str(uuid4()) for k in ("select", "theme", "save_png", "save_prefs")}
         self._pipe.register(ids["select"], self._handle_select)
         self._pipe.register(ids["theme"], self._handle_theme)
+        self._pipe.register(ids["save_png"], self._handle_save_png)
+        self._pipe.register(ids["save_prefs"], self._handle_save_prefs)
 
         ac.add_init_script(code=wpage.PAGE_BACKGROUND_JS, description="dark page background")
 
@@ -764,9 +922,46 @@ class CalPlotter:
         # (the grid's Color control is left out: a cal table's colors are
         # receptors or windows, not a value range)
         grid_widgets = list(gw["shape"])
-        for w in grid_widgets + [gw["save"]]:
+        for w in grid_widgets:
             w.stylesheets = [dark] + list(w.stylesheets or [])
-        gw["save"].width = SIDEBAR_WIDTH - 4
+        # Save PNG… (C1e2): a row with the file name pattern, the pages, Save;
+        # written where Python runs, as visplot's Export PNG and plotfile=
+        wide = SIDEBAR_WIDTH - 4
+        png_btn = Button(label="Save PNG\u2026", width=wide, stylesheets=[dark])
+        png_path = TextInput(value=self.png_pattern, title="File name (from where Python runs)",
+                             width=wide, stylesheets=[dark])
+        png_scope = RadioButtonGroup(labels=["This page", "All pages"], active=0, width=wide,
+                                     stylesheets=[dark])
+        png_go = Button(label="Save", button_type="primary", width=80, stylesheets=[dark],
+                        tags=["calplot-save-png"])
+        png_cancel = Button(label="Cancel", width=80, stylesheets=[dark])
+        png_row = column(png_path, png_scope, row(png_go, png_cancel), visible=False,
+                         width=SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+        # Save my defaults… (C1e2): calplot's group of the preferences file
+        prefs_btn = Button(label="Save my defaults\u2026", width=wide, stylesheets=[dark],
+                           margin=(8, 0, 4, 0))
+        prefs_path = TextInput(value=str(self._prefs_file_in_use()), title="Save to",
+                               width=wide, stylesheets=[dark])
+        prefs_go = Button(label="Save", button_type="primary", width=80, stylesheets=[dark],
+                          tags=["calplot-save-prefs"])
+        prefs_cancel = Button(label="Cancel", width=80, stylesheets=[dark])
+        prefs_row = column(prefs_path, row(prefs_go, prefs_cancel), visible=False,
+                           width=SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+        png_btn.js_on_click(CustomJS(args={"row": png_row, "path_input": png_path},
+                                     code=OPEN_ROW_JS))
+        png_cancel.js_on_click(CustomJS(args={"row": png_row}, code="row.visible = false;"))
+        png_go.js_on_click(CustomJS(
+            args={"pipe": self._pipe, "ids": ids, "key": self.view.key, "row": png_row,
+                  "path_input": png_path, "scope": png_scope, "notify_div": area.notify_div,
+                  "go": png_go},
+            code=_SAVE_PNG_JS))
+        prefs_btn.js_on_click(CustomJS(args={"row": prefs_row, "path_input": prefs_path},
+                                       code=OPEN_ROW_JS))
+        prefs_cancel.js_on_click(CustomJS(args={"row": prefs_row}, code="row.visible = false;"))
+        prefs_go.js_on_click(CustomJS(
+            args={"pipe": self._pipe, "ids": ids, "row": prefs_row, "path_input": prefs_path,
+                  "png_input": png_path, "notify_div": area.notify_div},
+            code=_SAVE_PREFS_JS))
         view_kids = [
             section("Quantity", margin=(0, 0, 2, 0)),
             helped(column(step_row((view_prev, view_next),
@@ -781,8 +976,10 @@ class CalPlotter:
             muted("relative to: phase, delay and rate; "
                   + (f"{rec[0]} / {rec[1]}: amplitude ratio, phase difference" if len(rec) > 1
                      else "one receptor")),
-            section("Grid"), helped(row(*gw["shape"]), "grid"), helped(gw["save"], "save"),
+            section("Grid"), helped(row(*gw["shape"]), "grid"),
             section("Theme"), helped(theme_btn, "theme"),
+            section("Save"), helped(png_btn, "save"), png_row,
+            helped(prefs_btn, "defaults"), prefs_row,
         ]
 
         drawers = Drawers({"data": data_kids, "view": view_kids}, DRAWER_TITLES,
@@ -867,7 +1064,8 @@ class CalPlotter:
         themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, phase_rb, ref_sel, pair_rb, axis_rb,
                    stat_sel, worst_cb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
-                   gw["save"], help_btn] + grid_widgets + [b for b in nav if hasattr(b, "label")]
+                   png_btn, png_path, png_scope, png_go, png_cancel, prefs_btn, prefs_path,
+                   prefs_go, prefs_cancel, help_btn] + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])
         hints = list(hints.values())
         status_col = area.finish(hints)

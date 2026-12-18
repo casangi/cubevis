@@ -2370,23 +2370,9 @@ window.__cvSavePrefs = function (source, slot, path) {
 };
 """
 
-# "Save my defaults…": open or close the Save to row; when opening, bring it
-# into view (it may be below the sidebar's fold) and focus the path field.
-_SAVE_PREFS_OPEN_JS = """
-row.visible = !row.visible;
-if (row.visible) {
-    const reveal = () => {
-        const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
-        const rv = index && index.find_one ? index.find_one(row) : null;
-        if (rv && rv.el) rv.el.scrollIntoView({block: 'nearest', behavior: 'smooth'});
-        const iv = index && index.find_one ? index.find_one(path_input) : null;
-        const el = iv ? (iv.input_el || null) : null;
-        if (el) el.focus({preventScroll: true});
-    };
-    // after Bokeh has laid out the row that was hidden
-    requestAnimationFrame(() => requestAnimationFrame(reveal));
-}
-"""
+# "Save my defaults…": open or close the Save to row (moved to
+# toolbox/window/path_row.py, calplot C1e2, where calplot's rows use it too)
+from ..window.path_row import OPEN_ROW_JS as _SAVE_PREFS_OPEN_JS  # noqa: E402
 
 # "Open MS..." (issue #49): send the path; Python checks it, builds a plotter
 # for it and opens that in a new tab, and answers with what happened.  The

@@ -1,4 +1,4 @@
-"""calplot C1b live in a browser (and C1e1: Save PNG against plotfile=): the window (``CalPlotter``) on a table,
+"""calplot C1b live in a browser (and C1e: Save PNG… against plotfile=, Save my defaults…): the window (``CalPlotter``) on a table,
 served as the task serves it (``cubevis.exe``, the page from a file, a
 websocket to Python), driven by Playwright.
 
@@ -100,7 +100,8 @@ def check_table(table, a, check) -> None:
     os.chmod(rec, 0o755)
     log = open(os.path.join(out, "serve.log"), "w")
     srv = subprocess.Popen([sys.executable, "-c", SERVE.format(root=ROOT, table=table)],
-                           env={**os.environ, "BROWSER": rec}, stdout=log,
+                           env={**os.environ, "BROWSER": rec, "CUBEVIS_PREFS": "none",
+                                "XDG_CONFIG_HOME": os.path.join(out, "config")}, stdout=log,
                            stderr=subprocess.STDOUT)
     print(f"== {name}: {info.caltype}, {len(ants)} antennas, {len(info.spws)} windows, "
           f"views {[v.name for v in views]}", flush=True)
@@ -388,29 +389,73 @@ def check_table(table, a, check) -> None:
             ok = (got and got[0][2] == want_first and got[0][3] == want_badge
                   and out_cells == want_out and painted(got[0][2]) > 20)
 
-            # C1e1: the window's Save PNG, and the same page written with no
-            # window (calplot(plotfile=...)) at the cell size the browser
-            # measured: the same pixels, badges, outlines and order included
+            # C1e1, C1e2: the window's Save PNG… (its own row: the pattern,
+            # This page, Save), and the same page written with no window
+            # (calplot(plotfile=...)) at the cell size the browser measured:
+            # the same pixels, badges, outlines, order and heading included
+            def click_model(find_js):
+                box = pg.evaluate(f"""() => {{ const m = {MODELS}.find({find_js});
+                    const v = Bokeh.index.find_one_by_id(m.id);
+                    v.el.scrollIntoView({{block: 'center'}});
+                    const r = v.el.getBoundingClientRect();
+                    return [r.left + r.width / 2, r.top + r.height / 2]; }}""")
+                pg.mouse.click(*box)
+                pg.wait_for_timeout(300)
             st = pg.evaluate("() => Object.values(window.__cvGrid)[0].state()")
-            with pg.expect_download(timeout=60000) as dl:
-                pg.evaluate("() => Object.values(window.__cvGrid)[0].save()")
-            saved = os.path.join(out, "save_png.png")
-            dl.value.save_as(saved)
+            pattern = os.path.join(out, "{table}-plots", "{view}-page{page}.png")
+            pg.keyboard.press("v")
+            pg.wait_for_timeout(400)
+            click_model("m => m.type === 'Button' && m.label === 'Save PNG\u2026'")
+            pg.evaluate(f"""(p) => {{ const ms = {MODELS};
+                ms.find(m => m.type === 'TextInput' && m.title.startsWith('File name')).value = p;
+                window.__cvCalSaved = undefined; }}""", pattern)
+            click_model("m => m.type === 'Button' && (m.tags || []).includes('calplot-save-png')")
+            pg.wait_for_function("window.__cvCalSaved !== undefined", timeout=60000)
+            resp = pg.evaluate("() => window.__cvCalSaved")
+            note = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                && (m.text || '').includes('Saved ')); return d ? d.text : ''; }}""")
             from cubevis.toolbox.calplot.cal_plotter import CalPlotter
-            head = CalPlotter(table, view=gv.name, badge="noise", worst_first=True).export_png(
+            from cubevis.toolbox.calplot.export import view_slug
+            want = os.path.join(out, name + "-plots", view_slug(gv.name) + "-page01.png")
+            saved = (resp or {}).get("paths", [None])[0]
+            head = CalPlotter(table, view=gv.name, badge="noise", worst_first=True,
+                              prefs=False).export_png(
                 os.path.join(out, "plotfile.png"), exprange="current",
-                size=tuple(st["frame"]))
+                size=tuple(st["frame"]), rows=st["rows"], cols=st["cols"])
             import numpy as np
             from PIL import Image
-            pa = np.asarray(Image.open(saved).convert("RGBA"))
-            pb = np.asarray(Image.open(head).convert("RGBA"))
-            same = pa.shape == pb.shape and np.array_equal(pa, pb)
-            check("pngs", same, f"Save PNG {pa.shape[1]}x{pa.shape[0]} and plotfile "
-                  f"{pb.shape[1]}x{pb.shape[0]}, {st['shownRows']}x{st['shownCols']} cells of "
-                  f"{st['frame'][0]}x{st['frame'][1]}: "
-                  + ("the same pixels" if same else
-                     f"{int((pa != pb).any(-1).sum()) if pa.shape == pb.shape else 'other size'}"
-                     " pixels differ"))
+            same, detail_png = False, f"Save PNG\u2026: {resp!r}"
+            if saved == want and os.path.exists(saved):
+                pa = np.asarray(Image.open(saved).convert("RGBA"))
+                pb = np.asarray(Image.open(head).convert("RGBA"))
+                same = pa.shape == pb.shape and np.array_equal(pa, pb)
+                detail_png = (f"{os.path.relpath(saved, out)} and plotfile "
+                              f"{pb.shape[1]}x{pb.shape[0]}, {st['shownRows']}x{st['shownCols']} "
+                              f"cells of {st['frame'][0]}x{st['frame'][1]}: "
+                              + ("the same pixels" if same else
+                                 f"{int((pa != pb).any(-1).sum()) if pa.shape == pb.shape else 'other size'}"
+                                 " pixels differ"))
+            check("pngs", same and saved in note, detail_png)
+
+            # C1e2: Save my defaults…, into a file of this check's
+            prefs_file = os.path.join(out, "prefs.json")
+            if os.path.exists(prefs_file):
+                os.unlink(prefs_file)
+            click_model("m => m.type === 'Button' && m.label === 'Save my defaults\u2026'")
+            pg.evaluate(f"""(p) => {{ const ms = {MODELS};
+                ms.find(m => m.type === 'TextInput' && m.title === 'Save to').value = p;
+                window.__cvCalPrefs = undefined; }}""", prefs_file)
+            click_model("m => m.type === 'Button' && (m.tags || []).includes('calplot-save-prefs')")
+            pg.wait_for_function("window.__cvCalPrefs !== undefined", timeout=60000)
+            presp = pg.evaluate("() => window.__cvCalPrefs") or {}
+            import json
+            data = json.load(open(prefs_file)) if os.path.exists(prefs_file) else {}
+            pg.screenshot(path=os.path.join(out, "save_rows.png"))
+            pg.keyboard.press("Escape")
+            pg.mouse.move(700, 500)
+            ok = (presp.get("status") == "ok" and data.get("calplot") == {"png": pattern}
+                  and "prefs=" in presp.get("message", ""))
+            check("defaults", ok, f"{presp.get('message', presp)!r}; file: {data.get('calplot')}")
             detail = (f"first {got[0][2] if got else None} {got[0][3] if got else ''!r} "
                       f"(want {want_first} {want_badge!r}); outlined {out_cells} "
                       f"(want {want_out})")

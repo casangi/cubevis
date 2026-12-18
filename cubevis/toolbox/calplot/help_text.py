@@ -82,9 +82,14 @@ HELP = {
     "grid": ("<b>Rows, Cols, Scale</b> \u2014 the grid's shape, and whether the cells "
              "share their axes (common) or each has its own (per cell).",
              "cp-grid"),
-    "save": ("<b>Save PNG</b> \u2014 the page as shown, as a PNG file, the status line "
-             "under it. calplot(..., plotfile=...) writes pages without the window.",
-             "cp-grid"),
+    "save": ("<b>Save PNG\u2026</b> \u2014 this page, or every page, as PNG files where Python "
+             "runs, named by a pattern: {table}, {view}, {page}; {antenna} for a file per "
+             "antenna, {spw} per window. A folder in it is made.",
+             "cp-save"),
+    "defaults": ("<b>Save my defaults\u2026</b> \u2014 the theme and the PNG name pattern, for "
+                 "the next calplot. Only what differs from the defaults is written; an argument "
+                 "to calplot still wins.",
+                 "cp-defaults"),
     "theme": ("<b>Light / Dark</b> \u2014 the window's colors and the cells' palettes.",
               None),
 }

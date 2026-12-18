@@ -2,13 +2,18 @@
 
 ``calplot(caltable, plotfile=...)`` writes what the window would show and
 returns, without starting a browser (plotbandpass's ``figfile``, AIPS'
-SNPLT to a file).  Two kinds of page:
+SNPLT to a file); the window's **Save PNG…** writes what it shows through
+the same function (C1e2), its pattern a preference (``calplot.png``,
+default ``{table}-plot/page{page}.png``).  Every picture is headed by the
+table, its type and the view (C1e2: a PNG is often all a reader has).
+Two kinds of page:
 
 * a **grid** view: pages of cells, written exactly as the window's Save
   PNG writes them (``gridplot.grid_view.write_page``: the same cells, the
   same compositor), at the size the window's grid area gives each cell,
   with the status line as the footer;
-* a **one-plot** view (K's delay by antenna, the antennas overlaid):
+* a **one-plot** view (K's delay by antenna, the antennas overlaid), or a
+  cell opened in the window:
   :func:`panel_png` draws ``panel.panel_data``'s points, lines, error
   bars and legend with matplotlib, the data the browser draws with Bokeh.
 
@@ -20,10 +25,16 @@ What is written is named by *plotfile*, a template:
   (``.spwY``);
 * ``{page}``: the page number, ``01`` (or a format: ``{page:03d}``, as
   plotbandpass's ``figfileSequential``);
-* ``{value}``: the first antenna on the page (visplot's name for it).
+* ``{value}``: the first antenna on the page (visplot's name for it);
+* ``{table}``: the table's file name (``tl016b.bpass``);
+* ``{view}``: the view, short (``amplitude-frequency``, ``delay-antenna``,
+  ``phase-time-overlaid``: :func:`view_slug`).
 
-Without ``{page}`` or ``{antenna}``, several pages written are
-``<root>_pageNN``; one is *plotfile* itself.
+A folder in the pattern is made if need be (the default,
+``{table}-plots/{view}-page{page}.png``, collects a table's pictures in a
+folder of their own, one name per view); a relative pattern is
+taken from Python's working directory.  Without ``{page}`` or ``{antenna}``,
+several pages written are ``<root>-pageNN``; one is *plotfile* itself.
 ``exprange`` picks pages as visplot's does (``"all"``, ``"current"``: the
 first, or ``"1-3,5"``); with ``{antenna}`` a page is an antenna, so
 ``"1-3"`` is the first three antennas shown.
@@ -47,7 +58,12 @@ log = logging.getLogger(__name__)
 __all__ = ["write_pages", "panel_png", "FIELDS"]
 
 #: the names a plotfile template may use
-FIELDS = ("page", "antenna", "spw", "value")
+FIELDS = ("page", "antenna", "spw", "value", "table", "view")
+
+#: Save PNG's pattern before a preference says otherwise (Darrell, 2026-12-18:
+#: a table's pages collected in a folder of their own; the view in the name
+#: so that saving another view does not write over the first)
+DEFAULT_PATTERN = "{table}-plots/{view}-page{page}.png"
 
 
 def _fields(template: str) -> set:
@@ -96,26 +112,56 @@ class _Namer:
         self.template = path.replace("{page}", "{page:02d}")
         self.distinct = bool({"page", "antenna"} & self.fields)
 
-    def __call__(self, *, page: int, n_files: int, antenna: str, spw: str) -> str:
+    def __call__(self, *, page: int, n_files: int, antenna: str, spw: str,
+                 table: str = "table", view: str = "view") -> str:
         path = self.template.format(page=page, antenna=_safe(antenna), spw=spw,
-                                    value=_safe(antenna))
+                                    value=_safe(antenna), table=_safe(table), view=view)
         if n_files > 1 and not self.distinct:
             root, ext = os.path.splitext(path)
-            path = f"{root}_page{page:02d}{ext}"
+            path = f"{root}-page{page:02d}{ext}"
         return path
 
 
+def view_slug(name: str) -> str:
+    """A view's name, short, for a file name: its words, lower case, without
+    "against", "by" and "antennas" ("Phase against time, antennas overlaid"
+    -> ``phase-time-overlaid``; "Delay by antenna" -> ``delay-antenna``)."""
+    words = [w for w in re.findall(r"[a-z0-9]+", name.lower())
+             if w not in ("against", "by", "antennas")]
+    return "-".join(words) or "view"
+
+
+def heading(plotter, *, spw=None, antenna: Optional[str] = None,
+            page: Optional[Tuple[int, int]] = None) -> str:
+    """A picture's heading: the table, its type and the view, then the one
+    window or antenna it holds, then the page when there are several
+    (``tl016b.bpass \u2014 B \u00b7 Amplitude against frequency \u00b7 spw 2 \u00b7 BR``)."""
+    info = plotter.info
+    parts = [plotter.shown.name]
+    if spw is not None:
+        parts.append(f"spw {spw}")
+    if antenna:
+        parts.append(antenna)
+    if page and page[1] > 1:
+        parts.append(f"page {page[0]} of {page[1]}")
+    return (f"{os.path.basename(plotter._path)} \u2014 {info.caltype or 'calibration'} \u00b7 "
+            + " \u00b7 ".join(parts))
+
+
 def write_pages(plotter, plotfile: str, *, exprange="all", dpi: int = 100,
-                size: Optional[Tuple[int, int]] = None):
+                size: Optional[Tuple[int, int]] = None, rows: Optional[int] = None,
+                cols: Optional[int] = None, viewport=None, common: bool = True):
     """*plotter*'s view (a ``CalPlotter``) as PNG pages named by
     *plotfile*.  *size*: each grid cell's plot area in pixels (default:
     what the window's grid area gives it at the grid's shape), or the
-    whole plot's for a one-plot view.  Returns the path, or the list of
-    paths when several are written."""
+    whole plot's for a one-plot view.  *rows*, *cols* (the most a page
+    holds; default the plotter's), *viewport* (a zoom, ``(x0, x1, y0,
+    y1)``; default the full extent) and *common* (the cells share their
+    axes) are the window's when its Save PNG… calls.  Returns the path, or
+    the list of paths when several are written."""
     from cubevis.toolbox.gridplot.grid_view import (fit_grid_shape, frame_size, parse_exprange,
                                                     write_page)
     from .cal_plotter import GRID_AREA
-    from .panel import panel_data
 
     name = _Namer(plotfile)
     want = parse_exprange(exprange)
@@ -123,6 +169,8 @@ def write_pages(plotter, plotfile: str, *, exprange="all", dpi: int = 100,
     if dpi < 10:
         raise ValueError(f"dpi={dpi}: at least 10")
     src, info, view = plotter.source, plotter.info, plotter.shown
+    table = os.path.basename(plotter._path)
+    slug = view_slug(view.name)
     per_ant = "antenna" in name.fields
     keep_spw = src.spw
     spws = ([None] if "spw" not in name.fields
@@ -136,37 +184,46 @@ def write_pages(plotter, plotfile: str, *, exprange="all", dpi: int = 100,
                         "all" if src.spw is None else "_".join(str(i) for i in src.spw))
             footer = plotter.status_text()
             labels = list(src.labels())
-            if view.layout == "grid":
-                rows, cols = ((1, 1) if per_ant else
-                              fit_grid_shape(plotter._rows, plotter._cols, len(labels)))
-                per = rows * cols
+            one_spw = w if w is not None else (src.spw[0] if src.spw and len(src.spw) == 1
+                                               else None)
+            if view.layout == "grid" and not plotter.drilled:
+                r0, c0 = int(rows or plotter._rows), int(cols or plotter._cols)
+                shape = (1, 1) if per_ant else fit_grid_shape(r0, c0, len(labels))
+                per = shape[0] * shape[1]
                 n_pages = max(1, math.ceil(len(labels) / per))
-                cell = tuple(size) if size else frame_size(GRID_AREA, (200, 140), rows, cols)
-                vp = src.extent()
+                cell = (tuple(size) if size else
+                        frame_size(GRID_AREA, (200, 140), shape[0], shape[1], common))
+                vp = (tuple(float(v) for v in viewport) if viewport is not None
+                      else tuple(src.extent()) if common else None)
                 pages = _pages(want, n_pages, "antenna" if per_ant else "page")
                 for page in pages:
                     idx = list(range((page - 1) * per, min(len(labels), page * per)))
                     first = labels[idx[0]] if idx else "empty"
-                    path = name(page=page, n_files=len(pages), antenna=first, spw=spw_text)
-                    out.append(write_page(src, idx, path, cols=cols, size=cell, viewport=vp,
-                                          common=True, theme=plotter._theme, footer=footer,
-                                          dpi=dpi))
+                    path = name(page=page, n_files=len(pages), antenna=first, spw=spw_text,
+                                table=table, view=slug)
+                    head = heading(plotter, spw=one_spw,
+                                   antenna=first if per_ant and idx else None,
+                                   page=None if per_ant else (page, n_pages))
+                    out.append(write_page(src, idx, path, cols=shape[1], size=cell,
+                                          viewport=vp, common=common, theme=plotter._theme,
+                                          footer=footer, dpi=dpi, heading=head))
                     log.info("wrote %s (page %d of %d)", out[-1], page, n_pages)
             else:
+                # one plot: a one-plot view, or a cell opened in the window
                 ants = list(src.antennas)
                 groups = [[a] for a in ants] if per_ant else [ants]
-                kw = dict(spw=src.spw, show_flagged=src.show_flagged, theme=plotter._theme,
-                          time_axis=src.time_axis, **plotter._options())
                 pages = _pages(want, len(groups), "antenna" if per_ant else "page")
                 for page in pages:
                     group = groups[page - 1]
+                    one = info.antennas[group[0]] if len(group) == 1 else None
                     path = name(page=page, n_files=len(pages),
                                 antenna=info.antennas[group[0]] if group else "empty",
-                                spw=spw_text)
-                    data = panel_data(plotter.reader, view, antennas=group, **kw)
-                    out.append(panel_png([data], path, theme=plotter._theme,
+                                spw=spw_text, table=table, view=slug)
+                    out.append(panel_png(plotter.panels(antennas=group), path,
+                                         theme=plotter._theme,
                                          size=tuple(size) if size else GRID_AREA,
-                                         footer=footer, dpi=dpi))
+                                         footer=footer, dpi=dpi,
+                                         heading=heading(plotter, spw=one_spw, antenna=one)))
                     log.info("wrote %s", out[-1])
     finally:
         if spws != [None]:
@@ -187,10 +244,11 @@ def _x_values(d: dict, xs) -> np.ndarray:
 
 def panel_png(panels: Sequence[dict], path: str, *, theme: str = "light",
               size: Tuple[int, int] = (1100, 640), footer: Optional[str] = None,
-              dpi: int = 100) -> str:
+              dpi: int = 100, heading: Optional[str] = None) -> str:
     """*panels* (``panel_data`` dicts, drawn one above the other sharing x,
     as the window's panel draws them) as a PNG at *path*, *size* pixels at
-    100 dpi (*dpi* scales the whole picture).  Returns the absolute path."""
+    100 dpi (*dpi* scales the whole picture), *heading* the line above
+    everything.  Returns the absolute path."""
     import textwrap
 
     import matplotlib
@@ -206,13 +264,19 @@ def panel_png(panels: Sequence[dict], path: str, *, theme: str = "light",
     w, h = (int(size[0]), int(size[1]))
     lines_text = textwrap.wrap(_plain_text(footer or ""), max(40, int(w / 5.6)))
     foot_px = 14 * len(lines_text) + (8 if lines_text else 0)
-    fig = plt.figure(figsize=(w / 100.0, (h + foot_px) / 100.0), dpi=100,
+    head_px = 26 if heading else 0
+    total = h + foot_px + head_px
+    fig = plt.figure(figsize=(w / 100.0, total / 100.0), dpi=100,
                      facecolor=th.figure)
     try:
         n = max(1, len(panels))
-        bottom = (foot_px + 46) / (h + foot_px)
-        top = 1 - 52 / (h + foot_px)
+        bottom = (foot_px + 46) / total
+        top = 1 - (52 + head_px) / total
         left, right = 78 / w, 1 - 20 / w
+        if heading:
+            fig.text(left, 1 - (head_px * 0.55) / total, _plain_text(heading),
+                     color=th.text, fontsize=10.5, fontweight="bold", ha="left",
+                     va="center")
         step = (top - bottom) / n
         axes = []
         for i, d in enumerate(panels):
@@ -281,7 +345,7 @@ def panel_png(panels: Sequence[dict], path: str, *, theme: str = "light",
             last = panels[-1]
             axes[-1].set_xlabel(last.get("x_label", ""), color=th.text, fontsize=9)
         for k, line in enumerate(lines_text):
-            fig.text(10 / w, (foot_px - 8 - 14 * k - 10) / (h + foot_px), line,
+            fig.text(10 / w, (foot_px - 8 - 14 * k - 10) / total, line,
                      color=th.muted, fontsize=7.5, ha="left", va="bottom")
         path = os.path.abspath(path)
         os.makedirs(os.path.dirname(path) or ".", exist_ok=True)

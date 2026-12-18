@@ -67,7 +67,8 @@ class _calplot:
     show_flagged : bool
         Draw flagged solutions, as gray crosses.  Default False.
     theme : str | None
-        "dark" (default) or "light".
+        "dark" or "light".  Default: the preference (Save my defaults…),
+        else dark.
     gridrows, gridcols : int | None
         The grid's shape; default about square for the table's antennas
         (at most 6 x 6; more antennas are paged).
@@ -99,7 +100,9 @@ class _calplot:
         and its name in the file name, ``{spw}`` gives each window pages
         of its own, ``{page}`` numbers them (``01``; ``{page:03d}``).
         Without ``{page}`` or ``{antenna}``, several pages are named
-        ``<name>_pageNN.png``.  Example: ``"bp.{antenna}.spw{spw}.png"``.
+        ``<name>-pageNN.png``.  ``{table}`` is the table's file name and
+        ``{view}`` the view, short (``delay-time``); a folder in the pattern
+        is made.  Example: ``"{table}-plots/{antenna}-spw{spw}.png"``.
     exprange : str
         Which pages plotfile writes: "all" (default), "current" (the
         first), or numbers ("1-3,5").  With ``{antenna}`` a page is an
@@ -107,6 +110,10 @@ class _calplot:
     dpi : int
         The PNGs' resolution for labels and lines (default 100); the
         plotted pixels stay as the window draws them.
+    prefs : str | dict | bool | None
+        The preferences: None (your file, ``~/.config/cubevis/prefs.json``,
+        then ``$CUBEVIS_PREFS``), a file, a dict, or False (the built-in
+        defaults only).  calplot's are its theme and Save PNG…'s pattern.
 
     Returns
     -------
@@ -120,11 +127,11 @@ class _calplot:
                  refant=None, receptor_pair: bool = False, unwrap: bool = False,
                  badge: Optional[str] = None, worst_first: bool = False,
                  time_axis: str = "clock", plotfile: Optional[str] = None,
-                 exprange: str = "all", dpi: int = 100):
+                 exprange: str = "all", dpi: int = 100, prefs=None):
         from cubevis import exe
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
-                         show_flagged=show_flagged, theme=theme or "dark",
+                         show_flagged=show_flagged, theme=theme, prefs=prefs,
                          gridrows=gridrows, gridcols=gridcols, owns_window=True,
                          refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
                          badge=badge, worst_first=worst_first, time_axis=time_axis)
@@ -142,12 +149,12 @@ class _calplot:
                  refant=None, receptor_pair: bool = False, unwrap: bool = False,
                  badge: Optional[str] = None, worst_first: bool = False,
                  time_axis: str = "clock", plotfile: Optional[str] = None,
-                 exprange: str = "all", dpi: int = 100):
+                 exprange: str = "all", dpi: int = 100, prefs=None):
         """The same window in a notebook cell (return it as the cell's
         value, or ``display`` it); with plotfile, the files' paths."""
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
-                          show_flagged=show_flagged, theme=theme or "dark",
+                          show_flagged=show_flagged, theme=theme, prefs=prefs,
                           gridrows=gridrows, gridcols=gridcols, owns_window=False,
                           refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
                           badge=badge, worst_first=worst_first, time_axis=time_axis)

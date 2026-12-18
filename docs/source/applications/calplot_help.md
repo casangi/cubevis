@@ -112,11 +112,8 @@ drawer, **Rows** and **Cols** set its shape and **Scale** whether the
 cells share their axes (**common**: one scale, so cells compare at a
 glance) or each has its own (**per cell**: each antenna's detail).
 
-The toolbar's ⏮ ◀ ▶ ⏭ (PgUp, PgDn) move between pages. **Save PNG**
-saves the page as shown, the badges and outlines included, with the
-status line under the cells. `calplot(..., plotfile=...)` writes the same
-pages without the window (see
-{ref}`writing-png-files`).
+The toolbar's ⏮ ◀ ▶ ⏭ (PgUp, PgDn) move between pages. To save them as
+PNG files: {ref}`cp-save`.
 
 Drag in a cell to zoom; with a common scale every cell follows. The line
 under the grid describes the solution nearest the pointer: antenna,
@@ -215,6 +212,55 @@ the right antenna. The order applies to the antennas ticked.
 Which to use: *noise* to find a bad receiver or a low-SNR antenna;
 *spread* to find a drifting one; *% flagged* to see where the solver
 failed; *median SNR* where the table has it.
+
+(cp-save)=
+
+## Saving PNG files
+
+**Save PNG…** (View drawer, *Save*) opens a row: the file name, **This
+page** or **All pages**, and **Save**. The files are written where Python
+runs (as visplot's Export PNG writes them; with a remote kernel, on its
+computer), each page as the window shows it: the cells at their size, the
+zoom, the badges and outlines. Each file is headed by the table, its type
+and the view, and the status line is under the cells. A cell opened, or a
+view of one plot, is saved as that one plot.
+
+The file name is a pattern. These names in braces are replaced:
+
+| | |
+|---|---|
+| `{table}` | the table's file name (`tl016b.bpass`) |
+| `{view}` | the view, short: `amplitude-frequency`, `delay-antenna`, `phase-time-overlaid` |
+| `{page}` | the page's number, `01`, `02`, … (`{page:03d}`: `001`) |
+| `{antenna}` | one antenna to a file, its name in the file name |
+| `{spw}` | each spectral window in files of its own, its id in the name |
+
+It starts as `{table}-plots/{view}-page{page}.png`: a table's pictures
+collect in a folder of their own (made if need be), one name per view, so
+saving another view does not write over the first. A relative name is
+taken from the folder Python runs in; the line above the status line says
+which files were written. With `{antenna}` and **This page**, each
+antenna on the page has a file. Without `{page}` or `{antenna}`, several
+pages are named `…-page01.png`, `…-page02.png`.
+
+`calplot(..., plotfile=...)` writes the same files without the window:
+{ref}`writing-png-files`.
+
+(cp-defaults)=
+
+## Save my defaults
+
+**Save my defaults…** (View drawer, *Save*) keeps, for the next calplot,
+the theme (Light / Dark) and the file name in Save PNG…'s row. **Save to**
+starts as the preferences file in use: your own,
+`~/.config/cubevis/prefs.json` (shared with visplot and interactive clean,
+each in its own part of it), or the one given by `prefs=` or
+`$CUBEVIS_PREFS`. Only what differs from the defaults is written. A file
+other than your own is read only when it is named (`prefs=` or
+`$CUBEVIS_PREFS`), and the message after saving says so.
+
+An argument to `calplot` (`theme="light"`) still wins over a saved
+default; `prefs=False` starts from the built-in defaults.
 
 ## Phase and receptors
 

@@ -143,12 +143,13 @@ def frame_size(area: Optional[Tuple[int, int]], cell: Tuple[int, int], rows: int
 def write_page(source: GridSource, indices: Sequence[int], path: str, *, cols: int,
                size: Tuple[int, int], viewport=None, common: bool = True,
                theme: str = "light", render_kw: Optional[dict] = None,
-               footer: Optional[str] = None, dpi: int = 100) -> str:
+               footer: Optional[str] = None, dpi: int = 100,
+               heading: Optional[str] = None) -> str:
     """One page of *source*'s cells, *indices*, as a PNG at *path*
     (``png_export.export_png``): what Save PNG writes, and what a headless
     export writes with the same arguments (C1e).  Used rows only: a partly
     filled last page is not padded with empty rows; the empty cells of its
-    last row stay framed."""
+    last row stay framed.  *heading*: a line above it all (``export_png``)."""
     from .png_export import export_png
     rendered = list(source.render(indices, viewport, tuple(size), **(render_kw or {})))
     used_rows = max(1, math.ceil(len(rendered) / max(1, cols)))
@@ -158,6 +159,7 @@ def write_page(source: GridSource, indices: Sequence[int], path: str, *, cols: i
     drawn = any(rp is not None and rp.image is not None for rp in rendered)
     return export_png(rendered, path, nrows=used_rows, ncols=cols, theme=theme,
                       footer=footer, dpi=dpi, cell_size=None if drawn else tuple(size),
+                      heading=heading,
                       axes="outer" if common and not own else "each")
 
 

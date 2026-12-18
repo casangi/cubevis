@@ -128,6 +128,8 @@ _MARGIN_L_PT   = 66.0
 _MARGIN_R_PT   = 17.0
 _MARGIN_T_PT   = 12.0
 _MARGIN_B_PT   = 45.0
+#: the heading line above everything (``heading=``, calplot C1e2)
+_HEADING_PT = 20.0
 _CELL_TITLE_PT = 19.0
 _WSPACE_PT     = 42.0
 _HSPACE_PT     = 50.0
@@ -961,6 +963,7 @@ def export_png(
     colorbar: str = "auto",
     colorbar_side: str = "right",
     axes: str = "each",
+    heading: Optional[str] = None,
 ) -> str:
     """Composite *panels* into a PNG at *path*; return the absolute path.
 
@@ -1030,6 +1033,10 @@ def export_png(
         tick labels down the first column, each axis name once (above the
         grid, beside the first column), and narrow gaps between cells
         (gridplot, 2026-11-11).  A single cell is drawn as ``"each"``.
+    heading : str
+        One line at the top left, above everything else: what the picture
+        is (calplot: the table, its type, the view), for a reader who has
+        only the file.  Default none, and then no room is kept for it.
 
     Returns
     -------
@@ -1196,7 +1203,10 @@ def export_png(
     cell_ws = [w + cb_cell_w for w in cwl]
     fig_w  = float(round(m_l + sum(cell_ws) + (ncols - 1) * wsp
                          + m_r + cb_fig_w))
-    fig_h  = float(round(m_t + lg_fig + title
+    heading = _plain_text(heading) if heading else None
+    # whole pixels, so that below it the picture is the one without it
+    head = float(round(_HEADING_PT * px)) if heading else 0.0
+    fig_h  = float(round(head + m_t + lg_fig + title
                          + sum(blocks) + (nrows - 1) * hsp
                          + m_b + cb_fig_h))
 
@@ -1216,7 +1226,7 @@ def export_png(
         # starts further right; right-side bars sit after it.
         x_cell = m_l + sum(cell_ws[:c]) + c * wsp
         x0 = x_cell + (cb_cell_w if colorbar_side == "left" else 0.0)
-        y0 = fig_h - (m_t + lg_fig + title
+        y0 = fig_h - (head + m_t + lg_fig + title
                       + sum(blocks[:r]) + r * hsp + lg_panel + ch)
         ax = fig.add_axes([x0 / fig_w, y0 / fig_h, cw / fig_w, ch / fig_h])
         _draw_cell(ax, panel, th, extents, legend_mode)
@@ -1249,7 +1259,7 @@ def export_png(
                     bar_w / fig_h]
         else:
             bx = fig_w - m_r - cb_fig_w + bar_pad
-            top = m_t + lg_fig + title
+            top = head + m_t + lg_fig + title
             hgt = fig_h - top - m_b
             rect = [bx / fig_w, m_b / fig_h, bar_w / fig_w, hgt / fig_h]
         _draw_colorbar(fig, rect, band, th, colorbar_side)
@@ -1259,8 +1269,11 @@ def export_png(
                        if c is not None and c.image is not None
                        and _band_key(c.spec)), ())
         _draw_figure_legend(fig, shared, th,
-                            1.0 - (m_t * 0.4) / fig_h, avail_pt=legend_avail_pt)
+                            1.0 - (head + m_t * 0.4) / fig_h, avail_pt=legend_avail_pt)
 
+    if heading:
+        fig.text(m_l / fig_w, 1.0 - (_HEADING_PT * 0.5 * px) / fig_h, heading,
+                 color=th.text, fontsize=10.5, fontweight="bold", ha="left", va="center")
     if footer_lines:
         fig.text(m_l / fig_w, (_MARGIN_B_PT * 0.30 * px) / fig_h,
                  "\n".join(footer_lines),
@@ -1277,7 +1290,7 @@ def export_png(
         if spec is not None:
             x_left = top_axes[0].get_position().x0
             x_right = top_axes[-1].get_position().x1
-            fig.text((x_left + x_right) / 2, 1.0 - (_MARGIN_T_PT * 0.5 * px) / fig_h,
+            fig.text((x_left + x_right) / 2, 1.0 - (head + _MARGIN_T_PT * 0.5 * px) / fig_h,
                      spec.axis_label("x"), ha="center", va="top", fontsize=9.5,
                      color=th.text)
             y_top = left_axes[0].get_position().y1

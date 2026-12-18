@@ -164,7 +164,9 @@ def test_sibling_arguments_per_application():
 
 def test_calplot_preferences_group(tmp_path):
     from cubevis.toolbox.window import prefs as P
-    assert "calplot" in P.GROUPS and P.builtin_defaults()["calplot"] == {"theme": "dark"}
+    # C1e2 (2026-12-18) added Save PNG\u2026's file name pattern
+    assert "calplot" in P.GROUPS and P.builtin_defaults()["calplot"] == {
+        "theme": "dark", "png": "{table}-plots/{view}-page{page}.png"}
     assert not [a for g, k, a in P.ARGUMENT_KEYS if g == "calplot"]   # not visplot's arguments
     f = tmp_path / "p.json"
     f.write_text(json.dumps({"format": P.FORMAT, "schema": P.SCHEMA,
@@ -172,6 +174,27 @@ def test_calplot_preferences_group(tmp_path):
     p = P.load_prefs(str(f), env={})
     assert p.values["calplot"]["theme"] == "light" and p.values["app"]["theme"] == "dark"
     assert not p.problems
+
+
+def test_open_row_script_moved():
+    """C1e2: the script that opens a path row (visplot's Save my defaults…
+    and Open MS…, calplot's Save PNG… and Save my defaults…) lives in
+    toolbox/window; visplot holds it under its old name, unchanged."""
+    pytest.importorskip("bokeh")
+    from cubevis.toolbox.visplot import visibility_plotter as vp
+    from cubevis.toolbox.window.path_row import OPEN_ROW_JS
+    assert vp._SAVE_PREFS_OPEN_JS is OPEN_ROW_JS
+    assert OPEN_ROW_JS.lstrip().startswith("row.visible = !row.visible;")
+
+
+def test_png_pattern_preference(tmp_path):
+    from cubevis.toolbox.window import prefs as P
+    f = tmp_path / "p.json"
+    f.write_text(json.dumps({"format": P.FORMAT, "schema": P.SCHEMA,
+                             "calplot": {"png": "{tabl}.png"}}))
+    p = P.load_prefs(str(f), env={})
+    assert p.values["calplot"]["png"] == "{table}-plots/{view}-page{page}.png"   # ignored
+    assert any("tabl" in x for x in p.problems)
 
 
 def test_window_imports_nothing_of_visplot():

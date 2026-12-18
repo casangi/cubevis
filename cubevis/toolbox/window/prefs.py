@@ -26,8 +26,9 @@ Three groups:
     mean the same for both.
 
 ``calplot``
-    The calibration table plotter (2026-12-18): its theme.  Its grid uses
-    the ``grid`` group.
+    The calibration table plotter (2026-12-18): its theme, and the file
+    name pattern its Save PNG… starts with (C1e2).  Its grid uses the
+    ``grid`` group.
 ``iclean``
     Interactive clean (2026-12-06): the image colormap and whether the
     statistics are of the whole channel or of the masked region.  Not the
@@ -106,6 +107,9 @@ GAPS = ("shown", "closed")                        # raster_grid.normalize_time_g
 FLAG_DISPLAY_MODES = ("hide", "color")            # flag_controls.DISPLAY_MODES
 ICLEAN_STATISTICS = ("channel", "mask")           # CubeMask: Channel / Mask Statistics
 
+#: the fields a calplot PNG pattern may use (calplot.export.FIELDS)
+PNG_FIELDS = ("page", "antenna", "spw", "value", "table", "view")
+
 _HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
 _NAME = re.compile(r"^[a-zA-Z]+$")
 
@@ -166,6 +170,23 @@ def _cmap(role):
             raise PrefError(f"must be one of {', '.join(names)} (or null: follow the theme)")
         return v
     return check
+
+
+def _png_pattern(v):
+    """A file-name pattern for calplot's PNGs: text, with only
+    :data:`PNG_FIELDS` in braces."""
+    import string
+    if not isinstance(v, str) or not v.strip():
+        raise PrefError("a file name pattern, such as '{table}-plots/{view}-page{page}.png'")
+    try:
+        names = {f for _l, f, _s, _c in string.Formatter().parse(v) if f is not None}
+    except ValueError as exc:
+        raise PrefError(f"{v!r}: {exc}") from None
+    bad = sorted(n or "{}" for n in names if n not in PNG_FIELDS)
+    if bad:
+        raise PrefError(f"{v!r}: no field {', '.join(bad)} (it may use "
+                        + ", ".join("{" + f + "}" for f in PNG_FIELDS) + ")")
+    return v.strip()
 
 
 def _iclean_palette(v):
@@ -242,6 +263,9 @@ PREFS: Dict[str, Dict[str, Pref]] = {
     # cubevis from now on; calplot reads it itself (no plotter argument).
     "calplot": {
         "theme": Pref("dark", _choice(THEMES), "dark or light chrome and palettes"),
+        # C1e2 (2026-12-18): what Save PNG… and plotfile= start with
+        "png":   Pref("{table}-plots/{view}-page{page}.png", _png_pattern,
+                      "the file name pattern of Save PNG… (relative: from where Python runs)"),
     },
 }
 
@@ -417,8 +441,8 @@ def load_prefs(prefs: PrefsArg = None, *, env: Optional[Mapping[str, str]] = Non
 
 def _report(prefs: Prefs) -> None:
     for problem in prefs.problems:
-        log.warning("visplot %s", problem)
-    log.info("visplot %s", prefs.describe())
+        log.warning("cubevis %s", problem)
+    log.info("cubevis %s", prefs.describe())
 
 
 def baseline_for(path: Union[str, os.PathLike], user_path: Optional[Path] = None
@@ -482,7 +506,7 @@ def save_prefs(path: Union[str, os.PathLike], values: Mapping[str, Mapping[str, 
         pass
     except (OSError, ValueError) as exc:
         # An unreadable file is replaced rather than merged into; say so.
-        log.warning("visplot preferences: %s could not be read (%s); rewriting it", path, exc)
+        log.warning("cubevis preferences: %s could not be read (%s); rewriting it", path, exc)
         current = {}
     out: Dict[str, Any] = {"format": FORMAT, "schema": SCHEMA}
     for g in GROUPS:

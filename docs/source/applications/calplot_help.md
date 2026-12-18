@@ -44,7 +44,8 @@ for it when that differs, such as *Fringe Jones*), how many antennas and
 spectral windows it has, its receptors (by polarization when the table's
 spectral windows say which: R and L, X and Y; otherwise *pol_0*, *pol_1*),
 its reference antenna when it records one, the time its solutions cover,
-and how many solutions it holds and how many of those are flagged.
+and how many solutions it holds and how many of those are flagged. A table
+read on a remote kernel ({ref}`remote-calplot`) says on which computer.
 
 `calplot` reads the table itself, without CASA (with
 [arcae](https://github.com/ratt-ru/arcae)); it also opens a calibration
@@ -219,8 +220,9 @@ failed; *median SNR* where the table has it.
 
 **Save PNG…** (View drawer, *Save*) opens a row: the file name, **This
 page** or **All pages**, and **Save**. The files are written where Python
-runs (as visplot's Export PNG writes them; with a remote kernel, on its
-computer), each page as the window shows it: the cells at their size, the
+runs (as visplot's Export PNG writes them): on the computer where calplot
+was started, also when the table is read on a remote kernel. Each page is
+written as the window shows it: the cells at their size, the
 zoom, the badges and outlines. Each file is headed by the table, its type
 and the view, and the status line is under the cells. A cell opened, or a
 view of one plot, is saved as that one plot.

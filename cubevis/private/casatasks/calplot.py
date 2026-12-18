@@ -30,8 +30,9 @@
 Written by hand, not by ``scripts/sync_layers`` (visplot's task is
 generated from ``VisibilityPlotter``'s signature); calplot's arguments are
 few while it grows (slice C1b, 2026-12-17).  ``plotfile=`` (C1e1,
-2026-12-18) writes PNG files instead of opening the window; remote kernels
-and Open cal table… come in C1e2 and C1e3.
+2026-12-18) writes PNG files instead of opening the window; ``kernel_name=``
+(C1e3) reads the table on a remote kernel's host; Open cal table… comes in
+C1e4.
 """
 from __future__ import annotations
 
@@ -110,6 +111,11 @@ class _calplot:
     dpi : int
         The PNGs' resolution for labels and lines (default 100); the
         plotted pixels stay as the window draws them.
+    kernel_name : str | None
+        Read the table on the host of this Jupyter kernel (``jupyter
+        kernelspec list``; the kernels ``python -m cubevis.setup`` made),
+        caltable then being a path there.  The window and any PNG files
+        stay on this computer.  Default: read here.
     prefs : str | dict | bool | None
         The preferences: None (your file, ``~/.config/cubevis/prefs.json``,
         then ``$CUBEVIS_PREFS``), a file, a dict, or False (the built-in
@@ -127,16 +133,21 @@ class _calplot:
                  refant=None, receptor_pair: bool = False, unwrap: bool = False,
                  badge: Optional[str] = None, worst_first: bool = False,
                  time_axis: str = "clock", plotfile: Optional[str] = None,
-                 exprange: str = "all", dpi: int = 100, prefs=None):
+                 exprange: str = "all", dpi: int = 100, prefs=None,
+                 kernel_name: Optional[str] = None):
         from cubevis import exe
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
                          show_flagged=show_flagged, theme=theme, prefs=prefs,
+                         kernel_name=kernel_name,
                          gridrows=gridrows, gridcols=gridcols, owns_window=True,
                          refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
                          badge=badge, worst_first=worst_first, time_axis=time_axis)
         if plotfile:
-            return app.export_png(plotfile, exprange=exprange, dpi=dpi)
+            try:
+                return app.export_png(plotfile, exprange=exprange, dpi=dpi)
+            finally:
+                app.close()
         task_id = uuid4()
         context = exe.Context(exe.Mode.SYNC)
         bokeh_ui, exec_task = app(context, task_id)
@@ -149,17 +160,22 @@ class _calplot:
                  refant=None, receptor_pair: bool = False, unwrap: bool = False,
                  badge: Optional[str] = None, worst_first: bool = False,
                  time_axis: str = "clock", plotfile: Optional[str] = None,
-                 exprange: str = "all", dpi: int = 100, prefs=None):
+                 exprange: str = "all", dpi: int = 100, prefs=None,
+                 kernel_name: Optional[str] = None):
         """The same window in a notebook cell (return it as the cell's
         value, or ``display`` it); with plotfile, the files' paths."""
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
                           show_flagged=show_flagged, theme=theme, prefs=prefs,
+                          kernel_name=kernel_name,
                           gridrows=gridrows, gridcols=gridcols, owns_window=False,
                           refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
                           badge=badge, worst_first=worst_first, time_axis=time_axis)
         if plotfile:
-            return app.export_png(plotfile, exprange=exprange, dpi=dpi)
+            try:
+                return app.export_png(plotfile, exprange=exprange, dpi=dpi)
+            finally:
+                app.close()
         return app.show()
 
 

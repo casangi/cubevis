@@ -1,10 +1,10 @@
 # Setting up remote execution
 
-`visplot`, `vispanel` and interactive clean can do their work on the data — reading
-the measurement set, running `tclean`, reading and writing images and
-masks — in a Jupyter kernel on the computer that holds the data, while the
-window stays on your own computer. Only what the window shows crosses the
-network.
+`visplot`, `vispanel`, `calplot` and interactive clean can do their work on
+the data — reading the measurement set or the calibration table, running
+`tclean`, reading and writing images and masks — in a Jupyter kernel on
+the computer that holds the data, while the window stays on your own
+computer. Only what the window shows crosses the network.
 
 This chapter covers setting that up with `python -m cubevis.setup`. Once a
 kernel exists, using it is one argument:
@@ -14,6 +14,7 @@ from cubevis import visplot, vispanel, iclean
 
 visplot(vis="sis14_twhya_calibrated_flagged.ms", kernel_name="cvpost106-visplot")
 vispanel(vis="sis14_twhya_calibrated_flagged.ms", kernel_name="cvpost106-visplot")
+calplot(caltable="twhya.bandpass", kernel_name="cvpost106-visplot")
 iclean(vis="sis14_twhya_calibrated_flagged.ms", imagename="twhya", ...,
        kernel_name="cvpost106-iclean")
 ```
@@ -21,7 +22,7 @@ iclean(vis="sis14_twhya_calibrated_flagged.ms", imagename="twhya", ...,
 The same argument works in a Jupyter notebook: see
 [In a notebook](#in-a-notebook) below.
 
-Paths (`vis`, `imagename`) are the kernel's: relative paths are found in,
+Paths (`vis`, `caltable`, `imagename`) are the kernel's: relative paths are found in,
 and images are written to, the kernel's working directory on that
 computer.
 
@@ -102,7 +103,7 @@ the connection is shared by what follows.
 Each application needs its own packages in the kernel's environment:
 
 - `visplot` and `vispanel` need `cubevis[visplot]` (a kernel set up for
-  `visplot` runs `vispanel` too);
+  `visplot` runs `vispanel` and `calplot` too);
 - interactive clean needs `cubevis[iclean]` and CASA's data (below).
 
 Setup checks this when it tests a kernel and records the result

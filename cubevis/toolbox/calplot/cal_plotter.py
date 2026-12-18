@@ -336,6 +336,10 @@ class CalPlotter:
         table's antennas (at most 6 x 6; more antennas page)
     owns_window : the window is a browser tab of its own (the task), not a
         notebook cell: keys act wherever the pointer is
+    kernel_name : a Jupyter kernel (``jupyter kernelspec list``; setup's
+        kernels) to read the table on, *caltable* then being a path on its
+        host (C1e3, ``remote.RemoteCalTableReader``); the window and the
+        PNG files stay here.  Default: read here
     prefs : the preferences (``toolbox.window.prefs``), as visplot's: None
         (the user file, then ``$CUBEVIS_PREFS``), a path, a dict, or False
         (the built-in defaults only).  calplot's group: the theme, and the
@@ -347,15 +351,26 @@ class CalPlotter:
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
                  owns_window: bool = True, refant=None, receptor_pair: bool = False,
                  unwrap: bool = False, badge: Optional[str] = None, worst_first: bool = False,
-                 time_axis: str = "clock", prefs=None) -> None:
+                 time_axis: str = "clock", prefs=None,
+                 kernel_name: Optional[str] = None, share_with=None) -> None:
         from cubevis.toolbox.visplot.data_format import check_caltable
         from cubevis.toolbox.window.prefs import load_prefs
         from .grid_source import CalGridSource, default_views
         from .reader import CalTableReader
 
-        self._path = os.path.abspath(os.path.expanduser(str(caltable)).rstrip("/"))
-        check_caltable(caltable)
-        self.reader = CalTableReader.open(self._path)
+        self.kernel_name = kernel_name or None
+        if self.kernel_name:
+            # C1e3: the path is the kernel's host's; it is checked and opened
+            # there, and its absolute form comes back
+            from .remote import RemoteCalTableReader
+            self.reader = RemoteCalTableReader(
+                str(caltable), self.kernel_name,
+                share_with=getattr(share_with, "reader", None) if share_with else None)
+            self._path = self.reader.path
+        else:
+            self._path = os.path.abspath(os.path.expanduser(str(caltable)).rstrip("/"))
+            check_caltable(caltable)
+            self.reader = CalTableReader.open(self._path)
         self.info = self.reader.info()
         self.views = default_views(self.info)
         if not self.views:
@@ -850,6 +865,10 @@ class CalPlotter:
                          + (f"{t1:%H:%M}" if t1.date() == t0.date() else f"{t1:%Y-%m-%d %H:%M}")
                          + " UTC")
         facts.append(f"{info.nsolutions} solutions, {info.nflagged} flagged")
+        if self.kernel_name:
+            # C1e3: read elsewhere; drawn and saved here
+            facts.append(f"read on {html.escape(str(getattr(self.reader, 'host', '?')))} "
+                         f"(kernel {html.escape(self.kernel_name)})")
         facts_div = muted("<br>".join(facts))
         ant_cbg = CheckboxGroup(labels=list(info.antennas),
                                 active=list(self.source.antennas)
@@ -1149,13 +1168,23 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
         import websockets
         self._result_future = asyncio.Future()
         cm = self._app_context.comm_mgr
-        if cm.address:
-            async with websockets.serve(cm.process_messages, cm.address[0], cm.address[1],
-                                        ping_interval=20, ping_timeout=10, close_timeout=5):
-                await self._result_future
-        else:
-            await cm.process_messages()
+        try:
+            if cm.address:
+                async with websockets.serve(cm.process_messages, cm.address[0], cm.address[1],
+                                            ping_interval=20, ping_timeout=10, close_timeout=5):
+                    await self._result_future
+            else:
+                await cm.process_messages()
+        finally:
+            self.close()
         return None
+
+    def close(self) -> None:
+        """Let the table go: with a remote kernel, its worker and (when no
+        other window uses it) the kernel.  The window's end does this."""
+        close = getattr(self.reader, "close", None)
+        if close is not None and self.kernel_name:
+            close()
 
     def _stop(self, _=None):
         if self._result_future is not None and not self._result_future.done():

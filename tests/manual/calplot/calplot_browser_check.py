@@ -63,7 +63,7 @@ warnings.filterwarnings("ignore")
 sys.path.insert(0, {root!r})
 from cubevis import calplot
 print("SERVING", flush=True)
-calplot({table!r})
+calplot({table!r}, kernel_name={kernel!r})
 """
 
 
@@ -99,9 +99,13 @@ def check_table(table, a, check) -> None:
         f.write(f'#!/bin/sh\necho "$1" > {url_file}\n')
     os.chmod(rec, 0o755)
     log = open(os.path.join(out, "serve.log"), "w")
-    srv = subprocess.Popen([sys.executable, "-c", SERVE.format(root=ROOT, table=table)],
+    srv = subprocess.Popen([sys.executable, "-c", SERVE.format(root=ROOT, table=table, kernel=a.kernel)],
                            env={**os.environ, "BROWSER": rec, "CUBEVIS_PREFS": "none",
-                                "XDG_CONFIG_HOME": os.path.join(out, "config")}, stdout=log,
+                                "XDG_CONFIG_HOME": os.path.join(out, "config"),
+                                # a kernel (--kernel) imports this checkout
+                                "PYTHONPATH": ROOT + (os.pathsep + os.environ["PYTHONPATH"]
+                                                      if os.environ.get("PYTHONPATH") else "")},
+                           stdout=log,
                            stderr=subprocess.STDOUT)
     print(f"== {name}: {info.caltype}, {len(ants)} antennas, {len(info.spws)} windows, "
           f"views {[v.name for v in views]}", flush=True)
@@ -456,6 +460,11 @@ def check_table(table, a, check) -> None:
             ok = (presp.get("status") == "ok" and data.get("calplot") == {"png": pattern}
                   and "prefs=" in presp.get("message", ""))
             check("defaults", ok, f"{presp.get('message', presp)!r}; file: {data.get('calplot')}")
+            if a.kernel:
+                where = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                    && (m.text || '').includes('read on ')); return d ? d.text : null; }}""")
+                check("remote", bool(where) and f"(kernel {a.kernel})" in where,
+                      f"Data drawer: {(where or '').split('<br>')[-1]!r}")
             detail = (f"first {got[0][2] if got else None} {got[0][3] if got else ''!r} "
                       f"(want {want_first} {want_badge!r}); outlined {out_cells} "
                       f"(want {want_out})")
@@ -560,6 +569,10 @@ def main(argv=None) -> int:
     ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
     ap.add_argument("tables", nargs="+")
     ap.add_argument("--chrome", default=None)
+    ap.add_argument("--kernel", default=None,
+                    help="read the tables on this Jupyter kernel (C1e3: 'python3' is one on "
+                         "this computer); the pngs step then compares the window's Save PNG\u2026 "
+                         "with a local plotfile=")
     ap.add_argument("--out", default=os.path.join(os.getcwd(), "calplot_browser_check"))
     a = ap.parse_args(argv)
     if importlib.util.find_spec("playwright") is None:

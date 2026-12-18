@@ -206,6 +206,16 @@ args = ["-q"]
 requires = ["xarray", "arcae"]
 
 [[suite]]
+name = "calplot-remote"
+# calplot C1e3: the table read on a kernel on this computer
+# (toolbox/calplot/remote.py): the wire, the remote reader's info and read
+# against the local reader's, errors as raised locally, and the same PNG
+# pages local and remote (grid, one plot, options, the window's Save PNG…)
+pytest = ["tests/manual/calplot/test_calplot_remote.py"]
+args = ["-q"]
+requires = ["xarray", "arcae", "ipykernel", "jupyter_client", "matplotlib"]
+
+[[suite]]
 name = "calplot-help"
 # calplot's in-window help: every cp- label its controls name is defined in
 # docs/source (calplot_help.md), none twice, cp-help the top of the page;

@@ -6,8 +6,8 @@ statistics that point at the antennas worth a look, and the reference
 antenna changeable after the fact. It reads CASA calibration tables
 without CASA.
 
-*Updated 2026-12-18. This is the first version: remote kernels, opening
-another table from the window, and flagging solutions come next.*
+*Updated 2026-12-18. This is the first version: opening another table
+from the window, and flagging solutions, come next.*
 
 ## Before you start
 
@@ -56,6 +56,7 @@ given a calibration table says to use `calplot`.
 | `plotfile` | none | Write PNG files instead of opening the window: see {ref}`writing-png-files` |
 | `exprange` | `"all"` | Which pages `plotfile` writes: `"all"`, `"current"` (the first), or numbers (`"1-3,5"`) |
 | `dpi` | `100` | The resolution of the PNGs' labels and lines |
+| `kernel_name` | none | Read the table on a remote kernel's host: see {ref}`remote-calplot` |
 | `prefs` | your file | The preferences: a file, `False` for the built-in defaults: see {ref}`cp-defaults` |
 
 For example, a fringe table's delays relative to KP, the noisiest
@@ -105,6 +106,24 @@ antenna first, as `plotbandpass` writes them:
 calplot(caltable="tl016b.bpass", plotfile="{table}-plots/{antenna}-spw{spw}.png",
         badge="noise", worst_first=True)
 ```
+
+(remote-calplot)=
+
+## On a remote kernel
+
+When the table is on another computer, `calplot` can read it there, in a
+Jupyter kernel that `python -m cubevis.setup` made (see
+[](remote_kernels.md)); a kernel set up for `visplot` serves `calplot`:
+
+```python
+calplot(caltable="tl016b.gff", kernel_name="cvpost106-visplot")
+```
+
+`caltable` is then a path on that computer (a relative one is found in the
+kernel's working directory). Only the table is read there: its solutions
+come to your computer, where the window draws them, so the plots are the
+same as from a copy of the table here. **Save PNG…** and `plotfile` write
+on your computer too. The Data drawer says where the table is read.
 
 ## In a Jupyter notebook
 

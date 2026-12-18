@@ -81,6 +81,10 @@ tables = ["tl016b/cal1.apcal", "tl016b/tl016b.bpass", "tl016b/cal1.dcal",
           "tl016b/tl016b.gff", "tl016b/tl016b.tsys", "tl016b/tl016b.accor"]
 views = [0]                  # which of each table's default views (0: the first)
 chrome = ""                  # Chrome / Chromium executable or .app; empty: Google Chrome
+# C1e3: also the window with each table read on this Jupyter kernel
+# ("python3": a kernel on this computer, which must see the tables at the
+# same paths); empty: not
+kernel = ""
 
 [fetch]
 # python run_suite.py --fetch: fill CALTABLES.  What is there is left alone.
@@ -107,7 +111,7 @@ casangi = []
 casangi_manifest = "https://downloadnrao.org/file.download.json"
 '''
 
-BROWSER_DEFAULTS = {"enabled": False, "tables": [], "views": [0], "chrome": ""}
+BROWSER_DEFAULTS = {"enabled": False, "tables": [], "views": [0], "chrome": "", "kernel": ""}
 
 
 def _browser(cfg: dict) -> dict:
@@ -127,7 +131,8 @@ def _table_paths(cfg: dict, tables) -> list[str]:
 
 def extra_jobs(cfg: dict) -> list:
     """The browser checks over every table of the setup: the grid (one run
-    per view) and the window (``calplot_browser_check.py``, C1b)."""
+    per view) and the window (``calplot_browser_check.py``, C1b), and with
+    ``kernel`` the window again with the tables read on it (C1e3)."""
     b = _browser(cfg)
     if not b["enabled"] or not b["tables"]:
         return []
@@ -149,6 +154,15 @@ def extra_jobs(cfg: dict) -> list:
         return ([py, str(win), *tables, "--out", str(outdir / "calplot_browser_check")]
                 + (["--chrome", chrome] if chrome else []))
     jobs.append(Job("calplot_browser_check", win, dict(cfg["env"]), wcmd))
+    kernel = str(b.get("kernel") or "").strip()
+    if kernel:
+        # C1e3: the window with the tables read on a kernel; its Save PNG…
+        # against a local plotfile=, the same pixels
+        def rcmd(py, outdir):
+            return ([py, str(win), *tables, "--kernel", kernel,
+                     "--out", str(outdir / "calplot_browser_check_remote")]
+                    + (["--chrome", chrome] if chrome else []))
+        jobs.append(Job("calplot_browser_check[remote]", win, dict(cfg["env"]), rcmd))
     return jobs
 
 

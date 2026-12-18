@@ -3316,12 +3316,6 @@ class XArrayReader(abc.ABC):
         import dataclasses
         if axis not in ("field", "scan"):
             raise ValueError(f"Unsupported iteration axis: {axis!r}")
-
-        log.warning(
-            "TEST!!! Entering _values_by_baseline_with_rows(axis=%s)",
-            axis,
-        )
-        
         sel = selection if selection is not None else SelectionSpec()
         coord_name = "field_name" if axis == "field" else "scan_name"
         cache_key = repr((

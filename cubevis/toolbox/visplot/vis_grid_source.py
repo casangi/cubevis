@@ -376,13 +376,6 @@ class VisGridSource:
         Returns None when the reader cannot determine availability.
         """
         sel = self._selection if sel is None else sel
-
-        log.warning(
-            "TEST!!! Calling values_with_rows(%s) on reader %s",
-            axis,
-            type(self._p._reader).__name__,
-        )
-
         try:
             return self._p._reader.values_with_rows(axis, sel)
         except Exception:

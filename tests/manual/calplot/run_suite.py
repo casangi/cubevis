@@ -187,12 +187,29 @@ TOOLS = HERE.parents[2] / "devel" / "tools" / "calplot"
 GUIDE = "VLBA Basic Phase-referencing Calibration and Imaging"
 
 
-def _has_casa(py: str) -> bool:
+_PROBE = ("import os, casatools, casatasks\n"
+          "for m in (casatools, casatasks):\n"
+          "    print(os.path.dirname(os.path.dirname(os.path.abspath(m.__file__))))\n")
+
+
+def _casa_env(py: str) -> dict | None:
+    """The environment to run *py* with so that a script finds casatools and
+    casatasks, or None if *py* cannot import them.
+
+    Checked from the current folder, as the tests run: ``python -c`` and
+    ``python -m pytest`` see it, but a script sees its own folder instead,
+    so where they were found goes on the script's PYTHONPATH (casatools in
+    the current folder, a link into a casa6 build, works for the tests and
+    would otherwise not for the scripts)."""
     try:
-        return subprocess.run([py, "-c", "import casatools, casatasks"], capture_output=True,
-                              timeout=300).returncode == 0
+        out = subprocess.run([py, "-c", _PROBE], capture_output=True, text=True, timeout=300)
     except (OSError, subprocess.TimeoutExpired):
-        return False
+        return None
+    if out.returncode:
+        return None
+    dirs = list(dict.fromkeys(d for d in out.stdout.splitlines() if d))
+    old = os.environ.get("PYTHONPATH")
+    return {**os.environ, "PYTHONPATH": os.pathsep.join(dirs + ([old] if old else []))}
 
 
 def _local(src: str, downloads: Path, digest: str = "") -> Path:
@@ -230,14 +247,14 @@ def fetch(cfg: dict) -> int:
     f = {**FETCH_DEFAULTS, **(cfg["raw"].get("fetch") or {})}
     downloads, logs = root / "downloads", root / "fetch-logs"
     py = os.path.expanduser(f["casa_python"] or cfg["run"]["python"] or sys.executable)
-    has_casa = None
+    casa_env = False                    # not yet checked
 
     def casa() -> bool:
-        nonlocal has_casa
-        if has_casa is None:
-            has_casa = _has_casa(py)
-            print(f"  casatools and casatasks in {py}: {'yes' if has_casa else 'no'}")
-        return has_casa
+        nonlocal casa_env
+        if casa_env is False:
+            casa_env = _casa_env(py)
+            print(f"  casatools and casatasks in {py}: {'yes' if casa_env else 'no'}")
+        return casa_env is not None
 
     ok = True
 
@@ -255,7 +272,7 @@ def fetch(cfg: dict) -> int:
                 src = _local(f["tl016b_source"], downloads)
                 work = root / "work" / "tl016b"
                 rc = run_logged([py, TOOLS / "tl016b_caltables.py", src, work],
-                                logs / "tl016b_caltables.log")
+                                logs / "tl016b_caltables.log", env=casa_env)
                 tgz = work / "caltables.tgz"
                 if rc or not tgz.exists():
                     print("  ** tl016b_caltables.py did not finish (its log, above)")
@@ -292,7 +309,8 @@ def fetch(cfg: dict) -> int:
               "     pip install casatools casatasks casadata six")
         ok = False
     else:
-        rc = run_logged([py, TOOLS / "make_caltables.py", sim], logs / "make_caltables.log")
+        rc = run_logged([py, TOOLS / "make_caltables.py", sim], logs / "make_caltables.log",
+                        env=casa_env)
         made = (sim / "sim.G" / "table.dat").exists()
         print(f"  made {sim}" if (rc == 0 and made) else "  ** make_caltables.py failed (above)")
         ok = ok and rc == 0 and made

@@ -56,8 +56,14 @@ def test_msv2_without_table_info_needs_subtables(tmp_path):
 
 
 def test_other_casacore_table_refused(tmp_path):
+    p = _table(str(tmp_path / "img"), ttype="Image")
+    with pytest.raises(ValueError, match="'Image'"):
+        detect_data_format(p)
+
+
+def test_calibration_table_points_to_calplot(tmp_path):
     p = _table(str(tmp_path / "cal.G"), ttype="Calibration")
-    with pytest.raises(ValueError, match="'Calibration'"):
+    with pytest.raises(ValueError, match=r"calibration table .*calplot\(caltable="):
         detect_data_format(p)
 
 

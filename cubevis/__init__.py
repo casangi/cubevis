@@ -63,7 +63,7 @@ else:
 # as before.
 # ``cubevis.docs()`` (cubevis/_docs.py) is imported the same way, by name, so
 # the kernel fingerprint's import closure does not include it (2026-11-17).
-_LAZY_APPS = {"iclean": ".private.apps", "visplot": ".private.apps",
+_LAZY_APPS = {"iclean": ".private.apps", "visplot": ".private.apps", "calplot": ".private.apps",
               "vispanel": ".private.apps", "docs": "._docs"}
 
 

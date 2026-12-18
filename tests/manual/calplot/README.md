@@ -1,8 +1,8 @@
 # calplot's manual tests
 
 The casa-caltab xarray backend (`cubevis.xarray.caltab`), calplot's reader
-(`CalTableReader`), and calplot's grid (`CalGridSource`, the point and line
-rasterizer):
+(`CalTableReader`), calplot's grid (`CalGridSource`, the point and line
+rasterizer), and calplot's window (`CalPlotter`, the `calplot` task):
 
 | File | What |
 |---|---|
@@ -11,7 +11,9 @@ rasterizer):
 | `test_caltab_flags.py` | flags committed to a table, with backup and read-back |
 | `test_calplot_reader.py` | `CalTableReader`: selection, quantities, evaluation, flags |
 | `test_cal_grid.py` | calplot C1a: `CalGridSource` and the reader's additions |
+| `test_calplot_window.py` | calplot C1b: `CalPlotter`'s arguments and selection, cal-table detection, the source's antenna subset |
 | `cal_grid_browser_check.py` | calplot C1a in Chromium (not pytest; see its docstring) |
+| `calplot_browser_check.py` | calplot C1b, the window, in Chromium: stepping, keys, drawers, Light / Dark (not pytest) |
 
 Most of it runs on synthetic tables, with no data and no CASA.
 
@@ -42,9 +44,10 @@ python run_suite.py --list      # what would run, with what
 `--init -c ~/.config/cubevis/calplot-tests.toml` keeps the setup outside
 the checkout; the runner finds it there too.
 
-The setup's `[browser]` section runs `cal_grid_browser_check.py` on the
-tables it names, as one more run (`cal_grid_browser_check`), with its
-screenshots beside its log. It needs playwright and Chrome or Chromium
+The setup's `[browser]` section runs `cal_grid_browser_check.py` and
+`calplot_browser_check.py` on the tables it names, as two more runs
+(`cal_grid_browser_check`, `calplot_browser_check`), with their
+screenshots beside their logs. It needs playwright and Chrome or Chromium
 (`chrome =`); without playwright it reports "nothing run". `enabled =
 false` leaves it out.
 

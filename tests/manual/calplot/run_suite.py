@@ -26,8 +26,9 @@ is there already is left alone.  Making tables needs an interpreter with
 casatools and casatasks (``casa_python``).
 
 Besides the test files, the setup can run ``cal_grid_browser_check.py``
-(calplot C1a in Chromium) on chosen tables, as one more run named
-``cal_grid_browser_check``; its screenshots go beside its log.
+(calplot C1a in Chromium) and ``calplot_browser_check.py`` (the window,
+C1b) on chosen tables, as two more runs named after them; their
+screenshots go beside their logs.
 
 Each run writes ``<outdir>/<stamp>/``: a log per run, ``summary.txt``, and
 ``results.json``; the summary ends with what changed since the previous
@@ -72,7 +73,8 @@ python = ""
 pytest_args = ["-q", "-rfE", "-p", "no:cacheprovider"]
 
 [browser]
-# cal_grid_browser_check.py: each table as a grid of antennas in Chromium.
+# cal_grid_browser_check.py: each table as a grid of antennas in Chromium;
+# calplot_browser_check.py: the calplot window on each (stepping, keys, theme).
 enabled = true
 # Tables, relative to CALTABLES (or absolute).
 tables = ["tl016b/cal1.apcal", "tl016b/tl016b.bpass", "tl016b/cal1.dcal",
@@ -124,7 +126,8 @@ def _table_paths(cfg: dict, tables) -> list[str]:
 
 
 def extra_jobs(cfg: dict) -> list:
-    """The browser check: one run per view, over every table of the setup."""
+    """The browser checks over every table of the setup: the grid (one run
+    per view) and the window (``calplot_browser_check.py``, C1b)."""
     b = _browser(cfg)
     if not b["enabled"] or not b["tables"]:
         return []
@@ -140,6 +143,12 @@ def extra_jobs(cfg: dict) -> list:
             return ([py, str(script), *tables, "--view", str(v), "--out", str(outdir / name)]
                     + (["--chrome", chrome] if chrome else []))
         jobs.append(Job(name, script, dict(cfg["env"]), cmd))
+    win = HERE / "calplot_browser_check.py"
+
+    def wcmd(py, outdir):
+        return ([py, str(win), *tables, "--out", str(outdir / "calplot_browser_check")]
+                + (["--chrome", chrome] if chrome else []))
+    jobs.append(Job("calplot_browser_check", win, dict(cfg["env"]), wcmd))
     return jobs
 
 

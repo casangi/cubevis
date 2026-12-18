@@ -1,0 +1,280 @@
+"""calplot C1b live in a browser: the window (``CalPlotter``) on a table,
+served as the task serves it (``cubevis.exe``, the page from a file, a
+websocket to Python), driven by Playwright.
+
+    python tests/manual/calplot/calplot_browser_check.py TABLE [TABLE ...]
+        [--chrome PATH] [--out DIR]
+
+For each table, one line per check (PASS/FAIL), and screenshots in DIR:
+
+    opens        the type's default view, one cell per antenna; the chips
+                 say Quantity <view>, SPW all, Ant all
+    ant ▶        the toolbar's Ant ▶: one cell, the first antenna, its
+                 name on the chip and in the status line; ▶ again the
+                 second, ◀ back to the first
+    key A        all antennas and windows again
+    key →        the next antenna (the keys act on the window)
+    quantity ▶   the next view of the type: its quantity on the Y axis
+    spw ▶        one window: the status line says which
+    drawer       the Data drawer opens from the rail
+    light        Light / Dark: a light page, the cells drawn again; back
+    console      no errors in the browser console
+
+Needs playwright and Chrome/Chromium (``--chrome``: an executable or a
+macOS ``.app``; without it, the installed Google Chrome) and arcae for a
+CASA table.  Exit status 0 if every check passed, 1 if one failed, 5 if
+nothing ran (no playwright, a table missing).
+"""
+from __future__ import annotations
+
+import argparse
+import importlib.util
+import os
+import subprocess
+import sys
+import time
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.abspath(os.path.join(HERE, "..", "..", ".."))
+
+SERVE = r"""
+import sys, warnings
+warnings.filterwarnings("ignore")
+sys.path.insert(0, {root!r})
+from cubevis import calplot
+print("SERVING", flush=True)
+calplot({table!r})
+"""
+
+
+def chrome_exe(chrome):
+    if not chrome:
+        return None
+    chrome = chrome.rstrip("/")
+    if chrome.endswith(".app"):
+        name = os.path.basename(chrome)[:-4]
+        return os.path.join(chrome, "Contents", "MacOS", name)
+    return chrome
+
+
+MODELS = "[...Bokeh.documents[0]._all_models.values()]"
+
+
+def check_table(table, a, check) -> None:
+    sys.path.insert(0, ROOT)
+    from cubevis.toolbox.calplot.reader import CalTableReader
+    from cubevis.toolbox.calplot.grid_source import CalGridSource, default_views
+    r = CalTableReader.open(table)
+    info = r.info()
+    views = default_views(info)
+    ants = list(info.antennas)
+    name = os.path.basename(table.rstrip("/"))
+    out = os.path.join(a.out, name)
+    os.makedirs(out, exist_ok=True)
+    url_file = os.path.join(out, "url.txt")
+    if os.path.exists(url_file):
+        os.unlink(url_file)
+    rec = os.path.join(out, "record_url.sh")
+    with open(rec, "w") as f:
+        f.write(f'#!/bin/sh\necho "$1" > {url_file}\n')
+    os.chmod(rec, 0o755)
+    log = open(os.path.join(out, "serve.log"), "w")
+    srv = subprocess.Popen([sys.executable, "-c", SERVE.format(root=ROOT, table=table)],
+                           env={**os.environ, "BROWSER": rec}, stdout=log,
+                           stderr=subprocess.STDOUT)
+    print(f"== {name}: {info.caltype}, {len(ants)} antennas, {len(info.spws)} windows, "
+          f"views {[v.name for v in views]}", flush=True)
+    try:
+        t0 = time.time()
+        while not os.path.exists(url_file):
+            if srv.poll() is not None or time.time() - t0 > 120:
+                print(open(os.path.join(out, "serve.log")).read()[-3000:])
+                raise SystemExit("server did not start")
+            time.sleep(0.2)
+        url = open(url_file).read().strip()
+        from playwright.sync_api import sync_playwright
+        with sync_playwright() as p:
+            kw = {"executable_path": chrome_exe(a.chrome)} if a.chrome else {"channel": "chrome"}
+            b = p.chromium.launch(args=["--no-sandbox", "--allow-file-access-from-files"], **kw)
+            ctx = b.new_context(viewport={"width": 1500, "height": 1000})
+            pg = ctx.new_page()
+            errs = []
+            pg.on("console", lambda m: errs.append(m.text[:200]) if m.type == "error" else None)
+            pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
+            pg.goto(url)
+            pg.wait_for_function("window.__cvGrid && Object.keys(window.__cvGrid).length > 0 "
+                                 "&& window.__cvCalplot", timeout=60000)
+
+            def mark():
+                pg.evaluate(f"""() => {{ for (const d of {MODELS})
+                    if (d.type === 'Div' && d.text.startsWith('drawn in')) d.text = ''; }}""")
+
+            def wait_drawn():
+                pg.wait_for_function(
+                    f"(() => {MODELS}.filter(m => m.type === 'Div')"
+                    ".some(d => d.text.startsWith('drawn in')))()", timeout=60000)
+                pg.wait_for_timeout(300)
+
+            def titles():
+                return pg.evaluate(f"""() => {{
+                    const g = {MODELS}.find(m => m.type === 'GridPlot');
+                    return g.children.map(([f, r, c]) => [r, c, f.title.text,
+                        (f.renderers.find(x => x.data_source).data_source.data.image[0] || []).length || 0])
+                        .sort((a, b) => a[0] - b[0] || a[1] - b[1]); }}""")
+
+            def shown():
+                return [t[2] for t in titles() if t[2].strip()]
+
+            def chip(key_name):
+                return pg.evaluate(f"""(n) => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                    && (m.tags || [])[0] === n); return d ? d.text.replace(/<[^>]*>/g, '') : null; }}""",
+                                   key_name)
+
+            def status():
+                return pg.evaluate(f"""(n) => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                    && m.text.startsWith('<b>' + n)); return d ? d.text.replace(/<[^>]*>/g, '') : ''; }}""",
+                                   name)
+
+            def has_text(t):
+                return pg.evaluate(f"""(t) => {MODELS}.some(m =>
+                    ['text', 'axis_label'].some(k => typeof m[k] === 'string' && m[k].includes(t)))""", t)
+
+            # a CustomJS's args (a Map in BokehJS, or a plain object)
+            ARGS = "const A = (cb) => (cb.args instanceof Map ? Object.fromEntries(cb.args) : (cb.args || {}));"
+
+            def click_toolbar_for(own_js, arg):
+                """Click, as a person would, the toolbar button that runs the
+                drawer button *own_js* finds (``ms``, ``arg``, ``A``)."""
+                xy = pg.evaluate(f"""(arg) => {{ {ARGS}
+                    const ms = {MODELS};
+                    const cbs = (m) => (m.js_event_callbacks.button_click || m.js_event_callbacks.get?.('button_click') || []);
+                    const own = {own_js};
+                    const tb = ms.find(m => m.type === 'Button' && cbs(m).some(cb => A(cb).src === own));
+                    const v = Bokeh.index.find_one_by_id(tb.id);
+                    const r = v.el.getBoundingClientRect();
+                    return [r.left + r.width / 2, r.top + r.height / 2]; }}""", arg)
+                pg.mouse.click(*xy)
+
+            def toolbar_btn(cbg_labels, d):
+                """The toolbar's ◀ (d=-1) or ▶ (d=1) of the stepper whose
+                drawer list has *cbg_labels*."""
+                click_toolbar_for("""(() => { const [labels, d] = arg;
+                    const cbg = ms.find(m => m.type === 'CheckboxGroup'
+                        && JSON.stringify(m.labels) === JSON.stringify(labels));
+                    return ms.find(m => m.type === 'Button' && cbs(m).some(cb =>
+                        A(cb).cbg === cbg && A(cb).d === d)); })()""", [cbg_labels, d])
+
+            def view_btn(d):
+                click_toolbar_for("""ms.find(m => m.type === 'Button' && cbs(m).some(cb =>
+                    (cb.code || '').includes('C.stepView(' + arg + ')')))""", d)
+
+            wait_drawn()
+            pg.screenshot(path=os.path.join(out, "opens.png"))
+            src = CalGridSource(r, views[0])
+            yname0 = src.axis_names()[1]
+            ok = (shown() == ants and has_text(yname0) and (chip("Quantity") or "").endswith(views[0].name)
+                  and (chip("SPW") or "").endswith("all") and (chip("Ant") or "").endswith("all"))
+            check("opens", ok, f"{shown()}; {yname0!r}; chips {chip('Quantity')!r} {chip('SPW')!r} "
+                               f"{chip('Ant')!r}")
+
+            pg.mouse.move(700, 500)
+            mark(); toolbar_btn(ants, 1); wait_drawn()
+            one = shown()
+            mark(); toolbar_btn(ants, 1); wait_drawn()
+            two = shown()
+            mark(); toolbar_btn(ants, -1); wait_drawn()
+            back = shown()
+            pg.screenshot(path=os.path.join(out, "one_antenna.png"))
+            ok = (one == ants[:1] and two == ants[1:2] and back == ants[:1]
+                  and (chip("Ant") or "").endswith(ants[0]) and ants[0] in status())
+            check("ant \u25b6", ok, f"{one} {two} {back}; chip {chip('Ant')!r}; {status()!r}")
+
+            pg.mouse.move(700, 500)
+            mark(); pg.keyboard.press("a"); wait_drawn()
+            check("key A", shown() == ants and (chip("Ant") or "").endswith("all"),
+                  f"{len(shown())} cells; chip {chip('Ant')!r}")
+
+            mark(); pg.keyboard.press("ArrowRight"); wait_drawn()
+            check("key \u2192", shown() == ants[:1], f"{shown()}")
+            mark(); pg.keyboard.press("a"); wait_drawn()
+
+            if len(views) > 1:
+                mark(); view_btn(1); wait_drawn()
+                y1 = CalGridSource(r, views[1]).axis_names()[1]
+                ok = has_text(y1) and (chip("Quantity") or "").endswith(views[1].name)
+                check("quantity \u25b6", ok, f"{y1!r}; chip {chip('Quantity')!r}")
+                pg.screenshot(path=os.path.join(out, "view1.png"))
+                mark(); view_btn(-1); wait_drawn()
+            else:
+                check("quantity \u25b6", True, "one view only")
+
+            spw_labels = pg.evaluate(f"""(ants) => {{ const c = {MODELS}.find(m => m.type === 'CheckboxGroup'
+                && JSON.stringify(m.labels) !== JSON.stringify(ants) && m.labels.length > 1
+                && /^\\d/.test(m.labels[0])); return c ? c.labels : null; }}""", ants)
+            if spw_labels:
+                mark(); toolbar_btn(spw_labels, 1); wait_drawn()
+                w0 = info.spws[0].id
+                ok = f"spw {w0} of {len(info.spws)}" in status()
+                check("spw \u25b6", ok, f"{status()!r}")
+                mark(); pg.keyboard.press("a"); wait_drawn()
+            else:
+                check("spw \u25b6", True, "one window only")
+
+            pg.keyboard.press("d")
+            pg.wait_for_timeout(400)
+            vis = pg.evaluate(f"""() => {{ const c = {MODELS}.find(m => (m.css_classes || []).includes('cv-sidebar'));
+                return c ? c.visible : null; }}""")
+            pg.screenshot(path=os.path.join(out, "data_drawer.png"))
+            check("drawer", vis is True, f"drawer visible: {vis}")
+            pg.keyboard.press("Escape")
+
+            mark()
+            pg.evaluate(f"""() => {{ const t = {MODELS}.find(m => m.type === 'Toggle'
+                && /Light|Dark/.test(m.label)); t.active = !t.active; }}""")
+            wait_drawn()
+            bg = pg.evaluate("() => getComputedStyle(document.body).backgroundColor")
+            pg.screenshot(path=os.path.join(out, "light.png"))
+            ok_light = bg in ("rgb(255, 255, 255)",)
+            mark()
+            pg.evaluate(f"""() => {{ const t = {MODELS}.find(m => m.type === 'Toggle'
+                && /Light|Dark/.test(m.label)); t.active = !t.active; }}""")
+            wait_drawn()
+            bg2 = pg.evaluate("() => getComputedStyle(document.body).backgroundColor")
+            check("light", ok_light and bg2 != bg, f"light {bg}, dark again {bg2}")
+            check("console", not errs, "; ".join(errs[:3]))
+            b.close()
+    finally:
+        srv.terminate()
+        try:
+            srv.wait(timeout=10)
+        except Exception:                                      # noqa: BLE001
+            srv.kill()
+
+
+def main(argv=None) -> int:
+    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
+    ap.add_argument("tables", nargs="+")
+    ap.add_argument("--chrome", default=None)
+    ap.add_argument("--out", default=os.path.join(os.getcwd(), "calplot_browser_check"))
+    a = ap.parse_args(argv)
+    if importlib.util.find_spec("playwright") is None:
+        print("playwright is not installed: nothing run")
+        return 5
+    missing = [t for t in a.tables if not os.path.exists(t)]
+    if missing:
+        print(f"no such table: {missing[0]}: nothing run")
+        return 5
+    results = []
+
+    def check(what, ok, detail=""):
+        results.append(bool(ok))
+        print(f"{'PASS' if ok else 'FAIL'}  {what:<12} {detail}", flush=True)
+
+    for t in a.tables:
+        check_table(t, a, check)
+    print(f"{sum(results)} of {len(results)} passed; screenshots in {a.out}")
+    return 0 if all(results) else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -1,8 +1,10 @@
 """``cubevis.toolbox.calplot`` -- plotting calibration tables.
 
-The application is to come (plan stages C1 and C2,
-``devel/docs/gridplot/grid_and_calplot_plan.md``).  What is here is what it
-stands on:
+The application, ``cubevis.calplot(caltable=...)``, is being built in
+stages (C1 and C2, ``devel/notes/drs/calplot/calplot_c1_proposal.md``).
+Its window is ``cal_plotter.CalPlotter`` (C1b): the shared window of
+``cubevis.toolbox.window`` around a grid of antennas
+(``grid_source.CalGridSource``, C1a).  What it stands on:
 
 ``CalTableReader``
     A calibration table as calplot uses one: what it is (``info``), its

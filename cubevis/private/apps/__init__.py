@@ -45,6 +45,7 @@ _LAZY = {
     'InteractiveCleanNotebook': '...toolbox.iclean._app',
     'iclean':                   '..casatasks.iclean',
     'visplot':                  '..casatasks.visplot',
+    'calplot':                  '..casatasks.calplot',
     'vispanel':                 '..casatasks.vispanel',
     'iclean_notebook':          '..casatasks.iclean_notebook',
     'visplot_notebook':         '..casatasks.visplot_notebook',

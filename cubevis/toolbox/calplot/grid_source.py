@@ -56,7 +56,12 @@ class CalView:
 
     @property
     def name(self) -> str:
-        return f"{self.quantity.replace('_', ' ').capitalize()} against {self.x}"
+        q = _QUANTITY_NAMES.get(self.quantity, self.quantity.replace('_', ' ').capitalize())
+        return f"{q} against {self.x}"
+
+
+#: quantities whose names are not their capitalized identifiers
+_QUANTITY_NAMES = {"snr": "SNR", "tsys": "Tsys", "disp_delay": "Dispersive delay"}
 
 
 def default_views(info) -> list:
@@ -112,21 +117,66 @@ class CalGridSource:
     reader : ``CalTableReader``
     view : ``CalView`` (default: the table type's first)
     spw : the windows to show (default all)
+    antennas : the antennas to show, as indices into ``info.antennas``,
+        one cell each in that order (default all)
     show_flagged : draw flagged solutions (gray crosses)
     theme : "light" or "dark" (the colors)
     marker : marker radius, px
     """
 
     def __init__(self, reader, view: Optional[CalView] = None, *, spw=None,
+                 antennas: Optional[Sequence[int]] = None,
                  show_flagged: bool = False, theme: str = "light", marker: float = 2.5) -> None:
         self.reader = reader
         self.info = reader.info()
         self.view = view or default_views(self.info)[0]
         self.spw = spw
+        self.antennas = self._antenna_list(antennas)
         self.show_flagged = bool(show_flagged)
         self.theme = "dark" if theme == "dark" else "light"
         self.marker = float(marker)
         self._load()
+
+    def _antenna_list(self, antennas) -> list:
+        n = len(self.info.antennas)
+        if antennas is None or len(antennas) == 0:
+            return list(range(n))
+        out = [int(a) for a in antennas]
+        bad = [a for a in out if not 0 <= a < n]
+        if bad:
+            raise ValueError(f"no antenna {bad[0]}: the table has {n}")
+        return out
+
+    def set(self, *, view: Optional[CalView] = None, spw=..., antennas=...,
+            show_flagged: Optional[bool] = None, theme: Optional[str] = None) -> bool:
+        """Change what the cells show (calplot's selection and view).
+        Arguments left out stay as they are; ``spw=None`` and
+        ``antennas=None`` (or empty) mean all.  The solutions are read
+        again only when the view, the windows or the theme change.
+        Returns whether anything changed."""
+        reload = False
+        changed = False
+        if view is not None and view != self.view:
+            self.view, reload = view, True
+        if spw is not ...:
+            spw = None if spw is None or len(spw) == 0 else sorted(int(w) for w in spw)
+            if spw is not None and len(spw) == len(self.info.spws):
+                spw = None
+            if spw != (None if self.spw is None else sorted(self.spw)):
+                self.spw, reload = spw, True
+        if antennas is not ...:
+            ants = self._antenna_list(antennas)
+            if ants != self.antennas:
+                self.antennas, changed = ants, True
+        if show_flagged is not None and bool(show_flagged) != self.show_flagged:
+            self.show_flagged, reload = bool(show_flagged), True
+        if theme is not None:
+            theme = "dark" if theme == "dark" else "light"
+            if theme != self.theme:
+                self.theme, reload = theme, True
+        if reload:
+            self._load()
+        return reload or changed
 
     # ---- data -------------------------------------------------------------------------------
 
@@ -178,14 +228,18 @@ class CalGridSource:
         dx = (x1 - x0) * 0.02 or 1.0
         return (x0 - dx, x1 + dx, y0, y1)
 
-    def _cell(self, index: int):
-        """The samples of antenna *index* (a mask over ``samples``)."""
-        return self.samples.antenna == index
+    def _cell(self, ant: int):
+        """The samples of antenna *ant* (a mask over ``samples``)."""
+        return self.samples.antenna == ant
+
+    def _ant(self, index: int) -> int:
+        """The antenna of cell *index*, or -1."""
+        return self.antennas[index] if 0 <= index < len(self.antennas) else -1
 
     # ---- GridSource -------------------------------------------------------------------------
 
     def labels(self) -> Sequence[str]:
-        return list(self.info.antennas)
+        return [self.info.antennas[a] for a in self.antennas]
 
     def axis_names(self) -> Tuple[str, str]:
         """The axes' names, with the unit their ticks are in: the SI
@@ -239,9 +293,9 @@ class CalGridSource:
                                             size=self.marker + 0.5, line=False))
         return layers
 
-    def _spec(self, i: int, vp: Viewport, status: str, note: Optional[str]) -> PanelSpec:
+    def _spec(self, a: int, vp: Viewport, status: str, note: Optional[str]) -> PanelSpec:
         x0, x1, y0, y1 = vp
-        title = self.info.antennas[i] if 0 <= i < len(self.info.antennas) else ""
+        title = self.info.antennas[a] if 0 <= a < len(self.info.antennas) else ""
         band = ColorBand(label=self.view.color_by.capitalize(), cmap=(), scaling="linear",
                          kind="categorical", categories=self._categories,
                          category_colors=dict(zip(self._categories, self._colors)))
@@ -256,8 +310,9 @@ class CalGridSource:
     def render(self, indices: Sequence[int], viewport: Optional[Viewport],
                size: Tuple[int, int]) -> Sequence[RenderedPanel]:
         out = []
-        for i in indices:
-            if not (0 <= i < len(self.info.antennas)):
+        for index in indices:
+            i = self._ant(index)
+            if i < 0:
                 out.append(RenderedPanel(spec=self._spec(i, viewport or self._extent, "empty",
                                                          "no such antenna")))
                 continue
@@ -284,7 +339,8 @@ class CalGridSource:
 
     def probe(self, index: int, x: float, y: float) -> str:
         """The solution nearest (x, y) in cell *index*."""
-        if not (0 <= index < len(self.info.antennas)):
+        index = self._ant(index)
+        if index < 0:
             return ""
         s = self.samples
         cell = self._cell(index)

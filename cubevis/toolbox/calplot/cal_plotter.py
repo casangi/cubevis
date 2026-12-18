@@ -1,0 +1,645 @@
+"""cal_plotter.py -- calplot's window: a calibration table as a grid of antennas.
+
+Slice C1b (``devel/notes/drs/calplot/calplot_c1_proposal.md``, sections
+4.1 and 5): the window visplot opens, built from the shared objects in
+``cubevis.toolbox.window`` -- the rail with its Data and View drawers, the
+toolbar's chips with ◀ ▶, the keys, the status area, Light / Dark --
+around a ``GridView`` of a ``CalGridSource``: one cell per antenna, the
+table type's default view first.
+
+What is calplot's own here: the table and its selection (antennas,
+spectral windows), the views of its type (``default_views``), the keys'
+meanings, and the status text.  The Flag drawer comes with flagging
+(C2), the drill-down to a single panel and the other layouts with C1c.
+
+Same protocol as visplot, iclean and ``GridApp`` (``cubevis.exe``):
+``plotter(exec_context, app_id)`` returns ``(app_context, task)``;
+``show()`` puts the window in a notebook cell.  The task wrapper is
+``cubevis.calplot`` (``cubevis/private/casatasks/calplot.py``)::
+
+    from cubevis.toolbox.calplot.cal_plotter import CalPlotter
+    CalPlotter("tl016b.gff").show()                     # in a notebook
+
+Selection and stepping happen in the browser; the browser sends what is
+selected (``select``) and Python changes the source (``CalGridSource.set``)
+and answers with the status text, after which the grid draws page 1
+again.  :meth:`CalPlotter.select` is that handler, callable from Python.
+"""
+from __future__ import annotations
+
+import asyncio
+import html
+import logging
+import math
+import os
+from typing import Optional
+from uuid import uuid4
+
+log = logging.getLogger(__name__)
+
+#: the drawers, in rail order (no Flag drawer before C2)
+DRAWER_TITLES = {"data": "Data", "view": "View"}
+#: a drawer's width, and its container's with the padding (visplot's)
+SIDEBAR_WIDTH = 260
+SIDEBAR_WIDTH_COL = 268
+#: section headings, per theme (visplot's)
+SECTION_DARK = "#cdd6f4"
+SECTION_LIGHT = "#1e293b"
+#: the room the grid has before the browser has measured it, px
+GRID_AREA = (1100, 640)
+#: ◀ ▶ (visplot's stepper buttons)
+BTN_DIMS = {"width": 24, "height": 24}
+
+#: the key sheet: (key, what it does), in the order it lists them
+KEYS = (
+    ("←  →", "previous / next antenna"),
+    ("[  ]", "previous / next spectral window"),
+    ("↑  ↓", "previous / next quantity (the views of this table type)"),
+    ("PgUp  PgDn", "previous / next page of the grid"),
+    ("A", "all antennas and windows again"),
+    ("D  V", "open or close the Data / View drawer"),
+    ("Esc", "close the drawer (unless pinned)"),
+    ("?", "this list"),
+)
+
+_KEY_HELPERS_JS = """
+    const step = (axis, d) => {
+        const p = steps[axis];
+        return p ? press(p[d < 0 ? 0 : 1]) : false;
+    };
+    const page = (d) => {
+        const g = window.__cvGrid && window.__cvGrid[grid_key];
+        if (!g) return false;
+        g.step(d); return true;
+    };
+"""
+_KEY_CASES_JS = """
+        case 'ArrowLeft':  done = step('antenna', -1); break;
+        case 'ArrowRight': done = step('antenna', 1); break;
+        case '[': done = step('spw', -1); break;
+        case ']': done = step('spw', 1); break;
+        case 'ArrowUp':   done = step('view', -1); break;
+        case 'ArrowDown': done = step('view', 1); break;
+        case 'PageUp':   done = page(-1); break;
+        case 'PageDown': done = page(1); break;
+        case 'a': case 'A': done = press(all_btn); break;
+        case 'd': case 'D': if (dr) { dr.open('data'); done = true; } break;
+        case 'v': case 'V': if (dr) { dr.open('view'); done = true; } break;
+"""
+
+# What the chips say (window.toolbar.chips_js): the quantity shown, and the
+# windows and antennas selected -- "all" when none or all are ticked.
+_CHIP_VALUES_JS = r"""
+const ticked = (cbg) => {
+    const n = cbg.labels.length, idx = [...(cbg.active || [])].sort((a, b) => a - b);
+    if (!idx.length || idx.length === n) return {short: 'all', full: 'all ' + n};
+    if (idx.length === 1) { const v = String(cbg.labels[idx[0]]); return {short: v.split(' ')[0], full: v}; }
+    return {short: idx.length + ' of ' + n, full: idx.map(i => cbg.labels[i]).join(', ')};
+};
+const q = view_rg.labels[view_rg.active] || '';
+const vals = {view: {short: q, full: q}, spw: ticked(spw_cbg), antenna: ticked(ant_cbg)};
+"""
+
+# window.__cvCalplot[uid]: what the selection widgets, the steppers and All
+# call.  Args: uid, pipe, ids, grid_key, view_rg, spw_cbg, ant_cbg, flag_cb,
+# status_div, notify_div, probe (the grid's cursor readout).
+_CALPLOT_JS = r"""
+window.__cvCalplot = window.__cvCalplot || {};
+if (window.__cvCalplot[uid]) return;
+""" + "@STEP@" + r"""
+let timer = null, gen = 0;
+const C = {
+    // what is selected, sent to Python; the grid draws page 1 again
+    apply() {
+        clearTimeout(timer);
+        timer = setTimeout(() => {
+            const my = ++gen;
+            const msg = {view: view_rg.active, spw: [...spw_cbg.active], antennas: [...ant_cbg.active],
+                         show_flagged: flag_cb.active.includes(0)};
+            window.__cvCalBusy = true;
+            probe.text = '\u00a0';                  // it described the cells as they were
+            pipe.send(ids.select, msg, (resp) => {
+                if (my !== gen) return;               // a newer selection is on its way
+                window.__cvCalBusy = false;
+                if (!resp || resp.error) {
+                    notify_div.text = (resp && resp.error) || 'no answer';
+                    return;
+                }
+                notify_div.text = '';
+                status_div.text = resp.status;
+                const g = window.__cvGrid && window.__cvGrid[grid_key];
+                if (g) g.reload('drawing', resp.n);
+                if (window.__cvStepSummary) window.__cvStepSummary();
+            });
+        }, 40);
+    },
+    // one antenna or window after the one ticked (from all: the first)
+    step(cbg, d) {
+        const n = cbg.labels.length, act = cbg.active || [];
+        const cur = (act.length === 1) ? act[0] : null;
+        const i = stepIterationIndex(cur, n, d, true);
+        if (i === null) return;
+        cbg.active = [i];
+    },
+    stepView(d) {
+        const n = view_rg.labels.length;
+        if (n) view_rg.active = ((view_rg.active + d) % n + n) % n;
+    },
+    all() {
+        // both back to all; one request (the two changes call apply)
+        ant_cbg.active = ant_cbg.labels.map((_, i) => i);
+        spw_cbg.active = spw_cbg.labels.map((_, i) => i);
+    },
+};
+window.__cvCalplot[uid] = C;
+// The cells to the room the window gives the grid: the grid measures it
+// when the page is laid out, which may be after its first page was asked
+// for at the default size.
+for (const ms of [200, 800, 2000])
+    setTimeout(() => { const g = (window.__cvGrid || {})[grid_key]; if (g) g.refit(); }, ms);
+"""
+
+
+def _call(uid: str, code: str):
+    from bokeh.models import CustomJS
+    return CustomJS(args={"uid": uid},
+                    code=f"const C = (window.__cvCalplot || {{}})[uid]; if (C) {code};")
+
+
+def _grid_shape(n: int, pool=(6, 6)) -> tuple:
+    """Rows x cols for *n* antennas: about square, wider than tall, within
+    the pool (more antennas than that page)."""
+    n = max(1, int(n))
+    cols = min(pool[1], max(1, math.ceil(math.sqrt(n))))
+    rows = min(pool[0], math.ceil(n / cols))
+    return rows, cols
+
+
+def _parse_list(value) -> Optional[list]:
+    """A selection argument as a list: None, a comma-separated string,
+    or a sequence."""
+    if value is None or value == "" or value == []:
+        return None
+    if isinstance(value, str):
+        return [v.strip() for v in value.split(",") if v.strip()]
+    if isinstance(value, (int,)):
+        return [value]
+    return list(value)
+
+
+class CalPlotter:
+    """calplot's window over one calibration table.
+
+    Parameters
+    ----------
+    caltable : path of a CASA calibration table, or a Zarr store of one
+        (``cubevis.xarray.caltab``)
+    view : which of the table type's views opens: its index, its name
+        ("Delay against time") or its quantity ("delay"); default the
+        type's first
+    spw : the spectral windows shown: ids, as a list or "0,2"; default all
+    antenna : the antennas shown: names or indices, as a list or "BR,FD";
+        default all
+    show_flagged : draw flagged solutions (gray crosses)
+    theme : "dark" (default) or "light"
+    gridrows, gridcols : the grid's shape; default about square for the
+        table's antennas (at most 6 x 6; more antennas page)
+    owns_window : the window is a browser tab of its own (the task), not a
+        notebook cell: keys act wherever the pointer is
+    """
+
+    def __init__(self, caltable: str, *, view=None, spw=None, antenna=None,
+                 show_flagged: bool = False, theme: str = "dark",
+                 gridrows: Optional[int] = None, gridcols: Optional[int] = None,
+                 owns_window: bool = True) -> None:
+        from cubevis.toolbox.visplot.data_format import check_caltable
+        from .grid_source import CalGridSource, default_views
+        from .reader import CalTableReader
+
+        self._path = os.path.abspath(os.path.expanduser(str(caltable)).rstrip("/"))
+        check_caltable(caltable)
+        self.reader = CalTableReader.open(self._path)
+        self.info = self.reader.info()
+        self.views = default_views(self.info)
+        if not self.views:
+            raise ValueError(f"caltable={caltable!r}: no quantity to plot")
+        self._theme = "light" if theme == "light" else "dark"
+        self._owns_window = bool(owns_window)
+        vi = self._view_index(view)
+        self.source = CalGridSource(self.reader, self.views[vi],
+                                    spw=self._spw_ids(spw), antennas=self._antenna_indices(antenna),
+                                    show_flagged=show_flagged, theme=self._theme)
+        rows, cols = _grid_shape(len(self.info.antennas))
+        self._rows = int(gridrows or rows)
+        self._cols = int(gridcols or cols)
+        self._uid = str(uuid4())
+        self._built = False
+        self._app_context = None
+        self._result_future: Optional[asyncio.Future] = None
+
+    # ------------------------------------------------------------------
+    # arguments
+    # ------------------------------------------------------------------
+    def _view_index(self, view) -> int:
+        if view is None or view == "":
+            return 0
+        if isinstance(view, int) and not isinstance(view, bool):
+            if not 0 <= view < len(self.views):
+                raise ValueError(f"view={view}: this table has views 0 to {len(self.views) - 1}")
+            return view
+        want = str(view).strip().lower()
+        for i, v in enumerate(self.views):
+            if want in (v.name.lower(), v.quantity.lower()):
+                return i
+        names = ", ".join(repr(v.name) for v in self.views)
+        raise ValueError(f"view={view!r}: a {self.info.caltype} table has {names}")
+
+    def _spw_ids(self, spw) -> Optional[list]:
+        vals = _parse_list(spw)
+        if vals is None:
+            return None
+        have = [w.id for w in self.info.spws]
+        out = []
+        for v in vals:
+            try:
+                w = int(v)
+            except (TypeError, ValueError):
+                raise ValueError(f"spw={spw!r}: {v!r} is not a window id") from None
+            if w not in have:
+                raise ValueError(f"spw={spw!r}: no window {w} (the table has {have})")
+            out.append(w)
+        return out
+
+    def _antenna_indices(self, antenna) -> Optional[list]:
+        vals = _parse_list(antenna)
+        if vals is None:
+            return None
+        names = list(self.info.antennas)
+        out = []
+        for v in vals:
+            if isinstance(v, str) and v in names:
+                out.append(names.index(v))
+                continue
+            try:
+                i = int(v)
+            except (TypeError, ValueError):
+                raise ValueError(f"antenna={antenna!r}: no antenna {v!r} "
+                                 f"(the table has {', '.join(names)})") from None
+            if not 0 <= i < len(names):
+                raise ValueError(f"antenna={antenna!r}: no antenna {i} (the table has {len(names)})")
+            out.append(i)
+        return out
+
+    # ------------------------------------------------------------------
+    # what the browser asks
+    # ------------------------------------------------------------------
+    def status_text(self) -> str:
+        """The status line: the table, its type, what is shown."""
+        s, info = self.source, self.info
+        nw = len(info.spws)
+        spw = "all" if s.spw is None else ",".join(str(w) for w in s.spw)
+        na = len(s.antennas)
+        ants = (f"{na} antennas" if na == len(info.antennas)
+                else ", ".join(info.antennas[a] for a in s.antennas) if na <= 4
+                else f"{na} of {len(info.antennas)} antennas")
+        parts = [f"<b>{html.escape(os.path.basename(self._path))}</b>",
+                 html.escape(info.caltype or "calibration"), html.escape(s.view.name),
+                 ants, f"spw {spw} of {nw}"]
+        if s.show_flagged:
+            parts.append("flagged shown")
+        return " \u00b7 ".join(parts)
+
+    def select(self, msg: dict) -> dict:
+        """The browser's selection, applied: ``view`` (index), ``spw`` and
+        ``antennas`` (positions in the Data drawer's lists; empty: all),
+        ``show_flagged``.  Returns ``{"status", "n"}`` (the status text and
+        the number of cells), or ``{"error"}``."""
+        try:
+            vi = int(msg.get("view", self.views.index(self.source.view)
+                             if self.source.view in self.views else 0))
+            view = self.views[min(max(0, vi), len(self.views) - 1)]
+            spw_pos = [int(i) for i in (msg.get("spw") or [])]
+            spw = [self.info.spws[i].id for i in spw_pos if 0 <= i < len(self.info.spws)]
+            ants = [int(i) for i in (msg.get("antennas") or [])]
+            self.source.set(view=view, spw=spw or None, antennas=sorted(ants) or None,
+                            show_flagged=msg.get("show_flagged"))
+        except Exception as exc:                                    # noqa: BLE001 -- shown
+            log.exception("calplot selection failed")
+            return {"error": f"{type(exc).__name__}: {exc}"}
+        return {"status": self.status_text(), "n": len(self.source.labels())}
+
+    def set_theme(self, theme: str) -> dict:
+        self._theme = "light" if theme == "light" else "dark"
+        self.source.set(theme=self._theme)
+        if getattr(self, "view", None) is not None:
+            self.view.set_theme(self._theme)
+        return {"status": "ok"}
+
+    async def _handle_select(self, msg, context=None):
+        return await asyncio.to_thread(self.select, msg)
+
+    async def _handle_theme(self, msg, context=None):
+        return await asyncio.to_thread(self.set_theme, (msg or {}).get("theme", "dark"))
+
+    # ------------------------------------------------------------------
+    # the window
+    # ------------------------------------------------------------------
+    def _build(self) -> None:
+        if self._built:
+            return
+        from bokeh.layouts import column, row
+        from bokeh.models import (Button, CheckboxGroup, CustomJS, Div, InlineStyleSheet,
+                                  RadioGroup, Toggle)
+        from cubevis.bokeh import BokehInit
+        from cubevis.bokeh.models import BokehAppContext
+        from cubevis.bokeh.transport import CommMgr
+        from cubevis.toolbox.gridplot.grid_view import GridView
+        from cubevis.toolbox.window import page as wpage
+        from cubevis.toolbox.window import theme as wtheme
+        from cubevis.toolbox.window.drawers import DRAWER_JS, Drawers
+        from cubevis.toolbox.window.iteration_step import STEP_INDEX_JS
+        from cubevis.toolbox.window.keys import keys_js
+        from cubevis.toolbox.window.status import StatusArea
+        from cubevis.toolbox.window.toolbar import (CHIPS_LATER_JS, ICON_BTN_CSS, chips_js,
+                                                    step_chips, toolbar_row)
+
+        uid = self._uid
+        info = self.info
+
+        def _shutdown(reason, description):
+            self._stop()
+            BokehInit.clear_app_context(self._app_context)
+
+        title = f"calplot: {os.path.basename(self._path)}"
+        self._app_context = BokehAppContext(
+            comm_mgr=CommMgr(on_shutdown=_shutdown),
+            app_state={"name": "calplot", "initialized": True}, title=title)
+        ac = self._app_context
+        cm = ac.comm_mgr
+        cm.set_connection_closed_callback(lambda *a: None)
+        cm.resend_inflight_on_reconnect = True
+        cm.reconnect_timeout = None
+        self._pipe = cm.open(squash_queue=False, description="calplot")
+        ids = {"select": str(uuid4()), "theme": str(uuid4())}
+        self._pipe.register(ids["select"], self._handle_select)
+        self._pipe.register(ids["theme"], self._handle_theme)
+
+        ac.add_init_script(code=wpage.PAGE_BACKGROUND_JS, description="dark page background")
+
+        dark = InlineStyleSheet(css=wtheme.DARK_WIDGET_CSS)
+        icon = InlineStyleSheet(css=ICON_BTN_CSS)
+        section_divs = []
+
+        def section(text, margin=(10, 0, 2, 0)):
+            d = Div(text=f"<span style='color:{SECTION_DARK};font-weight:bold'>"
+                         f"{html.escape(text)}</span>", width=SIDEBAR_WIDTH, margin=margin)
+            d.tags = ["section-label", text]
+            section_divs.append(d)
+            return d
+
+        def muted(text):
+            return Div(text=text, width=SIDEBAR_WIDTH,
+                       styles={"color": "var(--cv-muted, #a6adc8)", "font-size": "12px"})
+
+        def stepper(name):
+            return (Button(label="\u25c0", stylesheets=[dark], margin=(0, 2, 0, 0), **BTN_DIMS),
+                    Button(label="\u25b6", stylesheets=[dark], margin=(0, 2, 0, 0), **BTN_DIMS))
+
+        # ---- the status area ------------------------------------------
+        area = StatusArea(self.status_text())
+        self._status = area
+
+        # ---- the grid -------------------------------------------------
+        self.view = GridView(self.source, cm, rows=self._rows, cols=self._cols, pool=(6, 6),
+                             area=GRID_AREA, theme=self._theme, app_context=ac, embedded=True,
+                             idle_text="")
+        gw = self.view.widgets
+        grid_area = column(self.view.layout, sizing_mode="stretch_both",
+                           styles={"overflow": "auto"}, css_classes=["cv-plot-area"])
+        self.view.fit_to(grid_area)
+
+        # ---- Data drawer ----------------------------------------------
+        path_div = Div(text="", width=SIDEBAR_WIDTH,
+                       styles={"word-break": "break-all"})
+        facts = [f"<b>{html.escape(info.caltype or '?')}</b> table"
+                 + (f" ({html.escape(info.casa_subtype)})"
+                    if info.casa_subtype and info.casa_subtype != info.caltype else "")
+                 + f", {len(info.antennas)} antennas, {len(info.spws)} windows"]
+        rec = list(info.polarization or info.receptors or [])
+        if rec:
+            facts.append("receptors " + ", ".join(html.escape(str(r)) for r in rec))
+        if info.reference_antenna:
+            facts.append("reference antenna " + html.escape(str(info.reference_antenna)))
+        if info.time_range and all(math.isfinite(t) for t in info.time_range):
+            import datetime
+            t0, t1 = (datetime.datetime.fromtimestamp(float(t), datetime.timezone.utc)
+                      for t in info.time_range)
+            facts.append(f"{t0:%Y-%m-%d %H:%M} to "
+                         + (f"{t1:%H:%M}" if t1.date() == t0.date() else f"{t1:%Y-%m-%d %H:%M}")
+                         + " UTC")
+        facts.append(f"{info.nsolutions} solutions, {info.nflagged} flagged")
+        facts_div = muted("<br>".join(facts))
+        ant_cbg = CheckboxGroup(labels=list(info.antennas),
+                                active=list(self.source.antennas)
+                                if len(self.source.antennas) < len(info.antennas)
+                                else list(range(len(info.antennas))),
+                                inline=True, width=SIDEBAR_WIDTH, stylesheets=[dark])
+        spw_labels = [f"{w.id} ({w.frequency[0] / 1e9:.3f} GHz)"
+                      if w.frequency and w.frequency[0] else str(w.id) for w in info.spws]
+        spw_now = self.source.spw
+        spw_cbg = CheckboxGroup(labels=spw_labels,
+                                active=[i for i, w in enumerate(info.spws)
+                                        if spw_now is None or w.id in spw_now],
+                                width=SIDEBAR_WIDTH, stylesheets=[dark])
+        ant_prev, ant_next = stepper("antenna")
+        spw_prev, spw_next = stepper("spw")
+        all_btn = Button(label="All antennas and windows", width=SIDEBAR_WIDTH - 4,
+                         stylesheets=[dark], margin=(8, 0, 4, 0))
+        data_kids = [
+            section("Table", margin=(0, 0, 2, 0)), path_div, facts_div,
+            section("Antennas"), row(ant_prev, ant_next, muted("one at a time; tick several "
+                                                               "for a grid")),
+            ant_cbg,
+            section("Spectral windows"), row(spw_prev, spw_next, muted("one at a time")),
+            spw_cbg, all_btn,
+        ]
+
+        # ---- View drawer ----------------------------------------------
+        view_rg = RadioGroup(labels=[v.name for v in self.views],
+                             active=self.views.index(self.source.view),
+                             width=SIDEBAR_WIDTH, stylesheets=[dark])
+        view_prev, view_next = stepper("view")
+        flag_cb = CheckboxGroup(labels=["Show flagged solutions"],
+                                active=[0] if self.source.show_flagged else [],
+                                width=SIDEBAR_WIDTH, stylesheets=[dark])
+        theme_btn = Toggle(label="\U0001f319 Dark" if self._theme == "light" else "\u2600 Light",
+                           active=self._theme == "light", width=SIDEBAR_WIDTH - 4,
+                           stylesheets=[dark], margin=(4, 0, 4, 0))
+        grid_widgets = list(gw["shape"]) + [gw["color"]]
+        for w in grid_widgets + [gw["save"]]:
+            w.stylesheets = [dark] + list(w.stylesheets or [])
+        gw["save"].width = SIDEBAR_WIDTH - 4
+        view_kids = [
+            section("Quantity", margin=(0, 0, 2, 0)),
+            row(view_prev, view_next, muted("the views of a " + html.escape(info.caltype or "")
+                                            + " table")),
+            view_rg, flag_cb,
+            section("Grid"), row(*gw["shape"]), gw["color"], gw["save"],
+            section("Theme"), theme_btn,
+        ]
+
+        drawers = Drawers({"data": data_kids, "view": view_kids}, DRAWER_TITLES,
+                          start=None, pinned=False, uid=uid, width=SIDEBAR_WIDTH,
+                          column_width=SIDEBAR_WIDTH_COL, stylesheet=dark,
+                          title_color=SECTION_DARK)
+        section_divs.append(drawers.title)
+        ac.add_init_script(code=DRAWER_JS, args=drawers.script_args(), description="drawers")
+
+        # ---- what the selection widgets do ----------------------------
+        ac.add_init_script(
+            code=_CALPLOT_JS.replace("@STEP@", STEP_INDEX_JS),
+            args=dict(uid=uid, pipe=self._pipe, ids=ids, grid_key=self.view.key,
+                      view_rg=view_rg, spw_cbg=spw_cbg, ant_cbg=ant_cbg, flag_cb=flag_cb,
+                      status_div=area.status_div, notify_div=area.notify_div,
+                      probe=gw["probe"]),
+            description="calplot selection")
+        apply = _call(uid, "C.apply()")
+        later = CustomJS(code=CHIPS_LATER_JS)
+        for w, prop in ((view_rg, "active"), (spw_cbg, "active"), (ant_cbg, "active"),
+                        (flag_cb, "active")):
+            w.js_on_change(prop, apply)
+            w.js_on_change(prop, later)
+        # the steppers' targets ride in their own args
+        for b, cbg, d in ((ant_prev, ant_cbg, -1), (ant_next, ant_cbg, 1),
+                          (spw_prev, spw_cbg, -1), (spw_next, spw_cbg, 1)):
+            b.js_on_click(CustomJS(args={"uid": uid, "cbg": cbg, "d": d},
+                                   code="const C = (window.__cvCalplot || {})[uid]; "
+                                        "if (C) C.step(cbg, d);"))
+        view_prev.js_on_click(_call(uid, "C.stepView(-1)"))
+        view_next.js_on_click(_call(uid, "C.stepView(1)"))
+        all_btn.js_on_click(_call(uid, "C.all()"))
+
+        # ---- the toolbar ----------------------------------------------
+        chips, chip_btns, chip_parts = step_chips(
+            [("view", "Quantity", (view_prev, view_next)),
+             ("spw", "SPW", (spw_prev, spw_next)),
+             ("antenna", "Ant", (ant_prev, ant_next))],
+            stylesheets=[dark, icon], btn_dims=BTN_DIMS)
+        ac.add_init_script(code=chips_js(_CHIP_VALUES_JS),
+                           args=dict(chips=dict(chips), view_rg=view_rg, spw_cbg=spw_cbg,
+                                     ant_cbg=ant_cbg, uid=uid),
+                           description="what is plotted (toolbar)")
+        nav = list(gw["nav"])
+        for b in nav:
+            if hasattr(b, "label"):
+                b.stylesheets = [dark] + list(b.stylesheets or [])
+                b.width, b.height = 32, 26
+        name_div = Div(text=f"<b>calplot</b> &nbsp;{html.escape(os.path.basename(self._path))}",
+                       styles={"color": "var(--cv-chip-b, #cdd6f4)", "line-height": "30px",
+                               "padding-left": "8px", "white-space": "nowrap"})
+        toolbar = toolbar_row([name_div], [row(*chip_parts, align="center")],
+                              [row(*nav, align="center")])
+
+        # ---- the keys -------------------------------------------------
+        steps = {"antenna": [ant_prev, ant_next], "spw": [spw_prev, spw_next],
+                 "view": [view_prev, view_next]}
+        ac.add_init_script(
+            code=keys_js(_KEY_CASES_JS, helpers=_KEY_HELPERS_JS, title="calplot keys"),
+            args=dict(uid=uid, owns_window=self._owns_window, keys=[list(k) for k in KEYS],
+                      steps=steps, grid_key=self.view.key, all_btn=all_btn),
+            description="calplot keys")
+
+        # ---- Light / Dark ---------------------------------------------
+        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, theme_btn, all_btn, drawers.pin,
+                   drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
+                   gw["save"]] + grid_widgets + [b for b in nav if hasattr(b, "label")]
+                  + [b for p in chip_btns.values() for b in p])
+        hints = []
+        status_col = area.finish(hints)
+        restyle_args = dict(
+            figs=[], info_divs=[], sidebar=drawers.column, status_div=area.status_div,
+            notify_div=area.notify_div, status_col=status_col, hint_divs=hints,
+            path_div=path_div, source_basename=os.path.basename(self._path), widgets=themed,
+            cmap_figs=[], cmap_icons=[], gear_cols=[],
+            dark_css=wtheme.DARK_WIDGET_CSS, light_css=wtheme.LIGHT_WIDGET_CSS,
+            dark_tabs_css=wtheme.DARK_TABS_CSS, light_tabs_css=wtheme.LIGHT_TABS_CSS,
+            section_divs=section_divs, section_dark=SECTION_DARK, section_light=SECTION_LIGHT,
+            pipe=self._pipe, ids=ids, grid_key=self.view.key, grid_layout=self.view.layout)
+        theme_btn.js_on_change("active", CustomJS(args=restyle_args, code=(
+            "const light = cb_obj.active;\n" + wtheme.THEME_RESTYLE_JS + r"""
+cb_obj.label = light ? '\U0001f319 Dark' : '\u2600 Light';
+_step('grid', () => {
+    const g = (window.__cvGrid || {})[grid_key]; if (g) g.restyle(!light);
+    // the grid's own background (GridView's layout, dark when built dark)
+    grid_layout.styles = Object.assign({}, grid_layout.styles,
+                                       {'background-color': light ? '#ffffff' : '#1e1e1e'});
+});
+pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
+    const g = (window.__cvGrid || {})[grid_key];
+    if (resp && resp.status === 'ok' && g) g.redraw();
+});
+""")))
+        # the page as it starts: the path, and a light start restyled once
+        ac.add_init_script(code="const light = " + ("true" if self._theme == "light" else "false")
+                           + ";\n" + wtheme.THEME_RESTYLE_JS,
+                           args=restyle_args, description="theme at start")
+
+        readout = row(gw["status"], gw["probe"], margin=(2, 0, 0, 10))
+        body = wpage.body_row(drawers.rail, drawers.column, grid_area)
+        ac.ui = wpage.root_column(wpage.page_css_div(), toolbar, body, readout, status_col,
+                                  uid=uid)
+        self._models = dict(toolbar=toolbar, chips=chips, ant_cbg=ant_cbg, spw_cbg=spw_cbg,
+                            view_rg=view_rg, flag_cb=flag_cb, theme_btn=theme_btn,
+                            drawers=drawers, all_btn=all_btn, path_div=path_div,
+                            steppers=steps, grid_area=grid_area)
+        self._built = True
+
+    # ------------------------------------------------------------------
+    # the cubevis application protocol
+    # ------------------------------------------------------------------
+    def __call__(self, exec_context=None, task_id=None):
+        from cubevis import exe
+        if exec_context is None:
+            raise TypeError("CalPlotter(...) needs an execution context (or use show())")
+        self._build()
+        return self._app_context, exe.Task(self._task_server)
+
+    def show(self):
+        """Display in a Jupyter notebook cell."""
+        from bokeh.io.state import curstate
+        from cubevis import exe
+        from cubevis.bokeh.models import Showable
+        if not curstate().notebook:
+            from bokeh.io import output_notebook
+            output_notebook()
+        if not self._built:
+            self._owns_window = False
+        app_id = uuid4()
+        context = exe.Context(exe.Mode.THREAD)
+        app_context, task = self(context, app_id)
+        holder = [None]
+
+        def startup():
+            holder[0] = context.execute(task, app_id)
+
+        def get_future():
+            if holder[0] is None:
+                raise RuntimeError("calplot has not been launched yet")
+            return holder[0]
+        return Showable(app_context, startup, get_future, name="calplot-jpy")
+
+    async def _task_server(self):
+        import websockets
+        self._result_future = asyncio.Future()
+        cm = self._app_context.comm_mgr
+        if cm.address:
+            async with websockets.serve(cm.process_messages, cm.address[0], cm.address[1],
+                                        ping_interval=20, ping_timeout=10, close_timeout=5):
+                await self._result_future
+        else:
+            await cm.process_messages()
+        return None
+
+    def _stop(self, _=None):
+        if self._result_future is not None and not self._result_future.done():
+            self._result_future.set_result(None)

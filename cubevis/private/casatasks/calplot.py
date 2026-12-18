@@ -79,6 +79,18 @@ class _calplot:
         ratio, phase (and delay, rate) as their difference.
     unwrap : bool
         Phase unwrapped along time (frequency for B) instead of in ±180°.
+    badge : str | None
+        A statistic in each cell's corner: "scatter" (about each line's
+        mean; phase about its circular mean), "flagged" (% of solutions),
+        "snr" (median).  A cell far beyond the others on the worse side
+        is outlined.
+    worst_first : bool
+        Order the cells by the badge's statistic, worst first (needs
+        badge=).
+    time_axis : str
+        "clock" (default), or "index": time views against each solution
+        time's place in the table, without the empty time between scans,
+        the scan changes marked.
 
     Returns
     -------
@@ -88,13 +100,16 @@ class _calplot:
     def __call__(self, caltable: str, view=None, spw=None, antenna=None,
                  show_flagged: bool = False, theme: Optional[str] = None,
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
-                 refant=None, receptor_pair: bool = False, unwrap: bool = False):
+                 refant=None, receptor_pair: bool = False, unwrap: bool = False,
+                 badge: Optional[str] = None, worst_first: bool = False,
+                 time_axis: str = "clock"):
         from cubevis import exe
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         app = CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
                          show_flagged=show_flagged, theme=theme or "dark",
                          gridrows=gridrows, gridcols=gridcols, owns_window=True,
-                         refant=refant, receptor_pair=receptor_pair, unwrap=unwrap)
+                         refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
+                         badge=badge, worst_first=worst_first, time_axis=time_axis)
         task_id = uuid4()
         context = exe.Context(exe.Mode.SYNC)
         bokeh_ui, exec_task = app(context, task_id)
@@ -104,14 +119,17 @@ class _calplot:
     def notebook(self, caltable: str, view=None, spw=None, antenna=None,
                  show_flagged: bool = False, theme: Optional[str] = None,
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
-                 refant=None, receptor_pair: bool = False, unwrap: bool = False):
+                 refant=None, receptor_pair: bool = False, unwrap: bool = False,
+                 badge: Optional[str] = None, worst_first: bool = False,
+                 time_axis: str = "clock"):
         """The same window in a notebook cell (return it as the cell's
         value, or ``display`` it)."""
         from cubevis.toolbox.calplot.cal_plotter import CalPlotter
         return CalPlotter(caltable, view=view, spw=spw, antenna=antenna,
                           show_flagged=show_flagged, theme=theme or "dark",
                           gridrows=gridrows, gridcols=gridcols, owns_window=False,
-                          refant=refant, receptor_pair=receptor_pair, unwrap=unwrap).show()
+                          refant=refant, receptor_pair=receptor_pair, unwrap=unwrap,
+                          badge=badge, worst_first=worst_first, time_axis=time_axis).show()
 
 
 calplot = _calplot()

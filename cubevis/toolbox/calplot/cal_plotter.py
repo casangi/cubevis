@@ -127,7 +127,8 @@ const vals = {view: {short: q, full: q}, spw: ticked(spw_cbg), antenna: ticked(a
 # grid's area, shown when the panel is not),
 # panel_col, back_btn, start_panel (the first view is one plot), grid_bits
 # (the grid's own controls, shown with it), phase_rb, ref_sel, pair_rb (the
-# phase and receptor options).
+# phase and receptor options), axis_rb, stat_sel, worst_cb (the time axis,
+# the badges and the cells' order).
 _CALPLOT_JS = r"""
 window.__cvCalplot = window.__cvCalplot || {};
 if (window.__cvCalplot[uid]) return;
@@ -147,7 +148,9 @@ const C = {
                          show_flagged: flag_cb.active.includes(0), drill: C.drill,
                          refant: ref_sel.value === '' ? -1 : Number(ref_sel.value),
                          pair: pair_rb.active === 1,
-                         phase: phase_rb.active === 1 ? 'unwrapped' : 'wrapped'};
+                         phase: phase_rb.active === 1 ? 'unwrapped' : 'wrapped',
+                         stat: stat_sel.value, worst: worst_cb.active.includes(0),
+                         time_axis: axis_rb.active === 1 ? 'index' : 'clock'};
             window.__cvCalBusy = true;
             probe.text = '\u00a0';                  // it described the cells as they were
             pipe.send(ids.select, msg, (resp) => {
@@ -279,6 +282,12 @@ class CalPlotter:
     receptor_pair : show the two receptors as one: their ratio (amplitude,
         Tsys, SNR) or difference (phase, delay, ...)
     unwrap : phase unwrapped along time (or frequency) instead of in ±180°
+    badge : a statistic in each cell's corner: "scatter" (about each line's
+        mean), "flagged" (%), "snr" (median); cells far beyond the others
+        on the worse side are outlined
+    worst_first : order the cells by the badge's statistic, worst first
+    time_axis : "clock" (default) or "index": time views against each
+        solution time's place in the table, without the gaps between scans
     theme : "dark" (default) or "light"
     gridrows, gridcols : the grid's shape; default about square for the
         table's antennas (at most 6 x 6; more antennas page)
@@ -290,7 +299,8 @@ class CalPlotter:
                  show_flagged: bool = False, theme: str = "dark",
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
                  owns_window: bool = True, refant=None, receptor_pair: bool = False,
-                 unwrap: bool = False) -> None:
+                 unwrap: bool = False, badge: Optional[str] = None, worst_first: bool = False,
+                 time_axis: str = "clock") -> None:
         from cubevis.toolbox.visplot.data_format import check_caltable
         from .grid_source import CalGridSource, default_views
         from .reader import CalTableReader
@@ -312,13 +322,22 @@ class CalPlotter:
         ref = None
         if refant is not None and refant != "":
             ref = self._antenna_indices([refant])[0]
+        from .grid_source import STATS, TIME_AXES
+        if badge not in (None, "") and badge not in STATS:
+            raise ValueError(f"badge={badge!r}: one of {', '.join(STATS)}")
+        if time_axis not in TIME_AXES:
+            raise ValueError(f"time_axis={time_axis!r}: one of {', '.join(TIME_AXES)}")
+        if worst_first and not badge:
+            raise ValueError("worst_first=True: by which statistic? give badge= too")
         if receptor_pair and len(self.info.receptors) < 2:
             raise ValueError(f"receptor_pair=True: {os.path.basename(self._path)} has one receptor")
         self.source = CalGridSource(self.reader, grid_view,
                                     spw=self._spw_ids(spw), antennas=self._antenna_indices(antenna),
                                     show_flagged=show_flagged, theme=self._theme, refant=ref,
                                     receptor_pair=receptor_pair,
-                                    phase="unwrapped" if unwrap else "wrapped")
+                                    phase="unwrapped" if unwrap else "wrapped",
+                                    stat=badge or None, worst_first=worst_first,
+                                    time_axis=time_axis)
         rows, cols = _grid_shape(len(self.info.antennas))
         self._rows = int(gridrows or rows)
         self._cols = int(gridcols or cols)
@@ -400,6 +419,11 @@ class CalPlotter:
         opts = self._options_text()
         if opts:
             parts.append(opts)
+        cells = self._cells_text()
+        if cells:
+            parts.append(html.escape(cells))
+        if self.source.time_axis == "index" and self.shown.x == "time":
+            parts.append("solutions in order")
         if self.drilled:
             parts.append("Esc: back to the grid")
         return " \u00b7 ".join(parts)
@@ -407,6 +431,17 @@ class CalPlotter:
     def _options(self) -> dict:
         s = self.source
         return dict(refant=s.refant, receptor_pair=s.receptor_pair, phase=s.phase)
+
+    def _cells_text(self) -> str:
+        """The badges and the cells' order, for the status line."""
+        s = self.source
+        if not s.stat or self.shown.layout != "grid" or self.drilled:
+            return ""
+        what = {"scatter": "scatter", "flagged": "% flagged", "snr": "median SNR"}[s.stat]
+        note = s.stat_note()
+        return (f"badges: {what}" + (", worst first" if s.worst_first else "")
+                + (f" ({note})" if note else "")
+                + (f", {len(s._outliers)} outlined" if s._outliers else ""))
 
     def _options_text(self) -> str:
         """The phase and receptor options in use, for the status line, with
@@ -436,7 +471,8 @@ class CalPlotter:
             import dataclasses
             v = dataclasses.replace(v, color_by="antenna")      # several ticked: tell them apart
         kw = dict(spw=self.source.spw, antennas=self.source.antennas,
-                  show_flagged=self.source.show_flagged, theme=self._theme, **self._options())
+                  show_flagged=self.source.show_flagged, theme=self._theme,
+                  time_axis=self.source.time_axis, **self._options())
         out = [panel_data(self.reader, v, **kw)]
         if self.drilled and v.also:
             out.append(panel_data(self.reader, v, v.also, **kw))
@@ -447,7 +483,9 @@ class CalPlotter:
         ``antennas`` (positions in the Data drawer's lists; empty: all),
         ``show_flagged``, ``drill`` (a cell was opened), ``refant`` (an
         antenna's index, -1: as solved), ``pair`` (receptor ratio or
-        difference), ``phase`` ("wrapped", "unwrapped").  Returns
+        difference), ``phase`` ("wrapped", "unwrapped"), ``stat`` (a badge:
+        "scatter", "flagged", "snr", or ""), ``worst`` (worst first),
+        ``time_axis`` ("clock", "index").  Returns
         ``{"status", "n", "mode", "panels"}``: the status text, the number
         of cells, ``"grid"`` or ``"panel"``, and for a panel what it shows
         (``panels()``); or ``{"error"}``."""
@@ -466,7 +504,9 @@ class CalPlotter:
             self.source.set(view=view if view.layout == "grid" else None, spw=spw or None,
                             antennas=sorted(ants) or None, show_flagged=msg.get("show_flagged"),
                             refant=refant, receptor_pair=msg.get("pair"),
-                            phase=msg.get("phase"))
+                            phase=msg.get("phase"),
+                            stat=(msg.get("stat") or None) if "stat" in msg else ...,
+                            worst_first=msg.get("worst"), time_axis=msg.get("time_axis"))
             panel = self.drilled or view.layout != "grid"
             out = {"n": len(self.source.labels()), "mode": "panel" if panel else "grid",
                    "panels": self.panels() if panel else []}
@@ -662,6 +702,19 @@ class CalPlotter:
         flag_cb = CheckboxGroup(labels=["Show flagged solutions"],
                                 active=[0] if self.source.show_flagged else [],
                                 width=SIDEBAR_WIDTH, stylesheets=[dark])
+        # the time axis, the badges and the cells' order (C1d)
+        axis_rb = RadioButtonGroup(labels=["Clock time", "Solutions in order"],
+                                   active=1 if self.source.time_axis == "index" else 0,
+                                   width=SIDEBAR_WIDTH - 4, stylesheets=[dark])
+        stats = [("", "none"), ("scatter", "scatter about each line's mean"),
+                 ("flagged", "% flagged")]
+        if any(q.name == "snr" for q in info.quantities):
+            stats.append(("snr", "median SNR"))
+        stat_sel = Select(title="Badge", value=self.source.stat or "", options=stats,
+                          width=SIDEBAR_WIDTH - 4, stylesheets=[dark])
+        worst_cb = CheckboxGroup(labels=["Worst first (by the badge)"],
+                                 active=[0] if self.source.worst_first else [],
+                                 width=SIDEBAR_WIDTH, stylesheets=[dark])
         # phase and receptors (C1d)
         phase_rb = RadioButtonGroup(labels=["Wrapped \u00b1180\u00b0", "Unwrapped"],
                                     active=1 if self.source.phase == "unwrapped" else 0,
@@ -688,6 +741,9 @@ class CalPlotter:
             step_row((view_prev, view_next),
                      "the views of a " + html.escape(info.caltype or "") + " table"),
             view_rg, flag_cb,
+            section("Time axis"), axis_rb,
+            section("Cells"), stat_sel, worst_cb,
+            muted("a cell far beyond the others, on the worse side, is outlined"),
             section("Phase and receptors"), phase_rb, ref_sel, pair_rb,
             muted("relative to: phase, delay and rate; "
                   + (f"{rec[0]} / {rec[1]}: amplitude ratio, phase difference" if len(rec) > 1
@@ -712,14 +768,15 @@ class CalPlotter:
                       probe=gw["probe"], grid_layout=grid_area,
                       panel_col=self.panel.layout, back_btn=back_btn,
                       grid_bits=[nav_row, readout], phase_rb=phase_rb, ref_sel=ref_sel,
-                      pair_rb=pair_rb,
+                      pair_rb=pair_rb, axis_rb=axis_rb, stat_sel=stat_sel, worst_cb=worst_cb,
                       start_panel=start_panel),
             description="calplot selection")
         apply = _call(uid, "C.apply()")
         later = CustomJS(code=CHIPS_LATER_JS)
         for w, prop in ((view_rg, "active"), (spw_cbg, "active"), (ant_cbg, "active"),
                         (flag_cb, "active"), (phase_rb, "active"), (ref_sel, "value"),
-                        (pair_rb, "active")):
+                        (pair_rb, "active"), (axis_rb, "active"), (stat_sel, "value"),
+                        (worst_cb, "active")):
             w.js_on_change(prop, apply)
             w.js_on_change(prop, later)
         # the steppers' targets ride in their own args
@@ -762,7 +819,8 @@ class CalPlotter:
             description="calplot keys")
 
         # ---- Light / Dark ---------------------------------------------
-        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, phase_rb, ref_sel, pair_rb, theme_btn, all_btn, back_btn, drawers.pin,
+        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, phase_rb, ref_sel, pair_rb, axis_rb,
+                   stat_sel, worst_cb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
                    gw["save"]] + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])

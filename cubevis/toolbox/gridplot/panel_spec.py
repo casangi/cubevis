@@ -561,12 +561,20 @@ class RenderedPanel:
         A grid cell drawn at its own scale even when the grid's is common
         (one with its own axes: ``VisGridSource.set_axes_override``).  The
         grid view leaves it out of the common zoom and labels its axes.
+    badge : str
+        A short text a grid cell shows in its top right corner (a statistic
+        of what it shows: calplot's "12.3°", "8% flagged"); "" for none.
+    outline : str | None
+        A color for a grid cell's frame (calplot: an outlier among the
+        cells); None for the usual one.
     """
 
     spec:     PanelSpec
     image:    Optional[np.ndarray] = None
     viewport: Optional[tuple[float, float, float, float]] = None
     own_scale: bool = False
+    badge:    str = ""
+    outline:  Optional[str] = None
 
     @property
     def extent(self) -> tuple[float, float, float, float]:

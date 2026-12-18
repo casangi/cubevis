@@ -29,8 +29,9 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from .grid_source import (FLAGGED_COLOR, CalView, _display, _varies, gap_breaks,
-                          missing_times, quantity_name, read_options, receptor_names)
+from .grid_source import (FLAGGED_COLOR, SCAN_LINE_COLOR, CalView, _display, _varies,
+                          gap_breaks, missing_times, quantity_name, read_options,
+                          receptor_names, scan_changes, solution_index)
 
 __all__ = ["panel_data", "PanelFigures", "PANEL_JS", "MAX_POINTS"]
 
@@ -47,7 +48,8 @@ def _utc(t: float) -> str:
 def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=None,
                antennas: Optional[Sequence[int]] = None, show_flagged: bool = False,
                theme: str = "dark", max_points: int = MAX_POINTS, refant: Optional[int] = None,
-               receptor_pair: bool = False, phase: str = "wrapped") -> dict:
+               receptor_pair: bool = False, phase: str = "wrapped",
+               time_axis: str = "clock") -> dict:
     """What one plot of *quantity* (default the view's) shows, for the
     antennas *antennas* (indices into ``info.antennas``; default all) and
     windows *spw* (ids; default all).  A dict of plain lists:
@@ -60,6 +62,8 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
 
     *refant*, *receptor_pair*, *phase*: as ``CalGridSource``'s (C1d),
     applied where they mean something (``grid_source.read_options``).
+    *time_axis* "index": a time view against each solution time's place
+    in the table (``x_kind`` "index"), the scan changes drawn as lines.
     """
     from ..gridplot.palettes import categorical_cmap
     info = reader.info()
@@ -69,6 +73,16 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
     opts = read_options(info, view, quantity, refant=refant, receptor_pair=receptor_pair,
                         phase=phase)
     s = reader.read(quantity, antenna=names, spw=spw, **opts)
+    # every antenna's solutions: a window's solution times are theirs, not
+    # only those of the antennas shown
+    every = s if len(ants) == len(info.antennas) else None
+
+    def all_of_them():
+        nonlocal every
+        if every is None:
+            every = reader.read(quantity, spw=spw, **opts)
+        return every
+    by_index = view.x == "time" and time_axis == "index"
     units, conv = _display(quantity, s.units)
     y = conv(s.y, s).astype(np.float64)
     err = None
@@ -93,7 +107,11 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
     colors = [pal[(2 * i) % len(pal)] for i in range(len(cats))]
 
     # x
-    if view.x == "time":
+    if by_index:
+        times = np.unique(all_of_them().time)
+        x = solution_index(s.time, times)
+        x_label = "Solution, in time order (scan changes marked)"
+    elif view.x == "time":
         x = s.time * 1000.0
         x_label = "Time (UTC)"
     elif view.x == "frequency":
@@ -110,7 +128,8 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
     y_label = s.label + (f" ({units})" if units else "")
     title = quantity_name(quantity) + (f" \u2014 {names[0]}" if len(names) == 1 else "")
 
-    out = dict(title=title, x_kind=view.x, x_label=x_label, y_label=y_label,
+    out = dict(title=title, x_kind="index" if by_index else view.x, x_label=x_label,
+               y_label=y_label,
                ticks=names if view.x == "antenna" else [], legend=[[c, colors[i]]
                                                                    for i, c in enumerate(cats)],
                pts=dict(x=[], y=[], color=[], marker=[], tip=[]),
@@ -166,12 +185,7 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
 
     # lines, broken where the grid's are
     if view.lines and view.x != "antenna":
-        missing = {}
-        if view.x == "time":
-            # a window's solution times are every antenna's, not only those shown
-            every = s if len(ants) == len(info.antennas) else reader.read(quantity, spw=spw,
-                                                                          **opts)
-            missing = missing_times(every, info.ragged)
+        missing = missing_times(all_of_them(), info.ragged) if view.x == "time" else {}
         if view.x == "time":
             groups = np.stack([s.antenna, s.spw, s.receptor, s.channel], 1)
         else:
@@ -208,7 +222,7 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
     if view.x == "antenna":
         x0, x1 = -0.5, len(ants) - 0.5
     else:
-        dx = (x1 - x0) * 0.02 or (60_000.0 if view.x == "time" else 0.001)
+        dx = (x1 - x0) * 0.02 or (1.0 if by_index else 60_000.0 if view.x == "time" else 0.001)
         x0, x1 = x0 - dx, x1 + dx
     if quantity == "phase" and units == "deg" and "unwrap" not in opts:
         y0, y1 = -190.0, 190.0
@@ -223,6 +237,11 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
         dy = (y1 - y0) * 0.06 or max(abs(y1) * 0.05, 1.0)
         y0, y1 = (y0 - dy if y0 != 0.0 else y0), y1 + dy
     out["x_range"], out["y_range"] = [x0, x1], [y0, y1]
+    if by_index:
+        for b in scan_changes(all_of_them(), times):
+            out["lines"]["xs"].append([b, b])
+            out["lines"]["ys"].append([y0, y1])
+            out["lines"]["color"].append(SCAN_LINE_COLOR)
     return out
 
 

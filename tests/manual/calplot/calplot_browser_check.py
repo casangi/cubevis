@@ -28,6 +28,10 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
                  antenna (the Y axis says so, or the status line says the
                  view's quantity does not depend on it), then the
                  receptors' ratio or difference; the cells painted
+    cells        badges (scatter), worst first: the first cell is the
+                 antenna Python finds worst, with its badge in the corner;
+                 the outlined cells are Python's outliers; then "solutions
+                 in order" on the time axis; the cells painted (C1d)
     drawer       the Data drawer opens from the rail
     light        Light / Dark: a light page, the cells drawn again; back
     console      no errors in the browser console
@@ -357,6 +361,50 @@ def check_table(table, a, check) -> None:
                 && m.title === 'Relative to'); s.value = ''; }}""")
             wait_drawn()
             check("options", ok and "relative to" not in status(), detail)
+
+            # cells: badges, worst first, outlines; solutions in order
+            exp = CalGridSource(r, gv, stat="scatter", worst_first=True)
+            want_first = ants[exp.antennas[0]]
+            want_badge = exp.badge(exp.antennas[0])
+            want_out = sorted(ants[a] for a in exp._outliers)
+            mark()
+            pg.evaluate(f"""() => {{ const ms = {MODELS};
+                ms.find(m => m.type === 'Select' && m.title === 'Badge').value = 'scatter';
+                ms.find(m => m.type === 'CheckboxGroup' && m.labels[0].startsWith('Worst first'))
+                  .active = [0]; }}""")
+            wait_drawn()
+            got = pg.evaluate(f"""() => {{
+                const g = {MODELS}.find(m => m.type === 'GridPlot');
+                return g.children.map(([f, r, c]) => [r, c, f.title.text.split(' (')[0],
+                    (f.center.find(a => a.type === 'Label') || {{}}).text || '',
+                    f.outline_line_width > 1]).sort((a, b) => a[0] - b[0] || a[1] - b[1]); }}""")
+            got = [g for g in got if g[2].strip()]
+            out_cells = sorted(g[2] for g in got if g[4])
+            pg.screenshot(path=os.path.join(out, "cells.png"))
+            ok = (got and got[0][2] == want_first and got[0][3] == want_badge
+                  and out_cells == want_out and painted(got[0][2]) > 20)
+            detail = (f"first {got[0][2] if got else None} {got[0][3] if got else ''!r} "
+                      f"(want {want_first} {want_badge!r}); outlined {out_cells} "
+                      f"(want {want_out})")
+            if gv.x == "time":
+                mark()
+                pg.evaluate(f"""() => {{ const b = {MODELS}.find(m => m.type === 'RadioButtonGroup'
+                    && m.labels[0] === 'Clock time'); b.active = 1; }}""")
+                wait_drawn()
+                ok = ok and has_text("Solution, in time order") and painted(got[0][2]) > 20
+                detail += "; solutions in order"
+                pg.screenshot(path=os.path.join(out, "solutions.png"))
+                mark()
+                pg.evaluate(f"""() => {{ const b = {MODELS}.find(m => m.type === 'RadioButtonGroup'
+                    && m.labels[0] === 'Clock time'); b.active = 0; }}""")
+                wait_drawn()
+            mark()
+            pg.evaluate(f"""() => {{ const ms = {MODELS};
+                ms.find(m => m.type === 'Select' && m.title === 'Badge').value = '';
+                ms.find(m => m.type === 'CheckboxGroup' && m.labels[0].startsWith('Worst first'))
+                  .active = []; }}""")
+            wait_drawn()
+            check("cells", ok and shown() == ants, detail)
 
             pg.keyboard.press("d")
             pg.wait_for_timeout(400)

@@ -27,6 +27,14 @@ solution** (slice C1c): a time of its window at which other antennas were
 solved and it has no row.  The readout says so there.  In a ``ragged``
 table (Tsys: each antenna has its own times) only the first rule holds.
 
+Cells (C1d): a **badge** in each cell's corner gives a statistic of what
+it shows (``stat``: the scatter about each line's mean, the % flagged,
+the median SNR); a cell whose value is far beyond the median of the
+cells, on the worse side, is **outlined**; ``worst_first`` orders the
+cells by it (plan 9.4, items 7 and 8).  ``time_axis="index"`` draws time
+views against each solution time's place in the table, so the empty
+time between scans goes, with the scan changes marked.
+
 Views (C1c) also say how they are laid out: ``layout="grid"``, one cell
 per antenna, drawn here; or ``"one"``, one plot of the selected antennas
 (K's delay against antenna, phases of all antennas overlaid), drawn with
@@ -47,6 +55,7 @@ from ..gridplot.panel_spec import ColorBand, PanelSpec, RenderedPanel
 from ..gridplot.points import PointLayer, rasterize
 
 __all__ = ["CalView", "CalGridSource", "default_views", "FLAGGED_COLOR", "missing_times",
+           "STATS", "TIME_AXES", "cell_statistic", "outliers", "solution_index", "scan_changes",
            "grid_views",
            "gap_breaks", "quantity_name"]
 
@@ -125,6 +134,81 @@ def default_views(info) -> list:
 
 
 PHASE_MODES = ("wrapped", "unwrapped")
+#: what a badge may give: the scatter about each line's mean (phase about
+#: its circular mean), the % of solutions flagged, the median SNR
+STATS = ("scatter", "flagged", "snr")
+#: which way is worse, per statistic
+_WORSE_HIGH = {"scatter": True, "flagged": True, "snr": False}
+#: an outlier's outline
+OUTLIER_COLOR = "#f08c00"
+#: a scan change on a "solutions in order" axis
+SCAN_LINE_COLOR = "#7f7f7f"
+TIME_AXES = ("clock", "index")
+
+
+def solution_index(times: np.ndarray, every: np.ndarray) -> np.ndarray:
+    """Each of *times*' place among the sorted solution times *every*."""
+    return np.searchsorted(every, times).astype(np.float64)
+
+
+def scan_changes(s, every: np.ndarray) -> list:
+    """Positions between solution times (k - 0.5) where the scan changes,
+    for a "solutions in order" axis over the solution times *every*."""
+    if len(every) < 2 or not len(s):
+        return []
+    k = np.searchsorted(every, s.time)
+    scan_of = np.full(len(every), -1, np.int64)
+    scan_of[k] = s.scan
+    return [i - 0.5 for i in range(1, len(every))
+            if scan_of[i] != scan_of[i - 1] and scan_of[i] >= 0 and scan_of[i - 1] >= 0]
+
+
+def cell_statistic(stat: str, y: np.ndarray, flag: np.ndarray, groups: np.ndarray,
+                   phase: bool) -> float:
+    """*stat* over one cell's solutions: "scatter" -- the RMS about each
+    group's (line's) mean of the unflagged ones, about the circular mean
+    for *phase* (degrees); "flagged" -- the % flagged; "snr" -- the median
+    of the unflagged (*y* being SNR).  NaN when there is nothing to say."""
+    if not len(y):
+        return float("nan")
+    if stat == "flagged":
+        return 100.0 * float(flag.mean())
+    good = ~flag & np.isfinite(y)
+    if stat == "snr":
+        return float(np.median(y[good])) if good.any() else float("nan")
+    dev = []
+    _, inv = np.unique(groups[good], axis=0, return_inverse=True)
+    inv = inv.ravel()
+    yg = y[good]
+    for g in range(int(inv.max()) + 1 if inv.size else 0):
+        v = yg[inv == g]
+        if v.size < 2:
+            continue
+        if phase:
+            c = np.degrees(np.angle(np.mean(np.exp(1j * np.radians(v)))))
+            dev.append((v - c + 180.0) % 360.0 - 180.0)
+        else:
+            dev.append(v - v.mean())
+    if not dev:
+        return float("nan")
+    d = np.concatenate(dev)
+    return float(np.sqrt(np.mean(d * d)))
+
+
+def outliers(values: dict, stat: str) -> set:
+    """Keys of *values* (finite ones) far beyond their median on the worse
+    side: more than three robust sigmas (1.4826 x the median absolute
+    deviation), and more than 5 percentage points (flagged) or 10% of the
+    median (the others)."""
+    v = {k: x for k, x in values.items() if np.isfinite(x)}
+    if len(v) < 3:
+        return set()
+    arr = np.array(list(v.values()))
+    med = float(np.median(arr))
+    sig = 1.4826 * float(np.median(np.abs(arr - med)))
+    floor = 5.0 if stat == "flagged" else 0.1 * abs(med)
+    sign = 1.0 if _WORSE_HIGH[stat] else -1.0
+    return {k for k, x in v.items() if sign * (x - med) > max(3 * sig, floor)}
 
 
 def read_options(info, view: "CalView", quantity: str, *, refant: Optional[int] = None,
@@ -251,7 +335,8 @@ class CalGridSource:
                  antennas: Optional[Sequence[int]] = None,
                  show_flagged: bool = False, theme: str = "light", marker: float = 2.5,
                  refant: Optional[int] = None, receptor_pair: bool = False,
-                 phase: str = "wrapped") -> None:
+                 phase: str = "wrapped", stat: Optional[str] = None,
+                 worst_first: bool = False, time_axis: str = "clock") -> None:
         self.reader = reader
         self.info = reader.info()
         self.view = self._grid_view(view)
@@ -261,6 +346,11 @@ class CalGridSource:
         self.refant = None if refant is None else int(refant)
         self.receptor_pair = bool(receptor_pair)
         self.phase = phase if phase in PHASE_MODES else "wrapped"
+        #: the cells' badges, order and time axis (C1d): see the module's notes
+        self.stat = stat if stat in STATS else None
+        self.worst_first = bool(worst_first)
+        self.time_axis = time_axis if time_axis in TIME_AXES else "clock"
+        self._selected = list(self.antennas)            # as chosen; antennas: as shown
         self.show_flagged = bool(show_flagged)
         self.theme = "dark" if theme == "dark" else "light"
         self.marker = float(marker)
@@ -291,7 +381,8 @@ class CalGridSource:
     def set(self, *, view: Optional[CalView] = None, spw=..., antennas=...,
             show_flagged: Optional[bool] = None, theme: Optional[str] = None,
             refant=..., receptor_pair: Optional[bool] = None,
-            phase: Optional[str] = None) -> bool:
+            phase: Optional[str] = None, stat=..., worst_first: Optional[bool] = None,
+            time_axis: Optional[str] = None) -> bool:
         """Change what the cells show (calplot's selection and view).
         Arguments left out stay as they are; ``spw=None`` and
         ``antennas=None`` (or empty) mean all.  The solutions are read
@@ -309,8 +400,8 @@ class CalGridSource:
                 self.spw, reload = spw, True
         if antennas is not ...:
             ants = self._antenna_list(antennas)
-            if ants != self.antennas:
-                self.antennas, changed = ants, True
+            if ants != self._selected:
+                self._selected, changed = ants, True
         if show_flagged is not None and bool(show_flagged) != self.show_flagged:
             self.show_flagged, reload = bool(show_flagged), True
         if refant is not ...:
@@ -323,12 +414,24 @@ class CalGridSource:
             phase = phase if phase in PHASE_MODES else "wrapped"
             if phase != self.phase:
                 self.phase, reload = phase, True
+        if time_axis is not None:
+            time_axis = time_axis if time_axis in TIME_AXES else "clock"
+            if time_axis != self.time_axis:
+                self.time_axis, reload = time_axis, True
+        if stat is not ...:
+            stat = stat if stat in STATS else None
+            if stat != self.stat:
+                self.stat, changed = stat, True
+        if worst_first is not None and bool(worst_first) != self.worst_first:
+            self.worst_first, changed = bool(worst_first), True
         if theme is not None:
             theme = "dark" if theme == "dark" else "light"
             if theme != self.theme:
                 self.theme, reload = theme, True
         if reload:
             self._load()
+        elif changed:
+            self._order()
         return reload or changed
 
     # ---- data -------------------------------------------------------------------------------
@@ -357,6 +460,14 @@ class CalGridSource:
         self.samples, self._y, self._err = s, y, err
         x = s.time if v.x == "time" else s.frequency
         self._x = x.astype(np.float64)
+        #: a "solutions in order" axis: the table's solution times, and where
+        #: the scan changes between them
+        self._times = None
+        self._scan_lines: list = []
+        if v.x == "time" and self.time_axis == "index":
+            self._times = np.unique(s.time)
+            self._x = solution_index(s.time, self._times)
+            self._scan_lines = scan_changes(s, self._times)
         if v.color_by == "spw":
             keys, names = s.spw, [f"spw {w.id}" for w in self.info.spws]
             ids = [w.id for w in self.info.spws]
@@ -370,6 +481,65 @@ class CalGridSource:
         shown = np.ones(len(s), bool) if self.show_flagged else ~s.flag
         self._extent = self._full_extent(shown)
         self._missing = missing_times(s, self.info.ragged) if v.x == "time" else {}
+        # the missing solutions where the x axis has them
+        self._missing_x = ({k: solution_index(m, self._times) for k, m in self._missing.items()}
+                           if self._times is not None else self._missing)
+        self._order()
+
+    # ---- the cells' statistic and order -----------------------------------------------------
+    def _order(self) -> None:
+        """The cells' statistic, outliers and order, for ``stat`` and
+        ``worst_first`` over the antennas chosen."""
+        self._stats: dict = {}
+        self._outliers: set = set()
+        if self.stat:
+            s = self.samples
+            if self.stat == "snr":
+                q = [q.name for q in self.info.quantities]
+                ys = (self.reader.read("snr", spw=self.spw) if "snr" in q else None)
+            for a in self._selected:
+                if self.stat == "snr":
+                    if ys is None:
+                        continue
+                    m = ys.antenna == a
+                    y, f, g = ys.y[m], ys.flag[m], np.zeros((int(m.sum()), 1))
+                else:
+                    m = s.antenna == a
+                    y, f = self._y[m], s.flag[m]
+                    other = s.channel[m] if self.view.x == "time" else s.time_index[m]
+                    g = np.stack([s.spw[m], s.receptor[m], other], 1)
+                phase = (self.view.quantity == "phase" and self._units == "deg"
+                         and self.phase != "unwrapped")
+                self._stats[a] = cell_statistic(self.stat, y, f, g, phase)
+            self._outliers = outliers(self._stats, self.stat)
+        ants = list(self._selected)
+        if self.stat and self.worst_first:
+            worse = _WORSE_HIGH[self.stat]
+            fin = [a for a in ants if np.isfinite(self._stats.get(a, np.nan))]
+            fin.sort(key=lambda a: self._stats[a], reverse=worse)
+            ants = fin + [a for a in ants if a not in fin]
+        self.antennas = ants
+
+    def badge(self, ant: int) -> str:
+        """The badge of antenna *ant*'s cell ("" with no ``stat``)."""
+        v = self._stats.get(ant, np.nan) if self.stat else np.nan
+        if not np.isfinite(v):
+            return ""
+        if self.stat == "flagged":
+            return f"{v:.0f}% flagged" if v >= 1 or v == 0 else f"{v:.1f}% flagged"
+        if self.stat == "snr":
+            return f"SNR {v:.3g}"
+        from ..gridplot.tick_format import si_scale
+        if self._units == "deg":
+            return f"\u03c3 {v:.3g}\u00b0"
+        shown, unit = si_scale(v, self._units) if self._units else (v, "")
+        return f"\u03c3 {shown:.3g} {unit}".rstrip()
+
+    def stat_note(self) -> str:
+        """Why the statistic chosen says nothing here, or ""."""
+        if self.stat == "snr" and "snr" not in [q.name for q in self.info.quantities]:
+            return "this table has no SNR"
+        return ""
 
     def _full_extent(self, shown) -> Viewport:
         x, y = self._x[shown], self._y[shown]
@@ -412,7 +582,9 @@ class CalGridSource:
         prefix the tick labels take from the extent (a rate in mHz)."""
         from ..gridplot.tick_format import si_prefix
         x0, x1, y0, y1 = self._extent
-        if self.view.x == "time":
+        if self.view.x == "time" and self._times is not None:
+            x = "Solution, in time order (scan changes marked)"
+        elif self.view.x == "time":
             x = "Time (UTC)"
         else:
             x = f"Frequency ({si_prefix(x0, x1, 'Hz')[1]})"
@@ -446,11 +618,18 @@ class CalGridSource:
                 x = self._x[sel]
                 breaks = None
                 if v.x == "time":
-                    breaks = gap_breaks(x, self._missing.get((int(s.antenna[sel[0]]),
-                                                              int(s.spw[sel[0]]))))
+                    breaks = gap_breaks(s.time[sel], self._missing.get((int(s.antenna[sel[0]]),
+                                                                        int(s.spw[sel[0]]))))
                 err = None if self._err is None else self._err[sel]
                 layers.append(PointLayer(x, y, color, err=err, breaks=breaks,
                                          size=self.marker, line=v.lines))
+        if self._scan_lines:
+            x0, x1, y0, y1 = self._extent
+            span = (y1 - y0) or 1.0
+            for b in self._scan_lines:
+                layers.insert(0, PointLayer(np.array([b, b]), np.array([y0 - 50 * span,
+                                                                          y1 + 50 * span]),
+                                            SCAN_LINE_COLOR, size=0.0, line=True))
         if self.show_flagged:
             f = cell & s.flag
             if f.any():
@@ -464,12 +643,15 @@ class CalGridSource:
         band = ColorBand(label=self.view.color_by.capitalize(), cmap=(), scaling="linear",
                          kind="categorical", categories=self._categories,
                          category_colors=dict(zip(self._categories, self._colors)))
-        is_time = self.view.x == "time"
-        return PanelSpec(kind="scatter", title=title, x_label="Time" if is_time else "Frequency",
+        is_time = self.view.x == "time" and self._times is None
+        return PanelSpec(kind="scatter", title=title,
+                         x_label="Time" if is_time else ("Solution" if self.view.x == "time"
+                                                         else "Frequency"),
                          y_label=self._label, x_range=(x0, x1), y_range=(y0, y1),
                          x_is_time=is_time, y_is_time=False, agg_n_x=0, agg_n_y=0,
                          color_mode="category", bands=(band,), status=status, note=note,
-                         theme=self.theme, x_unit="s" if is_time else "Hz",
+                         theme=self.theme,
+                         x_unit="s" if is_time else ("" if self.view.x == "time" else "Hz"),
                          y_unit=self._units, time_labels="utc")
 
     def render(self, indices: Sequence[int], viewport: Optional[Viewport],
@@ -484,18 +666,20 @@ class CalGridSource:
             cell = self._cell(i)
             n = int(cell.sum())
             nflag = int((cell & self.samples.flag).sum())
+            mark = dict(badge=self.badge(i),
+                        outline=OUTLIER_COLOR if i in self._outliers else None)
             if n == 0:
                 vp = viewport or self._extent
-                out.append(RenderedPanel(spec=self._spec(i, vp, "empty", "no solutions")))
+                out.append(RenderedPanel(spec=self._spec(i, vp, "empty", "no solutions"), **mark))
                 continue
             if nflag == n and not self.show_flagged:
                 vp = viewport or self._extent
-                out.append(RenderedPanel(spec=self._spec(i, vp, "empty", "all flagged")))
+                out.append(RenderedPanel(spec=self._spec(i, vp, "empty", "all flagged"), **mark))
                 continue
             vp = viewport or self._cell_extent(cell)
             img = rasterize(self._layers(cell), vp, size)
             out.append(RenderedPanel(spec=self._spec(i, vp, "ok", None), image=img, viewport=vp,
-                                     own_scale=viewport is None))
+                                     own_scale=viewport is None, **mark))
         return out
 
     def _cell_extent(self, cell) -> Viewport:
@@ -506,13 +690,13 @@ class CalGridSource:
         """"<antenna>: no solution at <time>" when the time of the pointer is
         nearer a missing solution of *ant* than *within* (its nearest one)."""
         best = None
-        for (a, w), miss in self._missing.items():
+        for (a, w), miss in self._missing_x.items():
             if a != ant:
                 continue
             i = int(np.argmin(np.abs(miss - x)))
             d = abs(float(miss[i]) - x)
             if d < within and (best is None or d < best[0]):
-                best = (d, float(miss[i]), w)
+                best = (d, float(self._missing[(a, w)][i]), w)
         if best is None:
             return ""
         import datetime

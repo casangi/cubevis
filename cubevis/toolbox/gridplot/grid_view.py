@@ -269,6 +269,10 @@ class GridView:
                     "note": spec.note or ""}
             if getattr(rp, "own_scale", False):
                 cell["own"] = True              # its own axes: its own scale
+            if getattr(rp, "badge", ""):
+                cell["badge"] = str(rp.badge)   # a statistic, in the cell's corner
+            if getattr(rp, "outline", None):
+                cell["outline"] = str(rp.outline)
             if rp.image is not None:
                 cell["image"] = np.ascontiguousarray(rp.image, dtype=np.uint32)
             if spec.status == "ok":
@@ -424,7 +428,7 @@ class GridView:
         from bokeh.events import DocumentReady
         from bokeh.io import curdoc
         from bokeh.layouts import group_tools
-        from bokeh.models import (BoxZoomTool, Button, CheckboxGroup, ColumnDataSource,
+        from bokeh.models import (BoxZoomTool, Button, CheckboxGroup, ColumnDataSource, Label,
                                   CrosshairTool, CustomJS, CustomJSTickFormatter, Div,
                                   GridPlot, HoverTool, InlineStyleSheet, PanTool, Range1d,
                                   ResetTool, Select, Span, TapTool, Toolbar, WheelZoomTool)
@@ -443,7 +447,7 @@ class GridView:
         crosshair = CrosshairTool(overlay=[
             Span(dimension="width", line_color="#ff7f0e", line_width=1, line_dash="dashed"),
             Span(dimension="height", line_color="#ff7f0e", line_width=1, line_dash="dashed")])
-        figs, sources, states = [], [], []
+        figs, sources, states, badges = [], [], [], []
         for slot in range(pr * pc):
             f = figure(frame_width=fw, frame_height=fh, x_axis_location="above",
                        x_range=Range1d(x0, x1), y_range=Range1d(y0, y1),
@@ -478,6 +482,13 @@ class GridView:
             f.image_rgba(image="image", x="x", y="y", dw="dw", dh="dh", source=src)
             f.add_tools(PanTool(), WheelZoomTool(), BoxZoomTool(), ResetTool(), TapTool(),
                         HoverTool(tooltips=None), crosshair, *self._extra_tools)
+            # a statistic in the top right corner (a source's RenderedPanel.badge);
+            # screen units are the frame's, from its bottom left
+            badge = Label(x=fw - 4, y=fh - 3, x_units="screen", y_units="screen", text="",
+                          text_align="right", text_baseline="top", text_font_size="10px",
+                          text_color=fg, background_fill_color=bg, background_fill_alpha=0.7)
+            f.add_layout(badge)
+            badges.append(badge)
             figs.append(f)
             sources.append(src)
 
@@ -534,7 +545,7 @@ class GridView:
             "text-align": "center", "font-weight": "bold"})
 
         args = dict(pipe=self._pipe, probe_pipe=self._probe_pipe, ids=self._ids, figs=figs,
-                    sources=sources, states=states, grid=grid, page_div=page_div,
+                    sources=sources, states=states, badges=badges, grid=grid, page_div=page_div,
                     status=status, probe=probe, sel_rows=sel_rows, sel_cols=sel_cols,
                     sel_scale=sel_scale, sel_color=sel_color, b_play=b_play, sel_speed=sel_speed, cb_loop=cb_loop,
                     x_name=x_name, y_name=y_name, pool=[pr, pc], frame=[fw, fh],
@@ -748,6 +759,19 @@ function regrid() {
 function blank(f, src) {
     src.data = {image: [BLANK], x: [0], y: [0], dw: [1], dh: [1]};
     f.title.text = '\u00a0';
+    const k = figs.indexOf(f);
+    if (k >= 0) badges[k].text = '';
+    f.outline_line_color = OUTLINE; f.outline_line_width = 1;
+}
+// a cell's badge (a statistic, top right) and outline (an outlier), if any
+const OUTLINE = '#888888';
+function mark(k, c) {
+    const f = figs[k], b = badges[k];
+    b.text = c.badge || '';
+    b.setv({x: f.frame_width - 4, y: f.frame_height - 3, text_color: f.title.text_color,
+            background_fill_color: f.background_fill_color});
+    f.outline_line_color = c.outline || OUTLINE;
+    f.outline_line_width = c.outline ? 2.5 : 1;
 }
 function apply(resp, page) {
     if (!resp || resp.cells == null) return;
@@ -764,6 +788,7 @@ function apply(resp, page) {
             const f = figs[r * PC + col], src = sources[r * PC + col];
             filled.add(r * PC + col);
             f.title.text = c.title;
+            mark(r * PC + col, c);
             if (c.axes) { states[r * PC + col].data = c.axes; setTicks(f, c.axes); }
             if (c.image != null)
                 src.data = {image: [c.image], x: [c.x0], y: [c.y0], dw: [c.x1 - c.x0], dh: [c.y1 - c.y0]};
@@ -898,6 +923,7 @@ const G = {
         for (const d of [page_div, status, probe, x_name, y_name])
             d.styles = Object.assign({}, d.styles, {color: fg});
         label_css.css = label_tpl.replace('%s', fg);
+        for (const b of badges) b.setv({text_color: fg, background_fill_color: bg});
     },
     redraw() {
         // the same page again, drawn anew (new palettes)

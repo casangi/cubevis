@@ -236,3 +236,94 @@ def test_window_options(tmp_path):
     write_caltab(synthetic_caltab("T", nant=3), t)
     with pytest.raises(ValueError, match="one receptor"):
         CalPlotter(t, receptor_pair=True)
+
+
+# ---------------------------------------------------------------------- #
+# Cells: badges, outlines, worst first; solutions in order (C1d2)          #
+# ---------------------------------------------------------------------- #
+
+def test_cell_statistic_and_outliers():
+    from cubevis.toolbox.calplot.grid_source import cell_statistic, outliers
+    g = np.zeros((4, 1))
+    assert cell_statistic("flagged", np.ones(4), np.array([1, 0, 0, 0], bool), g, False) == 25.0
+    assert np.isclose(cell_statistic("scatter", np.array([1.0, 3.0, 1.0, 3.0]),
+                                     np.zeros(4, bool), g, False), 1.0)
+    # phase about its circular mean: 179 and -179 are 1 degree from 180
+    assert np.isclose(cell_statistic("scatter", np.array([179.0, -179.0]), np.zeros(2, bool),
+                                     np.zeros((2, 1)), True), 1.0)
+    assert cell_statistic("snr", np.array([5.0, 7.0, 100.0]), np.array([0, 0, 1], bool),
+                          np.zeros((3, 1)), False) == 6.0
+    assert np.isnan(cell_statistic("scatter", np.ones(1), np.zeros(1, bool), np.zeros((1, 1)),
+                                   False))
+    v = {0: 1.0, 1: 1.1, 2: 0.9, 3: 1.05, 4: 5.0, 5: 0.2}
+    assert outliers(v, "scatter") == {4}                     # high is worse; 0.2 is not
+    assert outliers({0: 30.0, 1: 31.0, 2: 29.0, 3: 2.0}, "snr") == {3}
+    assert outliers({0: 0.0, 1: 0.0, 2: 0.0, 3: 2.0}, "flagged") == set()   # under 5 points
+    assert outliers({0: 0.0, 1: 0.0, 2: 0.0, 3: 40.0}, "flagged") == {3}
+
+
+def test_badges_order_and_outline():
+    from cubevis.toolbox.calplot.grid_source import CalGridSource, CalView, OUTLIER_COLOR
+    rng = np.random.default_rng(5)
+    ph = rng.normal(0, 0.05, (20, 4, 2))
+    ph[:, 2, :] += rng.normal(0, 1.0, (20, 2))                # antenna 2: noisy
+    r = _gains(ph, nant=4)
+    names = list(r.info().antennas)
+    src = CalGridSource(r, CalView("phase"))
+    assert src.badge(0) == "" and src.labels() == names
+    src.set(stat="scatter")
+    assert src.badge(2).startswith("\u03c3 ") and src.badge(2).endswith("\u00b0")
+    assert src.labels() == names                              # not reordered yet
+    src.set(worst_first=True)
+    assert src.labels()[0] == names[2]
+    rp = src.render([0], None, (80, 60))[0]
+    assert rp.spec.title == names[2] and rp.badge == src.badge(2)
+    assert rp.outline == OUTLIER_COLOR and src.render([1], None, (80, 60))[0].outline is None
+    src.set(antennas=[0, 1, 3])                               # the order is over those chosen
+    assert set(src.labels()) == {names[0], names[1], names[3]}
+    src.set(stat="flagged")
+    assert src.badge(0) == "0% flagged"
+    src.set(stat=None)
+    assert src.badge(0) == "" and src.labels() == [names[0], names[1], names[3]]
+
+
+def test_solutions_in_order():
+    from cubevis.toolbox.calplot.grid_source import CalGridSource, CalView, scan_changes
+    from cubevis.toolbox.calplot.panel import panel_data
+    tree = synthetic_caltab("G", nant=3, ntime=12, nscan=3, nspw=1, flag_fraction=0.0)
+    r = CalTableReader.open(tree)
+    s = r.read("phase")
+    every = np.unique(s.time)
+    assert len(every) == 12
+    lines = scan_changes(s, every)
+    assert len(lines) == 2 and all(float(x) % 1 == 0.5 for x in lines)
+    src = CalGridSource(r, CalView("phase"), time_axis="index")
+    assert src.axis_names()[0].startswith("Solution") and src.extent()[0] < 0 < 11 < src.extent()[1]
+    assert set(np.unique(src._x)) == set(range(12))
+    assert src.render([0], None, (120, 60))[0].spec.x_is_time is False
+    import re
+    assert re.search(r" \d{2}:\d{2}:\d{2} ", src.probe(0, 5.0, float(src._y[src._cell(0)][5])))
+    d = panel_data(r, CalView("phase"), antennas=[0], time_axis="index")
+    assert d["x_kind"] == "index" and d["x_label"].startswith("Solution")
+    assert sum(1 for c in d["lines"]["color"] if c == "#7f7f7f") == 2
+    assert sorted(set(d["pts"]["x"])) == list(range(12))
+
+
+def test_window_cells_options(tmp_path):
+    pytest.importorskip("arcae")
+    pytest.importorskip("bokeh")
+    from cubevis.toolbox.calplot.cal_plotter import CalPlotter
+    from cubevis.xarray.caltab import write_caltab
+    g = str(tmp_path / "y.G")
+    write_caltab(synthetic_caltab("G", nant=5, seed=8), g)
+    p = CalPlotter(g, badge="scatter", worst_first=True, time_axis="index")
+    st = p.status_text()
+    assert "badges: scatter, worst first" in st and "solutions in order" in st
+    with pytest.raises(ValueError, match="by which statistic"):
+        CalPlotter(g, worst_first=True)
+    with pytest.raises(ValueError, match="badge="):
+        CalPlotter(g, badge="rms")
+    r = p.select({"view": 0, "stat": "flagged", "worst": False, "time_axis": "clock"})
+    assert "badges: % flagged" in r["status"] and "solutions in order" not in r["status"]
+    r = p.select({"view": 0, "stat": "", "worst": False})
+    assert "badges" not in r["status"] and p.source.stat is None

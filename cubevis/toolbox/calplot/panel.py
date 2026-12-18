@@ -30,7 +30,7 @@ from typing import Optional, Sequence
 import numpy as np
 
 from .grid_source import (FLAGGED_COLOR, CalView, _display, _varies, gap_breaks,
-                          missing_times, quantity_name)
+                          missing_times, quantity_name, read_options, receptor_names)
 
 __all__ = ["panel_data", "PanelFigures", "PANEL_JS", "MAX_POINTS"]
 
@@ -46,7 +46,8 @@ def _utc(t: float) -> str:
 
 def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=None,
                antennas: Optional[Sequence[int]] = None, show_flagged: bool = False,
-               theme: str = "dark", max_points: int = MAX_POINTS) -> dict:
+               theme: str = "dark", max_points: int = MAX_POINTS, refant: Optional[int] = None,
+               receptor_pair: bool = False, phase: str = "wrapped") -> dict:
     """What one plot of *quantity* (default the view's) shows, for the
     antennas *antennas* (indices into ``info.antennas``; default all) and
     windows *spw* (ids; default all).  A dict of plain lists:
@@ -56,13 +57,18 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
     ``y_range``, ``pts`` {x, y, color, marker, tip}, ``lines`` {xs, ys,
     color}, ``err`` {x0, y0, x1, y1, color}, ``legend`` [[name, color]],
     ``n`` (solutions drawn), ``note`` (why nothing is, or "").
+
+    *refant*, *receptor_pair*, *phase*: as ``CalGridSource``'s (C1d),
+    applied where they mean something (``grid_source.read_options``).
     """
     from ..gridplot.palettes import categorical_cmap
     info = reader.info()
     quantity = quantity or view.quantity
     ants = list(range(len(info.antennas))) if not antennas else [int(a) for a in antennas]
     names = [info.antennas[a] for a in ants]
-    s = reader.read(quantity, antenna=names, spw=spw)
+    opts = read_options(info, view, quantity, refant=refant, receptor_pair=receptor_pair,
+                        phase=phase)
+    s = reader.read(quantity, antenna=names, spw=spw, **opts)
     units, conv = _display(quantity, s.units)
     y = conv(s.y, s).astype(np.float64)
     err = None
@@ -70,7 +76,7 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
         err = np.abs(conv(s.error, s).astype(np.float64))
     # antenna numbers of the samples are into ``info.antennas``
     shown = np.ones(len(s), bool) if show_flagged else ~s.flag
-    rec_names = list(info.polarization or info.receptors)
+    rec_names = receptor_names(s, info)
     spw_ids = [w.id for w in info.spws]
 
     # colors
@@ -163,7 +169,8 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
         missing = {}
         if view.x == "time":
             # a window's solution times are every antenna's, not only those shown
-            every = s if len(ants) == len(info.antennas) else reader.read(quantity, spw=spw)
+            every = s if len(ants) == len(info.antennas) else reader.read(quantity, spw=spw,
+                                                                          **opts)
             missing = missing_times(every, info.ragged)
         if view.x == "time":
             groups = np.stack([s.antenna, s.spw, s.receptor, s.channel], 1)
@@ -203,7 +210,7 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
     else:
         dx = (x1 - x0) * 0.02 or (60_000.0 if view.x == "time" else 0.001)
         x0, x1 = x0 - dx, x1 + dx
-    if quantity == "phase" and units == "deg":
+    if quantity == "phase" and units == "deg" and "unwrap" not in opts:
         y0, y1 = -190.0, 190.0
     else:
         lo, hi = ys, ys

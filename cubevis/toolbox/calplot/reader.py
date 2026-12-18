@@ -23,6 +23,10 @@ Zarr); this class adds
   parameter by name -- with their units;
 * **evaluation** -- a K table's delays as the phase they apply across
   the band (plan section 9.4, item 1);
+* **derived quantities** (slice C1d) -- a phase-like quantity relative to
+  another antenna (``refant=``), the two receptors' ratio or difference
+  (``receptor_pair=``), phase unwrapped along time or frequency
+  (``unwrap=``);
 * **flags** -- set by the same selection, then written with
   ``cubevis.xarray.caltab.commit_flags``.
 
@@ -43,6 +47,14 @@ Names = Union[None, str, int, Sequence[Union[str, int]]]
 Range = Optional[tuple[float, float]]
 
 #: quantities of a complex parameter: name -> (function, units or None for the parameter's own)
+#: quantities that are differences between antennas, and so can be taken
+#: relative to another antenna after the fact (phase, and the slopes of
+#: phase: delay, rate, dispersive delay)
+REREFERENCED = ("phase", "delay", "rate", "disp_delay")
+#: quantities whose two receptors are compared as a ratio; others by
+#: their difference (phase, delay, rate, real, imag, ...)
+RATIO = ("amplitude", "tsys", "snr")
+
 _COMPLEX = {
     "amplitude": (np.abs, None),
     "phase": (np.angle, "rad"),
@@ -183,6 +195,108 @@ def _pick(value: Names, names: Sequence[str], what: str) -> Optional[np.ndarray]
         else:
             raise ValueError(f"no {what} {v!r}; there are: {', '.join(names)}")
     return np.array(sorted(set(out)), dtype=np.int64)
+
+
+def _match(a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """For each row of the int array *a* (n x k), the row of *b* with the
+    same values, or -1."""
+    if len(a) == 0:
+        return np.zeros(0, np.int64)
+    if len(b) == 0:
+        return np.full(len(a), -1, np.int64)
+    both = np.concatenate([a, b])
+    _, ids = np.unique(both, axis=0, return_inverse=True)
+    ids = ids.ravel()
+    ida, idb = ids[:len(a)], ids[len(a):]
+    pos = np.full(int(ids.max()) + 1, -1, np.int64)
+    pos[idb] = np.arange(len(b))
+    return pos[ida]
+
+
+def _wrap(v: np.ndarray) -> np.ndarray:
+    """Radians to (-pi, pi]."""
+    w = np.mod(v + np.pi, 2 * np.pi) - np.pi
+    return np.where(w == -np.pi, np.pi, w)
+
+
+def _rereference(s: "CalSamples", rs: "CalSamples", ref: int) -> "CalSamples":
+    """*s* less the reference antenna's solutions *rs* (``read(refant=)``)."""
+    key = lambda x: np.stack([x.spw, x.time_index, x.receptor, x.channel], 1)  # noqa: E731
+    j = _match(key(s), key(rs))
+    keep = j >= 0
+    s = s.where(keep)
+    j = j[keep]
+    y = s.y - rs.y[j]
+    if s.units == "rad":
+        y = _wrap(y)
+    err = None
+    if s.error is not None and rs.error is not None:
+        err = np.hypot(s.error, rs.error[j])
+    label = f"{s.label} − {s.antennas[ref]}" if s.antennas else s.label
+    return replace(s, y=y, flag=s.flag | rs.flag[j], error=err, label=label,
+                   refant=np.full(len(s), ref, np.int64))
+
+
+def _pair_receptors(s: "CalSamples", info) -> "CalSamples":
+    """The first receptor against the second (``read(receptor_pair=True)``)."""
+    if len(info.receptors) < 2:
+        raise ValueError("receptor_pair=: the table has one receptor")
+    key = lambda x: np.stack([x.antenna, x.spw, x.time_index, x.channel], 1)  # noqa: E731
+    a = s.where(s.receptor == 0)
+    b = s.where(s.receptor == 1)
+    j = _match(key(a), key(b))
+    keep = j >= 0
+    a = a.where(keep)
+    j = j[keep]
+    names = list(info.polarization or info.receptors)
+    pair = f"{names[0]}/{names[1]}"
+    # "Gain phase - W08" (refant=) becomes "Gain phase difference R/L - W08"
+    base, minus, ref = a.label.partition(" \u2212 ")
+    err = None
+    if s.quantity in RATIO:
+        with np.errstate(divide="ignore", invalid="ignore"):
+            y = a.y / b.y[j]
+            if a.error is not None and b.error is not None:
+                err = np.abs(y) * np.hypot(a.error / a.y, b.error[j] / b.y[j])
+        units = ""
+        label = f"{base} ratio {pair}{minus}{ref}"
+    else:
+        y = a.y - b.y[j]
+        if s.units == "rad":
+            y = _wrap(y)
+        if a.error is not None and b.error is not None:
+            err = np.hypot(a.error, b.error[j])
+        units = a.units
+        label = f"{base} difference {pair}{minus}{ref}"
+    return replace(a, y=y, flag=a.flag | b.flag[j], error=err, units=units, label=label,
+                   receptor=np.zeros(len(a), np.int64), receptors=(pair,))
+
+
+def _unwrap(s: "CalSamples", along: str) -> "CalSamples":
+    """Phase unwrapped along *along* (``read(unwrap=)``)."""
+    if len(s) == 0:
+        return s
+    x = s.time if along == "time" else s.frequency
+    other = s.channel if along == "time" else s.time_index
+    groups = np.stack([s.antenna, s.spw, s.receptor, other], 1)
+    _, inv = np.unique(groups, axis=0, return_inverse=True)
+    inv = inv.ravel()
+    y = s.y.copy()
+    for g in range(int(inv.max()) + 1):
+        idx = np.nonzero(inv == g)[0]
+        idx = idx[np.argsort(x[idx], kind="stable")]
+        good = ~s.flag[idx] & np.isfinite(s.y[idx])
+        if good.sum() < 2:
+            continue
+        gi = idx[good]
+        offset = np.unwrap(s.y[gi]) - s.y[gi]
+        y[gi] += offset
+        # a flagged solution moves with the unflagged one before it
+        # (the first unflagged one's, before any)
+        before = np.maximum(np.cumsum(good) - 1, 0)
+        bad = ~good
+        y[idx[bad]] += offset[before[bad]]
+    return replace(s, y=y)
 
 
 def _in_range(values: np.ndarray, rng: Range) -> np.ndarray:
@@ -444,7 +558,8 @@ class CalTableReader:
 
     def read(self, quantity: str, *, antenna: Names = None, spw: Names = None, field: Names = None,
              scan: Names = None, receptor: Names = None, time: Range = None, channel: Range = None,
-             frequency: Range = None, include_flagged: bool = True) -> CalSamples:
+             frequency: Range = None, include_flagged: bool = True, refant: Names = None,
+             receptor_pair: bool = False, unwrap: Optional[str] = None) -> CalSamples:
         """The solutions of a selection, as flat arrays.
 
         Parameters
@@ -467,7 +582,52 @@ class CalTableReader:
         include_flagged
             False leaves flagged solutions out; by default they are
             returned, with ``flag`` set.
+        refant
+            An antenna (name or number): each solution less that
+            antenna's at the same window, time, receptor and channel --
+            the table as if solved with it as the reference (LoSoTo's
+            ``refAnt``).  For :data:`REREFERENCED` quantities only.
+            Where it has no solution there is no entry; where it is
+            flagged the entry is.  Phase is wrapped to (-pi, pi].
+        receptor_pair
+            The first receptor against the second, one entry per pair:
+            their ratio for :data:`RATIO` quantities (amplitude, Tsys,
+            SNR), else their difference (phase wrapped).  ``receptors``
+            is then one name, "R/L" (the polarizations when known).
+        unwrap
+            "time" or "frequency": phase unwrapped along that axis, per
+            antenna, window, receptor and channel (or solution time),
+            over the unflagged solutions; a flagged one moves with the
+            one before it.  For phase only.
         """
+        s = self._read(quantity, antenna=antenna, spw=spw, field=field, scan=scan,
+                       receptor=receptor, time=time, channel=channel, frequency=frequency,
+                       include_flagged=include_flagged)
+        if refant is not None:
+            if s.quantity not in REREFERENCED:
+                raise ValueError(f"refant=: {s.quantity} does not depend on the reference "
+                                 f"antenna (only {', '.join(REREFERENCED)})")
+            ref = _pick(refant, self.info().antennas, "antenna")
+            if ref is None or len(ref) != 1:
+                raise ValueError(f"refant={refant!r}: one antenna")
+            rs = self._read(quantity, antenna=[int(ref[0])], spw=spw, field=field, scan=scan,
+                            receptor=receptor, time=time, channel=channel,
+                            frequency=frequency, include_flagged=True)
+            s = _rereference(s, rs, int(ref[0]))
+        if receptor_pair:
+            s = _pair_receptors(s, self.info())
+        if unwrap is not None:
+            if unwrap not in ("time", "frequency"):
+                raise ValueError(f"unwrap={unwrap!r}: 'time' or 'frequency'")
+            if s.units != "rad":
+                raise ValueError(f"unwrap=: {s.quantity} is not a phase")
+            s = _unwrap(s, unwrap)
+        return s
+
+    def _read(self, quantity: str, *, antenna: Names = None, spw: Names = None,
+              field: Names = None, scan: Names = None, receptor: Names = None,
+              time: Range = None, channel: Range = None, frequency: Range = None,
+              include_flagged: bool = True) -> CalSamples:
         q = self._quantity(quantity)
         sel = _Selection(antenna, spw, field, scan, receptor, time, channel, frequency)
         parts = []

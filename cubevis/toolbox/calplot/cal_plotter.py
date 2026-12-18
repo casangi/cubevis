@@ -126,7 +126,8 @@ const vals = {view: {short: q, full: q}, spw: ticked(spw_cbg), antenna: ticked(a
 # status_div, notify_div, probe (the grid's cursor readout), grid_layout (the
 # grid's area, shown when the panel is not),
 # panel_col, back_btn, start_panel (the first view is one plot), grid_bits
-# (the grid's own controls, shown with it).
+# (the grid's own controls, shown with it), phase_rb, ref_sel, pair_rb (the
+# phase and receptor options).
 _CALPLOT_JS = r"""
 window.__cvCalplot = window.__cvCalplot || {};
 if (window.__cvCalplot[uid]) return;
@@ -143,7 +144,10 @@ const C = {
         timer = setTimeout(() => {
             const my = ++gen;
             const msg = {view: view_rg.active, spw: [...spw_cbg.active], antennas: [...ant_cbg.active],
-                         show_flagged: flag_cb.active.includes(0), drill: C.drill};
+                         show_flagged: flag_cb.active.includes(0), drill: C.drill,
+                         refant: ref_sel.value === '' ? -1 : Number(ref_sel.value),
+                         pair: pair_rb.active === 1,
+                         phase: phase_rb.active === 1 ? 'unwrapped' : 'wrapped'};
             window.__cvCalBusy = true;
             probe.text = '\u00a0';                  // it described the cells as they were
             pipe.send(ids.select, msg, (resp) => {
@@ -270,6 +274,11 @@ class CalPlotter:
     antenna : the antennas shown: names or indices, as a list or "BR,FD";
         default all
     show_flagged : draw flagged solutions (gray crosses)
+    refant : show phase-like quantities (phase, delay, rate) relative to
+        this antenna (name or index), as if solved with it as the reference
+    receptor_pair : show the two receptors as one: their ratio (amplitude,
+        Tsys, SNR) or difference (phase, delay, ...)
+    unwrap : phase unwrapped along time (or frequency) instead of in ±180°
     theme : "dark" (default) or "light"
     gridrows, gridcols : the grid's shape; default about square for the
         table's antennas (at most 6 x 6; more antennas page)
@@ -280,7 +289,8 @@ class CalPlotter:
     def __init__(self, caltable: str, *, view=None, spw=None, antenna=None,
                  show_flagged: bool = False, theme: str = "dark",
                  gridrows: Optional[int] = None, gridcols: Optional[int] = None,
-                 owns_window: bool = True) -> None:
+                 owns_window: bool = True, refant=None, receptor_pair: bool = False,
+                 unwrap: bool = False) -> None:
         from cubevis.toolbox.visplot.data_format import check_caltable
         from .grid_source import CalGridSource, default_views
         from .reader import CalTableReader
@@ -299,9 +309,16 @@ class CalPlotter:
         self.shown = self.views[vi]
         self.drilled = False
         grid_view = self.shown if self.shown.layout == "grid" else None
+        ref = None
+        if refant is not None and refant != "":
+            ref = self._antenna_indices([refant])[0]
+        if receptor_pair and len(self.info.receptors) < 2:
+            raise ValueError(f"receptor_pair=True: {os.path.basename(self._path)} has one receptor")
         self.source = CalGridSource(self.reader, grid_view,
                                     spw=self._spw_ids(spw), antennas=self._antenna_indices(antenna),
-                                    show_flagged=show_flagged, theme=self._theme)
+                                    show_flagged=show_flagged, theme=self._theme, refant=ref,
+                                    receptor_pair=receptor_pair,
+                                    phase="unwrapped" if unwrap else "wrapped")
         rows, cols = _grid_shape(len(self.info.antennas))
         self._rows = int(gridrows or rows)
         self._cols = int(gridcols or cols)
@@ -380,9 +397,35 @@ class CalPlotter:
                  ants, f"spw {spw} of {nw}"]
         if s.show_flagged:
             parts.append("flagged shown")
+        opts = self._options_text()
+        if opts:
+            parts.append(opts)
         if self.drilled:
             parts.append("Esc: back to the grid")
         return " \u00b7 ".join(parts)
+
+    def _options(self) -> dict:
+        s = self.source
+        return dict(refant=s.refant, receptor_pair=s.receptor_pair, phase=s.phase)
+
+    def _options_text(self) -> str:
+        """The phase and receptor options in use, for the status line, with
+        a note where one does not apply to what is shown."""
+        from .grid_source import options_note, read_options
+        q = self.shown.quantity
+        got = read_options(self.info, self.shown, q, **self._options())
+        out = []
+        if "refant" in got:
+            out.append(f"relative to {self.info.antennas[got['refant']]}")
+        if "receptor_pair" in got:
+            names = list(self.info.polarization or self.info.receptors)
+            out.append(f"{names[0]}/{names[1]}")
+        if "unwrap" in got:
+            out.append("unwrapped")
+        note = options_note(self.info, self.shown, q, **self._options())
+        if note:
+            out.append(f"({html.escape(note)})")
+        return " \u00b7 ".join(out)
 
     def panels(self) -> list:
         """What the panel shows now (``panel_data`` dicts): the view's
@@ -393,7 +436,7 @@ class CalPlotter:
             import dataclasses
             v = dataclasses.replace(v, color_by="antenna")      # several ticked: tell them apart
         kw = dict(spw=self.source.spw, antennas=self.source.antennas,
-                  show_flagged=self.source.show_flagged, theme=self._theme)
+                  show_flagged=self.source.show_flagged, theme=self._theme, **self._options())
         out = [panel_data(self.reader, v, **kw)]
         if self.drilled and v.also:
             out.append(panel_data(self.reader, v, v.also, **kw))
@@ -402,7 +445,9 @@ class CalPlotter:
     def select(self, msg: dict) -> dict:
         """The browser's selection, applied: ``view`` (index), ``spw`` and
         ``antennas`` (positions in the Data drawer's lists; empty: all),
-        ``show_flagged``, ``drill`` (a cell was opened).  Returns
+        ``show_flagged``, ``drill`` (a cell was opened), ``refant`` (an
+        antenna's index, -1: as solved), ``pair`` (receptor ratio or
+        difference), ``phase`` ("wrapped", "unwrapped").  Returns
         ``{"status", "n", "mode", "panels"}``: the status text, the number
         of cells, ``"grid"`` or ``"panel"``, and for a panel what it shows
         (``panels()``); or ``{"error"}``."""
@@ -414,8 +459,14 @@ class CalPlotter:
             ants = [int(i) for i in (msg.get("antennas") or [])]
             self.shown = view
             self.drilled = bool(msg.get("drill"))
+            refant = msg.get("refant", ...)
+            if refant is not ...:
+                refant = int(refant)
+                refant = refant if 0 <= refant < len(self.info.antennas) else None
             self.source.set(view=view if view.layout == "grid" else None, spw=spw or None,
-                            antennas=sorted(ants) or None, show_flagged=msg.get("show_flagged"))
+                            antennas=sorted(ants) or None, show_flagged=msg.get("show_flagged"),
+                            refant=refant, receptor_pair=msg.get("pair"),
+                            phase=msg.get("phase"))
             panel = self.drilled or view.layout != "grid"
             out = {"n": len(self.source.labels()), "mode": "panel" if panel else "grid",
                    "panels": self.panels() if panel else []}
@@ -450,7 +501,7 @@ class CalPlotter:
             return
         from bokeh.layouts import column, row
         from bokeh.models import (Button, CheckboxGroup, CustomJS, Div, InlineStyleSheet,
-                                  RadioGroup, Toggle)
+                                  RadioButtonGroup, RadioGroup, Select, Toggle)
         from cubevis.bokeh import BokehInit
         from cubevis.bokeh.models import BokehAppContext
         from cubevis.bokeh.transport import CommMgr
@@ -611,6 +662,20 @@ class CalPlotter:
         flag_cb = CheckboxGroup(labels=["Show flagged solutions"],
                                 active=[0] if self.source.show_flagged else [],
                                 width=SIDEBAR_WIDTH, stylesheets=[dark])
+        # phase and receptors (C1d)
+        phase_rb = RadioButtonGroup(labels=["Wrapped \u00b1180\u00b0", "Unwrapped"],
+                                    active=1 if self.source.phase == "unwrapped" else 0,
+                                    width=SIDEBAR_WIDTH - 4, stylesheets=[dark])
+        ref_sel = Select(title="Relative to", value="" if self.source.refant is None
+                         else str(self.source.refant),
+                         options=[("", "the reference it was solved with")]
+                         + [(str(i), a) for i, a in enumerate(info.antennas)],
+                         width=SIDEBAR_WIDTH - 4, stylesheets=[dark])
+        rec = list(info.polarization or info.receptors)
+        pair_rb = RadioButtonGroup(
+            labels=["Each receptor", f"{rec[0]} / {rec[1]}" if len(rec) > 1 else "\u2014"],
+            active=1 if self.source.receptor_pair else 0, width=SIDEBAR_WIDTH - 4,
+            stylesheets=[dark], visible=len(rec) > 1)
         theme_btn = Toggle(label="\U0001f319 Dark" if self._theme == "light" else "\u2600 Light",
                            active=self._theme == "light", width=SIDEBAR_WIDTH - 4,
                            stylesheets=[dark], margin=(4, 0, 4, 0))
@@ -623,6 +688,10 @@ class CalPlotter:
             step_row((view_prev, view_next),
                      "the views of a " + html.escape(info.caltype or "") + " table"),
             view_rg, flag_cb,
+            section("Phase and receptors"), phase_rb, ref_sel, pair_rb,
+            muted("relative to: phase, delay and rate; "
+                  + (f"{rec[0]} / {rec[1]}: amplitude ratio, phase difference" if len(rec) > 1
+                     else "one receptor")),
             section("Grid"), row(*gw["shape"]), gw["color"], gw["save"],
             section("Theme"), theme_btn,
         ]
@@ -642,13 +711,15 @@ class CalPlotter:
                       status_div=area.status_div, notify_div=area.notify_div,
                       probe=gw["probe"], grid_layout=grid_area,
                       panel_col=self.panel.layout, back_btn=back_btn,
-                      grid_bits=[nav_row, readout],
+                      grid_bits=[nav_row, readout], phase_rb=phase_rb, ref_sel=ref_sel,
+                      pair_rb=pair_rb,
                       start_panel=start_panel),
             description="calplot selection")
         apply = _call(uid, "C.apply()")
         later = CustomJS(code=CHIPS_LATER_JS)
         for w, prop in ((view_rg, "active"), (spw_cbg, "active"), (ant_cbg, "active"),
-                        (flag_cb, "active")):
+                        (flag_cb, "active"), (phase_rb, "active"), (ref_sel, "value"),
+                        (pair_rb, "active")):
             w.js_on_change(prop, apply)
             w.js_on_change(prop, later)
         # the steppers' targets ride in their own args
@@ -691,7 +762,7 @@ class CalPlotter:
             description="calplot keys")
 
         # ---- Light / Dark ---------------------------------------------
-        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, theme_btn, all_btn, back_btn, drawers.pin,
+        themed = ([ant_cbg, spw_cbg, view_rg, flag_cb, phase_rb, ref_sel, pair_rb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
                    gw["save"]] + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])

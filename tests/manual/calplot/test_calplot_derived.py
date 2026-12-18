@@ -1,0 +1,238 @@
+"""calplot C1d1: quantities derived by ``CalTableReader.read`` -- relative
+to another antenna (``refant=``), the receptors' ratio or difference
+(``receptor_pair=``), phase unwrapped (``unwrap=``) -- and the grid and
+panel that show them.
+
+Synthetic tables with known gains (no CASA).  With CASA (casatasks) and
+``CALTABLES`` (``$CALTABLES/sim`` from ``make_caltables.py``): the C1d
+exit test, a phase taken relative to another antenna against the table
+``gaincal`` solves with that antenna as its reference.
+"""
+from __future__ import annotations
+
+import os
+import shutil
+import sys
+import warnings
+
+import numpy as np
+import pytest
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+sys.path.insert(0, os.path.abspath(os.path.join(HERE, "..", "..", "..")))
+pytest.importorskip("xarray")
+warnings.filterwarnings("ignore")
+
+from cubevis.toolbox.calplot.reader import CalTableReader                      # noqa: E402
+from cubevis.xarray.caltab import synthetic_caltab                             # noqa: E402
+
+CALTABLES = os.environ.get("CALTABLES")
+SIM = os.path.join(CALTABLES, "sim") if CALTABLES else ""
+
+
+def _gains(phase, amp=None, nant=3, ntime=20, flag=None):
+    """A G table whose gains are exp(i phase) (radians), phase shaped
+    (ntime, nant, 2)."""
+    tree = synthetic_caltab("G", nant=nant, ntime=ntime, nscan=1, nspw=1, flag_fraction=0.0)
+    node = tree["spw_0"]
+    g = node["CALPARAM_GAIN"].copy()
+    a = np.ones_like(phase) if amp is None else amp
+    g.values[0, :, :, 0, :] = (a * np.exp(1j * phase)).astype(np.complex64)
+    node["CALPARAM_GAIN"] = g
+    if flag is not None:
+        f = node["FLAG"].copy()
+        f.values[0, :, :, 0, :] = flag
+        node["FLAG"] = f
+    return CalTableReader.open(tree)
+
+
+def _at(s, ant, rec=0):
+    m = (s.antenna == ant) & (s.receptor == rec)
+    order = np.argsort(s.time[m])
+    return s.y[m][order], s.flag[m][order]
+
+
+# ---------------------------------------------------------------------- #
+# refant=                                                                  #
+# ---------------------------------------------------------------------- #
+
+def test_refant_is_the_difference_wrapped():
+    rng = np.random.default_rng(1)
+    ph = rng.uniform(-np.pi, np.pi, (20, 3, 2))
+    r = _gains(ph)
+    s = r.read("phase", refant=2)
+    for a in range(3):
+        y, _ = _at(s, a)
+        want = np.angle(np.exp(1j * (ph[:, a, 0] - ph[:, 2, 0])))
+        assert np.allclose(y, want, atol=1e-5)
+    assert np.all(_at(s, 2)[0] == 0) and s.label.endswith("\u2212 " + r.info().antennas[2])
+    assert np.all(s.refant == 2)
+    assert np.allclose(r.read("phase", refant=r.info().antennas[2]).y, s.y)
+
+
+def test_refant_flags_and_gaps():
+    ph = np.zeros((20, 3, 2))
+    flag = np.zeros((20, 3, 2), bool)
+    flag[5, 2, :] = True                                 # the reference flagged at time 5
+    tree_r = _gains(ph, flag=flag)
+    s = tree_r.read("phase", refant=2)
+    assert len(s) == 20 * 3 * 2 and s.flag[s.time == np.unique(s.time)[5]].all()
+    # no reference solution at a time: no entry there
+    tree = synthetic_caltab("G", nant=3, ntime=20, nscan=1, nspw=1)
+    row = tree["spw_0"]["SOURCE_ROW"].copy()
+    row[7, 2] = -1
+    tree["spw_0"]["SOURCE_ROW"] = row
+    r = CalTableReader.open(tree)
+    s = r.read("phase", refant=2)
+    t7 = np.unique(r.read("phase").time)[7]
+    assert not (s.time == t7).any() and len(s) == 19 * 3 * 2 - 0 * 2
+
+
+def test_refant_refused_for_amplitude():
+    r = _gains(np.zeros((20, 3, 2)))
+    with pytest.raises(ValueError, match="does not depend on the reference"):
+        r.read("amplitude", refant=0)
+    with pytest.raises(ValueError, match="no antenna"):
+        r.read("phase", refant="XX")
+
+
+def test_refant_fringe_delay():
+    r = CalTableReader.open(synthetic_caltab("Fringe", nant=4, seed=3))
+    s = r.read("delay")
+    t = r.read("delay", refant=1)
+    for a in range(4):
+        m0 = (s.antenna == a)
+        m1 = (s.antenna == 1)
+        # same windows, times and receptors in the same order
+        assert np.allclose(_at(t, a)[0], _at(s, a)[0] - _at(s, 1)[0])
+    assert t.units == s.units and t.label.endswith("\u2212 " + r.info().antennas[1])
+    del m0, m1
+
+
+# ---------------------------------------------------------------------- #
+# receptor_pair=                                                           #
+# ---------------------------------------------------------------------- #
+
+def test_receptor_ratio_and_difference():
+    rng = np.random.default_rng(2)
+    ph = rng.uniform(-np.pi, np.pi, (20, 3, 2))
+    amp = rng.uniform(0.5, 1.5, (20, 3, 2))
+    r = _gains(ph, amp)
+    a = r.read("amplitude", receptor_pair=True)
+    names = list(r.info().polarization or r.info().receptors)
+    assert a.receptors == (f"{names[0]}/{names[1]}",) and a.units == "" and len(a) == 60
+    assert np.allclose(_at(a, 1)[0], amp[:, 1, 0] / amp[:, 1, 1], rtol=1e-5)
+    p = r.read("phase", receptor_pair=True)
+    assert np.allclose(_at(p, 0)[0], np.angle(np.exp(1j * (ph[:, 0, 0] - ph[:, 0, 1]))),
+                       atol=1e-5)
+    assert "difference" in p.label and "ratio" in a.label
+    one = CalTableReader.open(synthetic_caltab("T", nant=3))
+    with pytest.raises(ValueError, match="one receptor"):
+        one.read("amplitude", receptor_pair=True)
+
+
+# ---------------------------------------------------------------------- #
+# unwrap=                                                                  #
+# ---------------------------------------------------------------------- #
+
+def test_unwrap_along_time():
+    ramp = np.linspace(0, 6 * np.pi, 20)                 # three turns
+    ph = np.repeat(ramp[:, None, None], 3, 1).repeat(2, 2)
+    flag = np.zeros((20, 3, 2), bool)
+    flag[9, 0, 0] = True
+    r = _gains(np.angle(np.exp(1j * ph)), flag=flag)
+    u = r.read("phase", unwrap="time")
+    y, f = _at(u, 1)
+    assert np.allclose(y - y[0], ramp - ramp[0], atol=1e-5)
+    y0, f0 = _at(u, 0)
+    assert f0[9] and np.allclose(y0[~f0] - y0[0], (ramp - ramp[0])[~f0], atol=1e-5)
+    with pytest.raises(ValueError, match="not a phase"):
+        r.read("amplitude", unwrap="time")
+
+
+# ---------------------------------------------------------------------- #
+# The grid and the panel use them                                          #
+# ---------------------------------------------------------------------- #
+
+def test_grid_and_panel_with_options():
+    from cubevis.toolbox.calplot.grid_source import CalGridSource, CalView
+    from cubevis.toolbox.calplot.panel import panel_data
+    rng = np.random.default_rng(4)
+    r = _gains(rng.uniform(-np.pi, np.pi, (20, 3, 2)), rng.uniform(0.5, 1.5, (20, 3, 2)))
+    src = CalGridSource(r, CalView("phase"))
+    assert src.set(refant=1) and src.samples.label.endswith("\u2212 " + r.info().antennas[1])
+    assert src.axis_names()[1].startswith("Gain phase \u2212")
+    assert src.set(receptor_pair=True) and src.labels_receptors() == [src.samples.receptors[0]]
+    assert src.set(phase="unwrapped")
+    src.set(view=CalView("amplitude"))                    # refant does not apply: not used
+    assert src.samples.receptors and "ratio" in src.samples.label
+    assert src.options_note() == ("relative to an antenna: phase-like quantities only; "
+                                  "unwrapped: phase only")
+    d = panel_data(r, CalView("amplitude"), receptor_pair=True)
+    assert [n for n, _ in d["legend"]] == [d["y_label"].split()[-1]] and d["n"] == 60
+    d = panel_data(r, CalView("phase"), refant=0, phase="unwrapped")
+    assert d["y_range"] != [-190.0, 190.0]
+
+
+# ---------------------------------------------------------------------- #
+# Against gaincal (the C1d exit test)                                      #
+# ---------------------------------------------------------------------- #
+
+@pytest.mark.skipif(not (SIM and os.path.isdir(os.path.join(SIM, "sim.ms"))),
+                    reason="set CALTABLES; $CALTABLES/sim from make_caltables.py")
+def test_refant_matches_gaincal(tmp_path):
+    ct = pytest.importorskip("casatasks")
+    ms = str(tmp_path / "sim.ms")
+    shutil.copytree(os.path.join(SIM, "sim.ms"), ms)
+    pre = [os.path.join(SIM, "sim.K"), os.path.join(SIM, "sim.B")]
+    tabs = {}
+    for ref in ("0", "3"):
+        tabs[ref] = str(tmp_path / f"ref{ref}.G")
+        ct.gaincal(vis=ms, caltable=tabs[ref], gaintype="G", calmode="ap", solint="2min",
+                   refant=ref, refantmode="strict", gaintable=pre)
+    a = CalTableReader.open(tabs["0"])
+    b = CalTableReader.open(tabs["3"])
+    ref = a.info().antennas[3]
+    moved = a.read("phase", refant=ref)
+    solved = b.read("phase")
+    key = lambda s: np.stack([s.antenna, s.spw, s.time_index, s.receptor], 1)    # noqa: E731
+    from cubevis.toolbox.calplot.reader import _match
+    j = _match(key(moved), key(solved))
+    ok = (j >= 0) & ~moved.flag
+    ok[ok] &= ~solved.flag[j[ok]]
+    assert ok.sum() > 0.9 * len(moved)
+    d = np.degrees(np.angle(np.exp(1j * (moved.y[ok] - solved.y[j[ok]]))))
+    # measured 2026-12-18: 0.00008 deg at most (W08 as the reference, 800 solutions)
+    assert np.abs(d).max() < 0.01, f"largest difference {np.abs(d).max():.3f} deg"
+
+
+# ---------------------------------------------------------------------- #
+# The window: arguments, selection, status                                 #
+# ---------------------------------------------------------------------- #
+
+def test_window_options(tmp_path):
+    pytest.importorskip("arcae")
+    pytest.importorskip("bokeh")
+    from cubevis.toolbox.calplot.cal_plotter import CalPlotter
+    from cubevis.xarray.caltab import write_caltab
+    g = str(tmp_path / "x.G")
+    write_caltab(synthetic_caltab("G", nant=5, seed=7), g)
+    p = CalPlotter(g, refant=2, receptor_pair=True, unwrap=True)
+    ants = list(p.info.antennas)
+    names = list(p.info.polarization or p.info.receptors)
+    assert p.source.refant == 2 and p.source.receptor_pair and p.source.phase == "unwrapped"
+    st = p.status_text()
+    assert f"relative to {ants[2]}" in st and f"{names[0]}/{names[1]}" in st and "unwrapped" in st
+    assert CalPlotter(g, refant=ants[3]).source.refant == 3
+    r = p.select({"view": 1, "refant": 2, "pair": True, "phase": "unwrapped"})   # amplitude
+    assert "phase-like quantities only" in r["status"] and "ratio" in p.source.samples.label
+    r = p.select({"view": 0, "refant": -1, "pair": False, "phase": "wrapped"})
+    assert p.source.refant is None and not p.source.receptor_pair and "relative" not in r["status"]
+    r = p.select({"view": 0, "antennas": [1], "drill": True, "refant": 1})
+    a, b = r["panels"]
+    assert all(y == 0 for y in a["pts"]["y"])                 # itself as the reference: 0
+    assert "\u2212" not in b["y_label"]                       # amplitude below: not relative
+    t = str(tmp_path / "x.T")
+    write_caltab(synthetic_caltab("T", nant=3), t)
+    with pytest.raises(ValueError, match="one receptor"):
+        CalPlotter(t, receptor_pair=True)

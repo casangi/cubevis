@@ -124,6 +124,51 @@ def default_views(info) -> list:
     return views
 
 
+PHASE_MODES = ("wrapped", "unwrapped")
+
+
+def read_options(info, view: "CalView", quantity: str, *, refant: Optional[int] = None,
+                 receptor_pair: bool = False, phase: str = "wrapped") -> dict:
+    """The ``CalTableReader.read`` arguments for the phase and receptor
+    options (C1d), keeping only those that apply to *quantity*:
+    ``refant`` to phase-like quantities, ``receptor_pair`` to a table
+    with two receptors, ``unwrap`` (from *phase*) to phase drawn against
+    time or frequency."""
+    from .reader import REREFERENCED
+    out: dict = {}
+    if refant is not None and quantity in REREFERENCED:
+        out["refant"] = int(refant)
+    if receptor_pair and len(info.receptors) >= 2:
+        out["receptor_pair"] = True
+    units = next((q.units for q in info.quantities if q.name == quantity), "")
+    if phase == "unwrapped" and units == "rad" and view.x in ("time", "frequency"):
+        out["unwrap"] = view.x
+    return out
+
+
+def options_note(info, view: "CalView", quantity: str, *, refant: Optional[int] = None,
+                 receptor_pair: bool = False, phase: str = "wrapped") -> str:
+    """Why an option chosen does not change what *quantity* shows, or ""."""
+    got = read_options(info, view, quantity, refant=refant, receptor_pair=receptor_pair,
+                       phase=phase)
+    notes = []
+    if refant is not None and "refant" not in got:
+        notes.append("relative to an antenna: phase-like quantities only")
+    if receptor_pair and "receptor_pair" not in got:
+        notes.append("receptor ratio: the table has one receptor")
+    if phase == "unwrapped" and "unwrap" not in got:
+        notes.append("unwrapped: phase only")
+    return "; ".join(notes)
+
+
+def receptor_names(s, info) -> list:
+    """The receptors of samples *s* by what they are: the polarizations
+    when known; a pair's one name ("R/L") after ``receptor_pair``."""
+    if tuple(s.receptors) != tuple(info.receptors):
+        return list(s.receptors)
+    return list(info.polarization or info.receptors)
+
+
 def grid_views(info) -> list:
     """The views of :func:`default_views` drawn as a grid (C1a's)."""
     return [v for v in default_views(info) if v.layout == "grid"]
@@ -204,12 +249,18 @@ class CalGridSource:
 
     def __init__(self, reader, view: Optional[CalView] = None, *, spw=None,
                  antennas: Optional[Sequence[int]] = None,
-                 show_flagged: bool = False, theme: str = "light", marker: float = 2.5) -> None:
+                 show_flagged: bool = False, theme: str = "light", marker: float = 2.5,
+                 refant: Optional[int] = None, receptor_pair: bool = False,
+                 phase: str = "wrapped") -> None:
         self.reader = reader
         self.info = reader.info()
         self.view = self._grid_view(view)
         self.spw = spw
         self.antennas = self._antenna_list(antennas)
+        #: the phase and receptor options (C1d): see ``read_options``
+        self.refant = None if refant is None else int(refant)
+        self.receptor_pair = bool(receptor_pair)
+        self.phase = phase if phase in PHASE_MODES else "wrapped"
         self.show_flagged = bool(show_flagged)
         self.theme = "dark" if theme == "dark" else "light"
         self.marker = float(marker)
@@ -238,7 +289,9 @@ class CalGridSource:
         return out
 
     def set(self, *, view: Optional[CalView] = None, spw=..., antennas=...,
-            show_flagged: Optional[bool] = None, theme: Optional[str] = None) -> bool:
+            show_flagged: Optional[bool] = None, theme: Optional[str] = None,
+            refant=..., receptor_pair: Optional[bool] = None,
+            phase: Optional[str] = None) -> bool:
         """Change what the cells show (calplot's selection and view).
         Arguments left out stay as they are; ``spw=None`` and
         ``antennas=None`` (or empty) mean all.  The solutions are read
@@ -260,6 +313,16 @@ class CalGridSource:
                 self.antennas, changed = ants, True
         if show_flagged is not None and bool(show_flagged) != self.show_flagged:
             self.show_flagged, reload = bool(show_flagged), True
+        if refant is not ...:
+            refant = None if refant is None or int(refant) < 0 else int(refant)
+            if refant != self.refant:
+                self.refant, reload = refant, True
+        if receptor_pair is not None and bool(receptor_pair) != self.receptor_pair:
+            self.receptor_pair, reload = bool(receptor_pair), True
+        if phase is not None:
+            phase = phase if phase in PHASE_MODES else "wrapped"
+            if phase != self.phase:
+                self.phase, reload = phase, True
         if theme is not None:
             theme = "dark" if theme == "dark" else "light"
             if theme != self.theme:
@@ -270,9 +333,21 @@ class CalGridSource:
 
     # ---- data -------------------------------------------------------------------------------
 
+    def _options(self) -> dict:
+        return dict(refant=self.refant, receptor_pair=self.receptor_pair, phase=self.phase)
+
+    def options_note(self) -> str:
+        """Why a phase or receptor option does not apply to the view, or ""."""
+        return options_note(self.info, self.view, self.view.quantity, **self._options())
+
+    def labels_receptors(self) -> list:
+        """The receptors as drawn (a pair's name after ``receptor_pair``)."""
+        return receptor_names(self.samples, self.info)
+
     def _load(self) -> None:
         v = self.view
-        s = self.reader.read(v.quantity, spw=self.spw)
+        s = self.reader.read(v.quantity, spw=self.spw,
+                             **read_options(self.info, v, v.quantity, **self._options()))
         self._units, conv = _display(v.quantity, s.units)
         self._label = s.label
         y = conv(s.y, s).astype(np.float64)
@@ -287,7 +362,7 @@ class CalGridSource:
             ids = [w.id for w in self.info.spws]
             self._key = np.array([ids.index(k) for k in keys], dtype=np.int64)
         else:
-            self._key, names = s.receptor, list(self.info.polarization or self.info.receptors)
+            self._key, names = s.receptor, receptor_names(s, self.info)
         self._categories = tuple(names)
         from ..gridplot.palettes import categorical_cmap
         pal = categorical_cmap(theme=self.theme, n=2 * max(1, len(names)))
@@ -303,7 +378,7 @@ class CalGridSource:
         if x.size == 0:
             return (0.0, 1.0, 0.0, 1.0)
         x0, x1 = float(np.nanmin(x)), float(np.nanmax(x))
-        if self._units == "deg" and self.view.quantity == "phase":
+        if self._units == "deg" and self.view.quantity == "phase" and self.phase != "unwrapped":
             y0, y1 = -180.0, 180.0
         else:
             lo, hi = y, y
@@ -466,7 +541,7 @@ class CalGridSource:
         if gap:
             return gap
         parts = [name, self._categories[int(self._key[k])] if self.view.color_by == "receptor"
-                 else f"{self.info.receptors[int(s.receptor[k])]}",
+                 else f"{receptor_names(s, self.info)[int(s.receptor[k])]}",
                  f"spw {int(s.spw[k])}"]
         if self.view.x == "time":
             import datetime

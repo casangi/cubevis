@@ -24,6 +24,10 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
                  (and the view's second quantity below it, if it has one);
                  Ant ▶ steps it there; Esc goes back to the grid, painted
     spw ▶        one window: the status line says which
+    options      the View drawer's phase options (C1d): relative to another
+                 antenna (the Y axis says so, or the status line says the
+                 view's quantity does not depend on it), then the
+                 receptors' ratio or difference; the cells painted
     drawer       the Data drawer opens from the rail
     light        Light / Dark: a light page, the cells drawn again; back
     console      no errors in the browser console
@@ -320,6 +324,39 @@ def check_table(table, a, check) -> None:
                 mark(); pg.keyboard.press("a"); wait_drawn()
             else:
                 check("spw \u25b6", True, "one window only")
+
+            # the phase options: another antenna as the reference, then the pair
+            from cubevis.toolbox.calplot.reader import REREFERENCED
+            mark()
+            pg.evaluate(f"""() => {{ const s = {MODELS}.find(m => m.type === 'Select'
+                && m.title === 'Relative to'); s.value = '1'; }}""")
+            wait_drawn()
+            st = status()
+            if gv.quantity in REREFERENCED:
+                ok = f"relative to {ants[1]}" in st and has_text("\u2212 " + ants[1])
+            else:
+                ok = "phase-like quantities only" in st
+            ok = ok and painted(ants[live[0]]) > 20
+            detail = st
+            if len(info.receptors) > 1:
+                mark()
+                pg.evaluate(f"""() => {{ const b = {MODELS}.find(m => m.type === 'RadioButtonGroup'
+                    && m.labels[0] === 'Each receptor'); b.active = 1; }}""")
+                wait_drawn()
+                st = status()
+                pair = "/".join(list(info.polarization or info.receptors)[:2])
+                ok = ok and pair in st and painted(ants[live[0]]) > 20
+                detail += f" | {st}"
+                pg.screenshot(path=os.path.join(out, "options.png"))
+                mark()
+                pg.evaluate(f"""() => {{ const b = {MODELS}.find(m => m.type === 'RadioButtonGroup'
+                    && m.labels[0] === 'Each receptor'); b.active = 0; }}""")
+                wait_drawn()
+            mark()
+            pg.evaluate(f"""() => {{ const s = {MODELS}.find(m => m.type === 'Select'
+                && m.title === 'Relative to'); s.value = ''; }}""")
+            wait_drawn()
+            check("options", ok and "relative to" not in status(), detail)
 
             pg.keyboard.press("d")
             pg.wait_for_timeout(400)

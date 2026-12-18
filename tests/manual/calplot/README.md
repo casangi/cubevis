@@ -12,6 +12,7 @@ rasterizer), and calplot's window (`CalPlotter`, the `calplot` task):
 | `test_calplot_reader.py` | `CalTableReader`: selection, quantities, evaluation, flags |
 | `test_cal_grid.py` | calplot C1a: `CalGridSource` and the reader's additions |
 | `test_calplot_window.py` | calplot C1b and C1c: `CalPlotter`'s arguments and selection, cal-table detection, the source's antenna subset; one plot (K by antenna), a cell opened, the panel's data (lines broken where there is no solution, flagged shown) |
+| `test_calplot_derived.py` | calplot C1d: phase relative to another antenna, the receptors' ratio or difference, unwrapped phase (`CalTableReader.read`), in the grid, the panel and the window; with CASA, a phase made relative to an antenna against `gaincal` solving with it as the reference |
 | `cal_grid_browser_check.py` | calplot C1a in Chromium (not pytest; see its docstring) |
 | `calplot_browser_check.py` | calplot's window in Chromium: stepping, keys, drawers, Light / Dark (C1b); one plot, a cell opened, stepped and closed (C1c) (not pytest) |
 

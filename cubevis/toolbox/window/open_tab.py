@@ -299,6 +299,7 @@ if (window.__cvSetBusy) window.__cvSetBusy(true);
 ctrl.send(ids['open_ms'], {path: path}, function (resp) {
     go_btn.disabled = false;
     if (window.__cvSetBusy) window.__cvSetBusy(false);
+    window.__cvOpenReply = resp || null;          // the last reply, for a check to read
     const ok = !!(resp && resp.status === 'ok');
     if (ok) { row.visible = false; path_input.value = ''; }
     // a folder: list it instead (the browser)
@@ -356,7 +357,10 @@ window.__cvOpenMsShow = function (ls) {
 };
 window.__cvOpenMsList = function (path) {
     dir_div.text = 'Listing\u2026';
+    // a folder on a remote kernel's host can take a while (2026-12-20)
+    if (window.__cvSetBusy) window.__cvSetBusy(true);
     ctrl.send(ids['open_ms_list'], {path: path}, function (resp) {
+        if (window.__cvSetBusy) window.__cvSetBusy(false);
         if (!resp || resp.status !== 'ok') {
             dir_div.text = '\u26a0 ' + esc((resp && resp.message) || 'no reply');
             return;

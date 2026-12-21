@@ -19,7 +19,7 @@ rasterizer), and calplot's window (`CalPlotter`, the `calplot` task):
 | `test_calplot_remote.py` | calplot C1e3: the table read on a kernel (`python3` on this computer; `CUBEVIS_TEST_KERNEL`): the wire, the remote reader against the local one, errors, the same PNG pages local and remote |
 | `test_calplot_open.py` | calplot C1e4: Open… between calplot and visplot: both kinds listed, another table in calplot and an MS in visplot in a new tab of the same group, visplot's Open MS… opening a table in calplot, and remotely the same kernel for both (`MS=`, else a tiny MS made with xradio) |
 | `cal_grid_browser_check.py` | calplot C1a in Chromium (not pytest; see its docstring) |
-| `calplot_browser_check.py` | calplot's window in Chromium: stepping, keys, drawers, Light / Dark (C1b); one plot, a cell opened, stepped and closed (C1c); badges and worst first (C1d); hover help, ? and the Help button opening the documentation; Save PNG… and `plotfile=` the same pixels, Save my defaults… (C1e); Open… another table and an MS in new tabs (C1e4); with `--kernel`, the tables read on a kernel, its Save PNG… against a local `plotfile=` (C1e3) (not pytest) |
+| `calplot_browser_check.py` | calplot's window in Chromium: stepping, keys, drawers, Light / Dark (C1b); one plot, a cell opened, stepped and closed (C1c); badges and worst first (C1d); hover help, ? and the Help button opening the documentation; Save PNG… and `plotfile=` the same pixels, Save my defaults… (C1e); Open… another table and an MS in new tabs (C1e4); the busy indicator up for each request and gone after (2026-12-20); with `--kernel`, the tables read on a kernel, its Save PNG… against a local `plotfile=` (C1e3) (not pytest) |
 
 Most of it runs on synthetic tables, with no data and no CASA.
 

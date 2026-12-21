@@ -154,10 +154,12 @@ const C = {
                          time_axis: axis_rb.active === 1 ? 'index' : 'clock'};
             window.__cvCalBusy = true;
             probe.text = '\u00a0';                  // it described the cells as they were
+            window.__cvSetBusy(true);                 // one per request, released below
             pipe.send(ids.select, msg, (resp) => {
-                if (my !== gen) return;               // a newer selection is on its way
+                if (my !== gen) { window.__cvSetBusy(false); return; }   // a newer one is out
                 window.__cvCalBusy = false;
                 if (!resp || resp.error) {
+                    window.__cvSetBusy(false);
                     notify_div.text = (resp && resp.error) || 'no answer';
                     return;
                 }
@@ -182,6 +184,9 @@ const C = {
                         else g.reload('drawing', resp.n);
                     }
                 }
+                // busy until the grid has drawn the page this reply asked for
+                if (resp.mode !== 'panel' && g) window.__cvCalUntilDrawn(g);
+                else window.__cvSetBusy(false);
                 if (window.__cvStepSummary) window.__cvStepSummary();
             });
         }, 40);
@@ -251,7 +256,9 @@ const msg = {pattern: (path_input.value || '').trim(),
              viewport: st.viewport || null, common: st.common !== false};
 go.disabled = true;
 if (notify_div) notify_div.text = 'Writing PNG\u2026';
+window.__cvSetBusy(true);
 pipe.send(ids.save_png, msg, (resp) => {
+    window.__cvSetBusy(false);
     go.disabled = false;
     const ok = !!(resp && resp.status === 'ok');
     if (ok) row.visible = false;
@@ -267,8 +274,10 @@ pipe.send(ids.save_png, msg, (resp) => {
 # png_input, notify_div.
 _SAVE_PREFS_JS = """
 row.visible = false;
+window.__cvSetBusy(true);
 pipe.send(ids.save_prefs, {path: (path_input.value || '').trim() || null,
                            png: (png_input.value || '').trim() || null}, (resp) => {
+    window.__cvSetBusy(false);
     if (resp && resp.status === 'ok' && resp.path) path_input.value = resp.path;
     window.__cvCalPrefs = resp || null;
     if (notify_div) notify_div.text = (resp && resp.status === 'ok' ? '\u2713 ' : '\u26a0 ')
@@ -281,6 +290,32 @@ pipe.send(ids.save_prefs, {path: (path_input.value || '').trim() || null,
 #: Open… opens on another (C1e4; the view's number means another view in a
 #: table of another type, antennas and windows another table's)
 CAL_DATA_ARGUMENTS = frozenset(("caltable", "view", "spw", "antenna", "refant"))
+
+
+# window.__cvCalUntilDrawn(g): the busy indicator taken down once grid *g*
+# has drawn what it was just asked for (its page fetch follows a reply from
+# Python, as GridView.reload starts it); one __cvSetBusy(false), the release
+# of the request whose reply asked for the drawing.  A grid that never
+# starts loading (nothing to fetch) releases at once; the watchdog of
+# __cvSetBusy is the last resort.
+_UNTIL_DRAWN_JS = """
+window.__cvCalUntilDrawn = window.__cvCalUntilDrawn || function(g) {
+    const t0 = Date.now();
+    let seen = false;
+    const tick = () => {
+        let loading = false;
+        try { loading = !!g.state().loading; } catch (e) {}
+        if (loading) seen = true;
+        const waited = Date.now() - t0;
+        if ((!loading && (seen || waited > 300)) || waited > 120000) {
+            window.__cvSetBusy(false);
+            return;
+        }
+        setTimeout(tick, 60);
+    };
+    setTimeout(tick, 60);
+};
+"""
 
 
 def _call(uid: str, code: str):
@@ -784,6 +819,10 @@ class CalPlotter:
         self._pipe.register(ids["save_prefs"], self._handle_save_prefs)
 
         ac.add_init_script(code=wpage.PAGE_BACKGROUND_JS, description="dark page background")
+        # the busy indicator (window.__cvSetBusy, visplot's): up while a
+        # request to Python is out, defined before anything can send one
+        from cubevis.toolbox.window.busy import BUSY_JS
+        ac.add_init_script(code=BUSY_JS + _UNTIL_DRAWN_JS, description="busy cursor")
 
         dark = InlineStyleSheet(css=wtheme.DARK_WIDGET_CSS)
         icon = InlineStyleSheet(css=ICON_BTN_CSS)
@@ -1172,12 +1211,14 @@ _step('grid', () => {
     grid_layout.styles = Object.assign({}, grid_layout.styles,
                                        {'background-color': light ? '#ffffff' : '#1e1e1e'});
 });
+window.__cvSetBusy(true);
 pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
     const g = (window.__cvGrid || {})[grid_key];
     const C = (window.__cvCalplot || {})[uid];
-    if (!resp || resp.status !== 'ok') return;
-    if (C && C.mode === 'panel') C.apply();          // its colors come from Python
-    else if (g) g.redraw();
+    if (!resp || resp.status !== 'ok') { window.__cvSetBusy(false); return; }
+    if (C && C.mode === 'panel') { window.__cvSetBusy(false); C.apply(); }   // busy of its own
+    else if (g) { g.redraw(); window.__cvCalUntilDrawn(g); }
+    else window.__cvSetBusy(false);
 });
 """)))
         # the page as it starts: the path, and a light start restyled once

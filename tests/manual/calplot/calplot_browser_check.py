@@ -127,6 +127,13 @@ def check_table(table, a, check) -> None:
             errs = []
             pg.on("console", lambda m: errs.append(m.text[:200]) if m.type == "error" else None)
             pg.on("pageerror", lambda e: errs.append(str(e)[:200]))
+            # the busy indicator's comings and goings, from the start (2026-12-20)
+            pg.add_init_script("""
+                window.__busyLog = [];
+                new MutationObserver((ms) => { for (const m of ms) {
+                    for (const n of m.addedNodes) if (n.id === '__cv_busy_overlay') window.__busyLog.push('up');
+                    for (const n of m.removedNodes) if (n.id === '__cv_busy_overlay') window.__busyLog.push('down');
+                } }).observe(document, {childList: true, subtree: true});""")
             pg.goto(url)
             pg.wait_for_function("window.__cvGrid && Object.keys(window.__cvGrid).length > 0 "
                                  "&& window.__cvCalplot", timeout=60000)
@@ -171,8 +178,16 @@ def check_table(table, a, check) -> None:
                     return {{x: r.left, y: r.top, width: r.width, height: r.height}}; }}""", label)
                 from io import BytesIO
                 from PIL import Image
-                im = Image.open(BytesIO(pg.screenshot(clip=box))).convert("RGB")
-                return len(im.getcolors(1 << 20) or [])
+                # a while: a cell being drawn again (a busy server: tabs that
+                # Open… opened run beside this one) is blank for a moment
+                n = 0
+                for _ in range(20):
+                    im = Image.open(BytesIO(pg.screenshot(clip=box))).convert("RGB")
+                    n = len(im.getcolors(1 << 20) or [])
+                    if n > 20:
+                        break
+                    pg.wait_for_timeout(250)
+                return n
 
             def set_view(i):
                 pg.evaluate(f"""(i) => {{ const g = {MODELS}.find(m => m.type === 'RadioGroup');
@@ -183,6 +198,9 @@ def check_table(table, a, check) -> None:
                     f"(() => {MODELS}.filter(m => m.type === 'Div')"
                     ".some(d => d.text.startsWith('drawn in')))()", timeout=60000)
                 pg.wait_for_timeout(300)
+                # and the busy indicator down: until then it takes the clicks
+                pg.wait_for_function("!document.getElementById('__cv_busy_overlay')",
+                                     timeout=60000)
 
             def titles():
                 return pg.evaluate(f"""() => {{
@@ -399,6 +417,9 @@ def check_table(table, a, check) -> None:
             # (calplot(plotfile=...)) at the cell size the browser measured:
             # the same pixels, badges, outlines, order and heading included
             def click_model(find_js):
+                # as a person would: not while the busy indicator is up
+                pg.wait_for_function("!document.getElementById('__cv_busy_overlay')",
+                                     timeout=120000)
                 box = pg.evaluate(f"""() => {{ const m = {MODELS}.find({find_js});
                     const v = Bokeh.index.find_one_by_id(m.id);
                     v.el.scrollIntoView({{block: 'center'}});
@@ -469,6 +490,7 @@ def check_table(table, a, check) -> None:
             pg.wait_for_timeout(400)
             if os.path.exists(url_file):
                 os.unlink(url_file)
+            pg.evaluate("() => { window.__cvOpenReply = undefined; }")
             click_model("m => m.type === 'Button' && m.label === 'Open\u2026'")
             pg.wait_for_function(f"""() => {{ const l = {MODELS}.find(m => m.type === 'MultiSelect');
                 return l && l.options.length > 0; }}""", timeout=60000)
@@ -483,12 +505,16 @@ def check_table(table, a, check) -> None:
                 pg.evaluate(f"""(p) => {{ {MODELS}.find(m => m.type === 'TextInput'
                     && m.title === 'Open in a new tab').value = p; }}""", target)
                 click_model("m => m.type === 'Button' && (m.tags || []).includes('calplot-open')")
+                pg.wait_for_timeout(150)
+                pg.screenshot(path=os.path.join(out, "opening.png"))      # busy, while it opens
                 t0 = time.time()
                 while not os.path.exists(url_file) and time.time() - t0 < 120:
                     time.sleep(0.2)
                 new_url = open(url_file).read().strip() if os.path.exists(url_file) else ""
-                note = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
-                    && (m.text || '').includes('Opened ')); return d ? d.text : ''; }}""")
+                # the reply as the page had it (the line under the plots may
+                # show a hover's text by now)
+                pg.wait_for_function("window.__cvOpenReply !== undefined", timeout=180000)
+                note = (pg.evaluate("() => window.__cvOpenReply") or {}).get("message", "")
                 new_status, painted_new = "", 0
                 if new_url and new_url != url:
                     pg2 = ctx.new_page()
@@ -514,6 +540,7 @@ def check_table(table, a, check) -> None:
                 if ms_paths:
                     # a measurement set: visplot, in a new tab
                     os.unlink(url_file)
+                    pg.evaluate("() => { window.__cvOpenReply = undefined; }")
                     pg.evaluate("() => { window.__cvOpenMsDir = undefined; }")
                     pg.evaluate(f"""(p) => {{ {MODELS}.find(m => m.type === 'TextInput'
                         && m.title === 'Open in a new tab').value = p; }}""", ms_paths[0])
@@ -529,8 +556,8 @@ def check_table(table, a, check) -> None:
                     while not os.path.exists(url_file) and time.time() - t0 < 180:
                         time.sleep(0.3)
                     vurl = open(url_file).read().strip() if os.path.exists(url_file) else ""
-                    vnote = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
-                        && (m.text || '').includes('Opened ')); return d ? d.text : ''; }}""")
+                    pg.wait_for_function("window.__cvOpenReply !== undefined", timeout=180000)
+                    vnote = (pg.evaluate("() => window.__cvOpenReply") or {}).get("message", "")
                     vcolors = 0
                     if vurl:
                         pg3 = ctx.new_page()
@@ -643,6 +670,17 @@ def check_table(table, a, check) -> None:
             wait_drawn()
             bg2 = pg.evaluate("() => getComputedStyle(document.body).backgroundColor")
             check("light", ok_light and bg2 != bg, f"light {bg}, dark again {bg2}")
+            # the busy indicator: up for the requests to Python (views,
+            # selections, options, theme, saving, Open…), and down again
+            # with nothing left counted -- never stuck over the window
+            pg.wait_for_timeout(600)
+            blog = pg.evaluate("() => window.__busyLog")
+            left = pg.evaluate("() => [window.__cvBusyN || 0, "
+                               "!!document.getElementById('__cv_busy_overlay')]")
+            ups = blog.count("up")
+            check("busy", ups >= 5 and blog.count("down") == ups and left == [0, False],
+                  f"up {ups} times, down {blog.count('down')}; now count {left[0]}, "
+                  f"overlay {'up' if left[1] else 'gone'}")
             check("console", not errs, "; ".join(errs[:3]))
             b.close()
     finally:

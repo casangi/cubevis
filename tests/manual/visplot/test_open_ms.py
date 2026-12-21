@@ -358,3 +358,38 @@ def test_sibling_of_a_closed_connection_is_refused():
     a._closed = True
     with pytest.raises(RuntimeError, match="closed"):
         a.sibling({"path": "/b.ms"})
+
+
+def test_sibling_as_another_application(monkeypatch):
+    """calplot C1e4: a sibling may be another application's object on the
+    same kernel -- its class, register function, wire types and call
+    settings (``as_app``); the first keeps its own."""
+    from cubevis.remote import RemoteObjectConnection
+    a = _conn()
+    a._class_name = "VisplotRemoteBackend"
+    a._context_config = {"register_function": "visplot:register", "wire_types": ["vw"]}
+    a._data_methods = frozenset({"query_raster"})
+    configs = []
+
+    async def create_context(config=None, timeout=None):
+        configs.append(config)
+        return _Ctx(9)
+    monkeypatch.setattr(a._link, "create_context", create_context)
+
+    async def acreate(self):
+        return f"{self._class_name}:{self._kwargs['path']}"
+    monkeypatch.setattr(RemoteObjectConnection, "_acreate_object", acreate)
+    b = a.sibling({"path": "/t.G"}, data="/t.G",
+                  as_app=dict(class_name="CalplotRemoteBackend",
+                              register_function="calplot:register", wire_types=[],
+                              app="calplot", data_methods={"read"}, call_timeout=30.0))
+    assert b._handle == "CalplotRemoteBackend:/t.G" and b._app == "calplot"
+    assert configs == [{"register_function": "calplot:register", "wire_types": []}]
+    assert b._data_methods == frozenset({"read"}) and b._call_timeout == 30.0
+    assert b._km is a._km
+    # the first one's are unchanged
+    assert a._class_name == "VisplotRemoteBackend" and a._app == "visplot"
+    assert a._context_config == {"register_function": "visplot:register", "wire_types": ["vw"]}
+    assert a._data_methods == frozenset({"query_raster"})
+    with pytest.raises(TypeError, match="no setting colour"):
+        a.sibling({"path": "/u.G"}, as_app={"colour": 1})

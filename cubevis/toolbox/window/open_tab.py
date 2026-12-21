@@ -34,6 +34,11 @@ Shared with calplot (M0d, 2026-12-18): ``list_dir`` lists what an
 application opens (``want=``: measurement sets for visplot, calibration
 tables for calplot, kind ``"caltable"``), and ``sibling_arguments`` drops
 the application's own data arguments (``data_arguments=``, ``path_arg=``).
+Since C1e4 the same day both applications' Open rows list both kinds
+(:data:`OPENABLE`) and open each in its own application
+(:data:`APP_FOR_KIND`), in the same group of tabs and, remotely, on the
+same kernel; the row's page side (:data:`OPEN_JS`, :data:`BROWSER_JS`,
+:data:`PICK_JS`) and :func:`show_in_new_tab` are here.
 
 Remote sessions (``kernel_name=``): the new plotter uses the first one's
 kernel, with a new worker of its own (``RemoteObjectConnection.sibling``),
@@ -191,9 +196,37 @@ def remote_list_code(path: str, want=("msv2", "msv4")) -> str:
             + f"\n_result = list_dir({str(path)!r}, want={tuple(want)!r})\n")
 
 
+async def show_in_new_tab(group: "WindowGroup", other, path: str,
+                          what: str = "a new tab") -> dict:
+    """Show *other* (a plotter built off the loop: visplot's or calplot's)
+    in a browser tab of its own and serve it as one of *group*'s tabs.
+    Returns the page's reply (``{status, message}``)."""
+    from uuid import uuid4
+    from cubevis import exe
+    loop = asyncio.get_running_loop()
+    try:
+        app_context, _task = other(exe.Context(exe.Mode.SYNC), uuid4())
+        # writes the page and opens the browser on it (webbrowser): off
+        # the loop too, a browser start can take a moment
+        await loop.run_in_executor(None, app_context.show)
+    except Exception as exc:                                # noqa: BLE001 -- said on the page
+        log.warning("showing %r failed", path, exc_info=True)
+        try:
+            other.close()
+        except Exception:                                   # noqa: BLE001
+            pass
+        return {"status": "error", "message": f"Could not show {path}: {exc}"}
+    group.start(other)
+    return {"status": "ok", "message": f"Opened {os.path.basename(path)} in {what}"}
+
+
 class WindowGroup:
-    """The plotters one ``visplot(...)`` call has shown, each in its own
-    tab, on one event loop.
+    """The plotters one ``visplot(...)`` (or ``calplot(...)``) call has
+    shown, each in its own tab, on one event loop -- since calplot C1e4,
+    either application's: a calibration table opened from visplot is a
+    calplot in the same group, and a measurement set from calplot a visplot.
+    A plotter in it has ``_task_server()``, ``_source_path``, ``_closed``
+    and ``close()``.
 
     ``root`` is the first plotter: its task server is what
     ``exe.Context.execute`` runs, so it is the one that must not return
@@ -239,3 +272,105 @@ class WindowGroup:
             log.info("%d other tab(s) still open; waiting for them",
                      len(pending))
             await asyncio.wait(pending)
+
+
+# ---------------------------------------------------------------------- #
+# The Open row's page side (moved from visibility_plotter, calplot C1e4)   #
+# ---------------------------------------------------------------------- #
+
+#: what the Open rows list and open: measurement sets (visplot) and
+#: calibration tables (calplot), each opened in its own application
+OPENABLE = ("msv2", "msv4", "caltable")
+#: the application that opens a kind of data
+APP_FOR_KIND = {"msv2": "visplot", "msv4": "visplot", "caltable": "calplot"}
+
+#: CustomJS of the Open button (and Enter in the path field): send the path;
+#: a folder lists instead.  Args: ctrl, ids (open_ms), notify_div, row,
+#: path_input, go_btn.
+OPEN_JS = """
+const path = (path_input.value || '').trim();
+if (!path) {
+    if (notify_div) notify_div.text = '\u26a0 Give the path of a measurement set or a calibration table';
+    return;
+}
+go_btn.disabled = true;
+if (notify_div) notify_div.text = 'Opening ' + path + ' in a new tab\u2026';
+if (window.__cvSetBusy) window.__cvSetBusy(true);
+ctrl.send(ids['open_ms'], {path: path}, function (resp) {
+    go_btn.disabled = false;
+    if (window.__cvSetBusy) window.__cvSetBusy(false);
+    const ok = !!(resp && resp.status === 'ok');
+    if (ok) { row.visible = false; path_input.value = ''; }
+    // a folder: list it instead (the browser)
+    if (resp && resp.status === 'browse' && window.__cvOpenMsShow) {
+        window.__cvOpenMsShow(resp.listing);
+        if (notify_div) notify_div.text = '';
+        return;
+    }
+    if (!notify_div) return;
+    if (!resp) { notify_div.text = '\u26a0 Not opened: no reply'; return; }
+    notify_div.text = (ok ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
+});
+"""
+
+# The Open browser (Darrell, 2026-12-09): window.__cvOpenMsList(path) asks
+# Python for a folder's listing (null: where this plotter's data are) and
+# window.__cvOpenMsShow(listing) puts it in the list.  An option's value is
+# "<kind>|<path>": a folder (or "up") lists that folder, data (an MS, a
+# calibration table, C1e4) fill the path.  An init script; args: ctrl, ids
+# (open_ms_list), list, dir_div, path_input, go, go_btn.
+BROWSER_JS = """
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+window.__cvOpenMsShow = function (ls) {
+    if (!ls) return;
+    window.__cvOpenMsDir = ls.path;
+    let head = '<b>' + esc(ls.path) + '</b>';
+    if (ls.error) head += '<br>\u26a0 ' + esc(ls.error);
+    else if (!ls.entries.length) head += '<br>(no measurement sets, calibration tables or folders)';
+    if (ls.truncated) head += '<br>(the first ' + ls.entries.length + ' only)';
+    dir_div.text = head;
+    const opts = [];
+    if (ls.parent) opts.push(['dir|' + ls.parent, '\u2191 ..']);
+    for (const e of ls.entries) {
+        const name = e[0], kind = e[1], path = e[2];
+        if (kind === 'msv2' || kind === 'msv4')
+            opts.push([kind + '|' + path, '\u25c6 ' + name + '  (' + (kind === 'msv2' ? 'MSv2' : 'MSv4') + ')']);
+        else if (kind === 'caltable')
+            opts.push([kind + '|' + path, '\u25c7 ' + name + '  (cal table)']);
+        else opts.push(['dir|' + path, '\U0001F4C1 ' + name + '/']);
+    }
+    list.value = [];
+    list.options = opts;
+    // a double click on an MS opens it (once the list's view exists)
+    const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
+    const lv = index && index.find_one ? index.find_one(list) : null;
+    const el = lv ? (lv.input_el || null) : null;
+    if (el && !el.__cvDbl) {
+        el.__cvDbl = true;
+        el.addEventListener('dblclick', function () {
+            const v = (list.value || [])[0] || '';
+            const m = /^(msv[24]|caltable)[|]/.exec(v);
+            if (m) { path_input.value = v.slice(m[0].length); go.execute(go_btn); }
+        });
+    }
+};
+window.__cvOpenMsList = function (path) {
+    dir_div.text = 'Listing\u2026';
+    ctrl.send(ids['open_ms_list'], {path: path}, function (resp) {
+        if (!resp || resp.status !== 'ok') {
+            dir_div.text = '\u26a0 ' + esc((resp && resp.message) || 'no reply');
+            return;
+        }
+        window.__cvOpenMsShow(resp.listing);
+    });
+};
+"""
+
+#: the list's value: a folder lists it, data fill the path.  Args: path_input.
+PICK_JS = """
+const v = (cb_obj.value || [])[0];
+if (!v) return;
+const i = v.indexOf('|'), kind = v.slice(0, i), path = v.slice(i + 1);
+if (kind === 'msv2' || kind === 'msv4' || kind === 'caltable') path_input.value = path;
+else if (window.__cvOpenMsList) window.__cvOpenMsList(path);
+"""

@@ -298,7 +298,9 @@ class RemoteReductionContext(ReductionContext):
         """*share_with*: another ``RemoteReductionContext`` whose kernel this
         one uses, with a worker of its own ("Open MS...", issue #49): no new
         kernel or connection; the kernel is shut down when the last context
-        using it closes (``RemoteObjectConnection.sibling``)."""
+        using it closes (``RemoteObjectConnection.sibling``).  Since calplot
+        C1e4, anything with a ``connection`` (calplot's remote reader): the
+        worker is visplot's whatever the other connection's was."""
         if backend_kind not in ("msv2", "msv4", "auto"):
             raise ValueError(
                 f"backend_kind must be 'msv2', 'msv4' or 'auto'; got {backend_kind!r}"
@@ -330,7 +332,8 @@ class RemoteReductionContext(ReductionContext):
         log.info("RemoteReductionContext: path=%r, backend_kind=%r", path, backend_kind)
         if share_with is not None:
             self._conn = share_with.connection.sibling(
-                {"path": path, "backend_kind": backend_kind}, data=path)
+                {"path": path, "backend_kind": backend_kind}, data=path,
+                as_app=self._as_app(register_function))
         else:
             self._conn = self._connect(kernel_name, path, backend_kind, register_function,
                                        worker_target_name, open_timeout,
@@ -351,6 +354,15 @@ class RemoteReductionContext(ReductionContext):
         except BaseException:
             self._conn.close()
             raise
+
+    def _as_app(self, register_function) -> dict:
+        """visplot's worker and call settings, for a worker on a kernel
+        another application connected to (``sibling(as_app=...)``)."""
+        return dict(class_name=_BACKEND_CLASS_NAME, register_function=register_function,
+                    wire_types=["cubevis.toolbox.visplot._wire_types"], app="visplot",
+                    call_timeout=self._call_timeout, data_methods=DATA_METHODS,
+                    data_timeout=self._data_call_timeout, restart_worker=True,
+                    restart_hint=RESTART_HINT, repeatable_methods=REPEATABLE_METHODS)
 
     def _connect(self, kernel_name, path, backend_kind, register_function,
                  worker_target_name, open_timeout, create_context_timeout):

@@ -705,7 +705,14 @@ class RemoteObjectConnection:
             self._kwargs = old
             raise
 
-    def sibling(self, kwargs: Dict[str, Any], *, data: Optional[str] = None) -> "RemoteObjectConnection":
+    #: what ``sibling(as_app=...)`` may change: another application's object
+    #: on the same kernel (calplot C1e4: calplot opens visplot, and back)
+    AS_APP = ("class_name", "register_function", "wire_types", "app", "call_timeout",
+              "data_methods", "data_timeout", "restart_worker", "restart_hint",
+              "repeatable_methods")
+
+    def sibling(self, kwargs: Dict[str, Any], *, data: Optional[str] = None,
+                as_app: Optional[Dict[str, Any]] = None) -> "RemoteObjectConnection":
         '''Another object (``class_name(**kwargs)``) on this connection's
         kernel, in a worker of its own (a new execution context): no new
         kernel, ssh tunnel or link ("Open MS...", visplot issue #49; on
@@ -715,7 +722,13 @@ class RemoteObjectConnection:
         is shut down by the ``close()`` of the last one open.
 
         The link has one comm, so a long call from one waits for the other's
-        (transport review RK-2).'''
+        (transport review RK-2).
+
+        *as_app* (calplot C1e4, 2026-12-18): the new object is another
+        application's -- its ``class_name``, ``register_function`` and
+        ``wire_types`` (the new worker registers those), ``app`` and call
+        settings (:data:`AS_APP`, as the constructor takes them).  Default:
+        this connection's.'''
         if self._closed:
             raise RuntimeError(f"{self._app}: the remote session is closed")
         shared = self.__dict__.get("_shared")
@@ -725,6 +738,32 @@ class RemoteObjectConnection:
         sib.__dict__.update(self.__dict__)
         sib._kwargs = dict(kwargs)
         sib._data = data if data is not None else self._data
+        if as_app:
+            unknown = sorted(set(as_app) - set(self.AS_APP))
+            if unknown:
+                raise TypeError(f"sibling(as_app=...): no setting {', '.join(unknown)}")
+            a = dict(as_app)
+            for key in ("class_name", "app", "restart_worker"):
+                if key in a:
+                    setattr(sib, "_" + key, a[key])
+            if "restart_hint" in a:
+                sib._restart_hint = a["restart_hint"] or "the next call starts a new one"
+            if "call_timeout" in a:
+                sib._call_timeout = (DEFAULT_CALL_TIMEOUT if a["call_timeout"] is None
+                                     else a["call_timeout"])
+            if "data_methods" in a:
+                sib._data_methods = frozenset(a["data_methods"])
+            if "data_timeout" in a:
+                sib._data_timeout = (a["data_timeout"] if a["data_timeout"] is not None
+                                     else sib._call_timeout)
+            if "repeatable_methods" in a:
+                sib._repeatable = frozenset(a["repeatable_methods"])
+            if "register_function" in a or "wire_types" in a:
+                sib._context_config = {
+                    "register_function": a.get("register_function",
+                                               self._context_config["register_function"]),
+                    "wire_types": list(a.get("wire_types",
+                                             self._context_config["wire_types"]))}
         sib._listeners = []
         sib._worker_dead = False
         sib._closed = False
@@ -736,7 +775,7 @@ class RemoteObjectConnection:
         sib._session_id = None
         t0 = time.perf_counter()
         sib._ctx = self._bridge.run(self._link.create_context(
-            config=self._context_config, timeout=DEFAULT_CREATE_CONTEXT_TIMEOUT))
+            config=sib._context_config, timeout=DEFAULT_CREATE_CONTEXT_TIMEOUT))
         try:
             sib._handle = self._bridge.run(sib._acreate_object())
         except BaseException:
@@ -746,8 +785,9 @@ class RemoteObjectConnection:
                 pass
             raise
         shared["open"] += 1
-        log.info("%s: a second worker on kernel %r in %.1fs (kernel shared, %d open)",
-                 self._app, self._kernel_name, time.perf_counter() - t0, shared["open"])
+        log.info("%s: a %s worker on kernel %r in %.1fs (kernel shared, %d open)",
+                 self._app, "second" if sib._app == self._app else sib._app + "'s",
+                 self._kernel_name, time.perf_counter() - t0, shared["open"])
         _close_at_exit(sib)
         return sib
 

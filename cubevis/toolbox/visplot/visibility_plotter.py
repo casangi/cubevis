@@ -408,7 +408,7 @@ _STATIC_HINTS = {
     "tb_layout": "<b>Layout</b> \u2014 one panel, or both: side by side or one above the other  | Side by side suits Baseline \u00d7 Time; one above the other gives a waterfall the full width  | Each preset switches to the layout that suits it, unless <b>Pin layout</b> (in the configuration panel) is ticked",
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
-    "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
+    "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6), calibration tables (\u25c7, opened in calplot) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS or a table to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
     "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     "autocorr": (
@@ -2377,87 +2377,12 @@ from ..window.path_row import OPEN_ROW_JS as _SAVE_PREFS_OPEN_JS  # noqa: E402
 # "Open MS..." (issue #49): send the path; Python checks it, builds a plotter
 # for it and opens that in a new tab, and answers with what happened.  The
 # row stays open on an error, so the path can be corrected.
-_OPEN_MS_JS = """
-const path = (path_input.value || '').trim();
-if (!path) {
-    if (notify_div) notify_div.text = '\u26a0 Give the path of a measurement set';
-    return;
-}
-go_btn.disabled = true;
-if (notify_div) notify_div.text = 'Opening ' + path + ' in a new tab\u2026';
-if (window.__cvSetBusy) window.__cvSetBusy(true);
-ctrl.send(ids['open_ms'], {path: path}, function (resp) {
-    go_btn.disabled = false;
-    if (window.__cvSetBusy) window.__cvSetBusy(false);
-    const ok = !!(resp && resp.status === 'ok');
-    if (ok) { row.visible = false; path_input.value = ''; }
-    // a folder: list it instead (the browser)
-    if (resp && resp.status === 'browse' && window.__cvOpenMsShow) {
-        window.__cvOpenMsShow(resp.listing);
-        if (notify_div) notify_div.text = '';
-        return;
-    }
-    if (!notify_div) return;
-    if (!resp) { notify_div.text = '\u26a0 Not opened: no reply'; return; }
-    notify_div.text = (ok ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
-});
-"""
-
-# The Open MS browser (Darrell, 2026-12-09): window.__cvOpenMsList(path) asks
-# Python for a folder's listing (null: where this plotter's data are) and
-# window.__cvOpenMsShow(listing) puts it in the list.  An option's value is
-# "<kind>|<path>": a folder (or "up") lists that folder, an MS fills the path.
-_OPEN_MS_BROWSER_JS = """
-const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
-window.__cvOpenMsShow = function (ls) {
-    if (!ls) return;
-    window.__cvOpenMsDir = ls.path;
-    let head = '<b>' + esc(ls.path) + '</b>';
-    if (ls.error) head += '<br>\u26a0 ' + esc(ls.error);
-    else if (!ls.entries.length) head += '<br>(no measurement sets or folders)';
-    if (ls.truncated) head += '<br>(the first ' + ls.entries.length + ' only)';
-    dir_div.text = head;
-    const opts = [];
-    if (ls.parent) opts.push(['dir|' + ls.parent, '\u2191 ..']);
-    for (const e of ls.entries) {
-        const name = e[0], kind = e[1], path = e[2];
-        if (kind === 'msv2' || kind === 'msv4')
-            opts.push([kind + '|' + path, '\u25c6 ' + name + '  (' + (kind === 'msv2' ? 'MSv2' : 'MSv4') + ')']);
-        else opts.push(['dir|' + path, '\U0001F4C1 ' + name + '/']);
-    }
-    list.value = [];
-    list.options = opts;
-    // a double click on an MS opens it (once the list's view exists)
-    const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
-    const lv = index && index.find_one ? index.find_one(list) : null;
-    const el = lv ? (lv.input_el || null) : null;
-    if (el && !el.__cvDbl) {
-        el.__cvDbl = true;
-        el.addEventListener('dblclick', function () {
-            const v = (list.value || [])[0] || '';
-            if (/^msv[24][|]/.test(v)) { path_input.value = v.slice(5); go.execute(go_btn); }
-        });
-    }
-};
-window.__cvOpenMsList = function (path) {
-    dir_div.text = 'Listing\u2026';
-    ctrl.send(ids['open_ms_list'], {path: path}, function (resp) {
-        if (!resp || resp.status !== 'ok') {
-            dir_div.text = '\u26a0 ' + esc((resp && resp.message) || 'no reply');
-            return;
-        }
-        window.__cvOpenMsShow(resp.listing);
-    });
-};
-"""
-
-_OPEN_MS_PICK_JS = """
-const v = (cb_obj.value || [])[0];
-if (!v) return;
-const i = v.indexOf('|'), kind = v.slice(0, i), path = v.slice(i + 1);
-if (kind === 'msv2' || kind === 'msv4') path_input.value = path;
-else if (window.__cvOpenMsList) window.__cvOpenMsList(path);
-"""
+# "Open MS..." (issue #49) and its browser: moved to toolbox/window/open_tab.py
+# (calplot C1e4, 2026-12-18), where calplot's Open… uses them too; they list
+# calibration tables beside measurement sets, which open in calplot.
+from ..window.open_tab import (OPEN_JS as _OPEN_MS_JS,                    # noqa: E402
+                               BROWSER_JS as _OPEN_MS_BROWSER_JS,
+                               PICK_JS as _OPEN_MS_PICK_JS)
 
 # The companion output's two page-side rules (notebook_state_design.md,
 # case B), shared by visplot's page (_PAGE_REATTACH_JS) and vispanel's
@@ -8518,6 +8443,19 @@ for (const dt of other.tools) {
         other.__init__(**kw)
         return other
 
+    def _open_calplot(self, path: str):
+        """A calplot on the calibration table *path*, opened from this
+        visplot (C1e4): its theme as this window has it now, the same
+        preferences, and -- remotely -- this kernel, with a worker of
+        calplot's (``sibling(as_app=...)``).  Blocks."""
+        from cubevis.toolbox.calplot.cal_plotter import CalPlotter
+        remote = self._remote_context()
+        other = CalPlotter(path, theme=self._theme, prefs=self._init_args.get("prefs"),
+                           kernel_name=remote.kernel_name if remote is not None else None,
+                           share_remote=remote, owns_window=True)
+        other._window_group = self._window_group
+        return other
+
     def _remote_context(self):
         """The ``RemoteReductionContext`` of a remote session, else None."""
         return next((o for o in (getattr(self, "_context", None), getattr(self, "_reader", None))
@@ -8528,13 +8466,14 @@ for (const dt of other.tools) {
         plotter's worker on the kernel's host.  *path* None: the folder
         holding this plotter's data.  Blocks."""
         from .open_ms import list_dir, remote_list_code
+        from ..window.open_tab import OPENABLE
         if not path:
             src = str(self._source_path or "")
             path = os.path.dirname(src.rstrip("/")) or "."
         remote = self._remote_context()
         if remote is None:
-            return list_dir(path)
-        listing = remote.exec_code(remote_list_code(path), timeout=120)
+            return list_dir(path, want=OPENABLE)
+        listing = remote.exec_code(remote_list_code(path, want=OPENABLE), timeout=120)
         if not isinstance(listing, dict) or "kind" not in listing:
             raise RuntimeError(f"the kernel did not list {path}: {listing!r}")
         return listing
@@ -8590,11 +8529,7 @@ for (const dt of other.tools) {
                     "message": f"{path} is a folder"}
         if kind == "missing":
             return {"status": "error", "message": f"{path!r}: no such file or directory"}
-        if kind == "caltable":
-            return {"status": "error",
-                    "message": f"{path!r} is a calibration table, not a measurement set; "
-                               f"plot it with calplot(caltable={path!r})"}
-        if kind not in ("msv2", "msv4"):
+        if kind not in ("msv2", "msv4", "caltable"):
             return {"status": "error",
                     "message": f"{path!r} is a file; a measurement set is a directory "
                                "(MSv2: a casacore table; MSv4: a Zarr store)"}
@@ -8607,25 +8542,21 @@ for (const dt of other.tools) {
                                    "tab; use that tab (two tabs on one MS would each "
                                    "commit their own pending flags)"}
         t0 = loop.time()
+        # a calibration table opens in calplot (C1e4), in this group of tabs
+        build = self._open_calplot if kind == "caltable" else self._open_sibling
         try:
-            other = await loop.run_in_executor(None, self._open_sibling, path)
+            other = await loop.run_in_executor(None, build, path)
         except Exception as exc:                            # noqa: BLE001 -- said on the page
             log.warning("visplot: Open MS %r failed", path, exc_info=True)
             text = error_text(exc, path)
             return {"status": "error", "message": f"Could not open {path}: {text}"}
-        try:
-            app_context, _task = other(exe.Context(exe.Mode.SYNC), uuid4())
-            # writes the page and opens the browser on it (webbrowser):
-            # off the loop too, a browser start can take a moment
-            await loop.run_in_executor(None, app_context.show)
-        except Exception as exc:                            # noqa: BLE001
-            log.warning("visplot: showing %r failed", path, exc_info=True)
-            other.close()
-            return {"status": "error", "message": f"Could not show {path}: {exc}"}
-        self._window_group.start(other)
-        log.info("visplot: opened %s in a new tab in %.1fs", path, loop.time() - t0)
-        return {"status": "ok",
-                "message": f"Opened {os.path.basename(path)} in a new tab"}
+        from ..window.open_tab import show_in_new_tab
+        reply = await show_in_new_tab(self._window_group, other, path,
+                                      "calplot, in a new tab" if kind == "caltable"
+                                      else "a new tab")
+        if reply["status"] == "ok":
+            log.info("visplot: opened %s in a new tab in %.1fs", path, loop.time() - t0)
+        return reply
 
     async def _handle_box_select(self, msg: dict, panel: str,
                                  obj=None) -> Optional[dict]:
@@ -11113,7 +11044,7 @@ if (!r.ok) {
                                        margin=(2, 0, 4, 0))
             self._open_ms_path = TextInput(
                 value="", title="Open in a new tab",
-                placeholder="path of an MS or Processing Set",
+                placeholder="path of an MS, Processing Set or cal table",
                 width=_SIDEBAR_WIDTH, stylesheets=[dark])
             # The browser (Darrell, 2026-12-09): the folder's measurement
             # sets and sub-folders, listed where the data are read (here,

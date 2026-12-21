@@ -37,6 +37,10 @@ HELP = {
              "(Esc or G).",
              "cp-cell"),
     # the Data drawer
+    "open": ("<b>Open\u2026</b> \u2014 another calibration table in a new tab, or a measurement "
+             "set in visplot; this tab stays open. The list is where the table is read "
+             "(the kernel's computer, if remote).",
+             "cp-open"),
     "table": ("<b>Table</b> \u2014 the calibration table: its type, antennas, windows, "
               "receptors, reference antenna, time range, and how many solutions are "
               "flagged.",

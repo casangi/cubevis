@@ -277,6 +277,12 @@ pipe.send(ids.save_prefs, {path: (path_input.value || '').trim() || null,
 """
 
 
+#: calplot's arguments that belong to its table, not carried to a calplot
+#: Open… opens on another (C1e4; the view's number means another view in a
+#: table of another type, antennas and windows another table's)
+CAL_DATA_ARGUMENTS = frozenset(("caltable", "view", "spw", "antenna", "refant"))
+
+
 def _call(uid: str, code: str):
     from bokeh.models import CustomJS
     return CustomJS(args={"uid": uid},
@@ -340,6 +346,9 @@ class CalPlotter:
         kernels) to read the table on, *caltable* then being a path on its
         host (C1e3, ``remote.RemoteCalTableReader``); the window and the
         PNG files stay here.  Default: read here
+    share_remote : another window's remote reader or context (anything
+        with a ``connection``: calplot's or visplot's), whose kernel this
+        one uses with a worker of its own (Open…, C1e4)
     prefs : the preferences (``toolbox.window.prefs``), as visplot's: None
         (the user file, then ``$CUBEVIS_PREFS``), a path, a dict, or False
         (the built-in defaults only).  calplot's group: the theme, and the
@@ -352,7 +361,11 @@ class CalPlotter:
                  owns_window: bool = True, refant=None, receptor_pair: bool = False,
                  unwrap: bool = False, badge: Optional[str] = None, worst_first: bool = False,
                  time_axis: str = "clock", prefs=None,
-                 kernel_name: Optional[str] = None, share_with=None) -> None:
+                 kernel_name: Optional[str] = None, share_remote=None) -> None:
+        # what Open… gives a calplot opened from this one (C1e4,
+        # open_tab.sibling_arguments; share_remote is per window)
+        self._init_args = {k: v for k, v in locals().items()
+                           if k not in ("self", "share_remote", "__class__")}
         from cubevis.toolbox.visplot.data_format import check_caltable
         from cubevis.toolbox.window.prefs import load_prefs
         from .grid_source import CalGridSource, default_views
@@ -365,7 +378,7 @@ class CalPlotter:
             from .remote import RemoteCalTableReader
             self.reader = RemoteCalTableReader(
                 str(caltable), self.kernel_name,
-                share_with=getattr(share_with, "reader", None) if share_with else None)
+                share_with=share_remote)
             self._path = self.reader.path
         else:
             self._path = os.path.abspath(os.path.expanduser(str(caltable)).rstrip("/"))
@@ -386,6 +399,9 @@ class CalPlotter:
         #: Save PNG…'s pattern, as the window's field last had it
         self.png_pattern = self._prefs.get("calplot", "png")
         self._owns_window = bool(owns_window)
+        #: the tabs this window belongs to (Open…, C1e4: open_tab.WindowGroup)
+        self._window_group = None
+        self._closed = False
         vi = self._view_index(view)
         #: the view shown; the grid's source keeps the last grid view
         self.shown = self.views[vi]
@@ -758,7 +774,10 @@ class CalPlotter:
         cm.resend_inflight_on_reconnect = True
         cm.reconnect_timeout = None
         self._pipe = cm.open(squash_queue=False, description="calplot")
-        ids = {k: str(uuid4()) for k in ("select", "theme", "save_png", "save_prefs")}
+        ids = {k: str(uuid4()) for k in ("select", "theme", "save_png", "save_prefs",
+                                          "open_ms", "open_ms_list")}
+        self._pipe.register(ids["open_ms"], self._handle_open)
+        self._pipe.register(ids["open_ms_list"], self._handle_open_list)
         self._pipe.register(ids["select"], self._handle_select)
         self._pipe.register(ids["theme"], self._handle_theme)
         self._pipe.register(ids["save_png"], self._handle_save_png)
@@ -888,9 +907,54 @@ class CalPlotter:
         spw_prev, spw_next = stepper("spw")
         all_btn = Button(label="All antennas and windows", width=SIDEBAR_WIDTH - 4,
                          stylesheets=[dark], margin=(8, 0, 4, 0))
+        # Open… (C1e4): another table here, a measurement set in visplot, in
+        # a new tab; only where calplot has its own tab (as visplot's Open MS…)
+        open_kids = []
+        if self._owns_window:
+            from bokeh.events import ValueSubmit
+            from bokeh.models import MultiSelect
+            from cubevis.toolbox.window import open_tab
+            wide = SIDEBAR_WIDTH - 4
+            open_btn = Button(label="Open\u2026", width=wide, stylesheets=[dark],
+                              margin=(4, 0, 4, 0))
+            open_path = TextInput(value="", title="Open in a new tab",
+                                  placeholder="path of a cal table or an MS",
+                                  width=wide, stylesheets=[dark])
+            open_dir = Div(text="", width=wide,
+                           styles={"font-family": "monospace", "font-size": "11px",
+                                   "word-break": "break-all", "color": "#a6adc8"})
+            open_list = MultiSelect(options=[], value=[], size=10, width=wide,
+                                    stylesheets=[dark])
+            open_go = Button(label="Open", button_type="primary", width=80, stylesheets=[dark],
+                             tags=["calplot-open"])
+            open_cancel = Button(label="Cancel", width=80, stylesheets=[dark])
+            open_row = column(open_path, open_dir, open_list, row(open_go, open_cancel),
+                              visible=False, width=SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+            open_btn.js_on_click(CustomJS(
+                args={"row": open_row, "path_input": open_path},
+                code=OPEN_ROW_JS + "if (row.visible && window.__cvOpenMsList && "
+                                   "!window.__cvOpenMsDir) window.__cvOpenMsList(null);"))
+            open_cancel.js_on_click(CustomJS(args={"row": open_row}, code="row.visible = false;"))
+            go = CustomJS(args={"ctrl": self._pipe, "ids": ids, "notify_div": area.notify_div,
+                                "row": open_row, "path_input": open_path, "go_btn": open_go},
+                          code=open_tab.OPEN_JS)
+            open_go.js_on_click(go)
+            open_path.js_on_event(ValueSubmit, go)
+            ac.add_init_script(code=open_tab.BROWSER_JS,
+                               args={"ctrl": self._pipe, "ids": ids, "list": open_list,
+                                     "dir_div": open_dir, "path_input": open_path, "go": go,
+                                     "go_btn": open_go},
+                               description="open browser")
+            open_list.js_on_change("value", CustomJS(args={"path_input": open_path},
+                                                     code=open_tab.PICK_JS))
+            open_kids = [helped(open_btn, "open"), open_row]
+            self._open_widgets = [open_btn, open_path, open_list, open_go, open_cancel]
+        else:
+            self._open_widgets = []
         data_kids = [
             section("Table", margin=(0, 0, 2, 0)),
             helped(column(path_div, facts_div, width=SIDEBAR_WIDTH), "table"),
+            *open_kids,
             section("Antennas"),
             helped(column(step_row((ant_prev, ant_next), "one at a time; tick several for a grid"),
                           ant_cbg, width=SIDEBAR_WIDTH), "antennas"),
@@ -1084,7 +1148,7 @@ class CalPlotter:
                    stat_sel, worst_cb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
                    png_btn, png_path, png_scope, png_go, png_cancel, prefs_btn, prefs_path,
-                   prefs_go, prefs_cancel, help_btn] + grid_widgets + [b for b in nav if hasattr(b, "label")]
+                   prefs_go, prefs_cancel, help_btn] + self._open_widgets + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])
         hints = list(hints.values())
         status_col = area.finish(hints)
@@ -1167,6 +1231,13 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
     async def _task_server(self):
         import websockets
         self._result_future = asyncio.Future()
+        if getattr(self, "_stop_early", False):
+            self._result_future.set_result(None)
+        if self._owns_window and self._window_group is None:
+            # the first window of this calplot() call: the tabs Open… opens
+            # (calplot's or visplot's) are served on this loop (C1e4)
+            from cubevis.toolbox.window.open_tab import WindowGroup
+            self._window_group = WindowGroup(self)
         cm = self._app_context.comm_mgr
         try:
             if cm.address:
@@ -1177,15 +1248,141 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
                 await cm.process_messages()
         finally:
             self.close()
+        group = self._window_group
+        if group is not None and group.root is self:
+            # calplot() returns once every tab is done; the others run on
+            # this loop, which asyncio.run would otherwise stop under them
+            await group.wait_for_others()
         return None
+
+    @property
+    def _source_path(self) -> str:
+        """The table (``open_tab.WindowGroup``'s name for a window's data)."""
+        return self._path
 
     def close(self) -> None:
         """Let the table go: with a remote kernel, its worker and (when no
         other window uses it) the kernel.  The window's end does this."""
+        self._closed = True
         close = getattr(self.reader, "close", None)
         if close is not None and self.kernel_name:
             close()
 
+    # ------------------------------------------------------------------ #
+    # Open… (C1e4)                                                       #
+    # ------------------------------------------------------------------ #
+    def _list_dir(self, path: Optional[str]) -> dict:
+        """``open_tab.list_dir`` where the table is read: here, or in this
+        window's worker on the kernel's host.  *path* None: the folder
+        holding this table.  Blocks."""
+        from cubevis.toolbox.window.open_tab import OPENABLE, list_dir, remote_list_code
+        if not path:
+            path = os.path.dirname(str(self._path).rstrip("/")) or "."
+        if not self.kernel_name:
+            return list_dir(path, want=OPENABLE)
+        listing = self.reader.exec_code(remote_list_code(path, want=OPENABLE), timeout=120)
+        if not isinstance(listing, dict) or "kind" not in listing:
+            raise RuntimeError(f"the kernel did not list {path}: {listing!r}")
+        return listing
+
+    def _open_calplot(self, path: str) -> "CalPlotter":
+        """Another calplot, on the calibration table *path*: this one's
+        arguments but not those of its table (antennas, windows, view,
+        reference antenna), the theme as it is now, and -- remotely -- this
+        kernel.  Blocks."""
+        from cubevis.toolbox.window.open_tab import sibling_arguments
+        kw = sibling_arguments(self._init_args, path, data_arguments=CAL_DATA_ARGUMENTS,
+                               path_arg="caltable")
+        kw["theme"] = self._theme
+        other = CalPlotter(share_remote=self.reader if self.kernel_name else None, **kw)
+        other._window_group = self._window_group
+        return other
+
+    def _open_visplot(self, path: str):
+        """A visplot on the measurement set *path*, opened from this calplot:
+        the theme as it is now, the same preferences, and -- remotely --
+        this kernel, with a worker of visplot's.  Blocks."""
+        from cubevis.toolbox.visplot.visibility_plotter import VisibilityPlotter
+        other = VisibilityPlotter.__new__(VisibilityPlotter)
+        if self.kernel_name:
+            other._share_remote = self.reader
+        other._window_group = self._window_group
+        # transport="websocket": a tab of its own, as the visplot task makes it
+        other.__init__(vis=path, theme=self._theme, prefs=self._init_args.get("prefs"),
+                       kernel_name=self.kernel_name, transport="websocket")
+        return other
+
+    async def _handle_open_list(self, msg, context=None):
+        """Open…'s browser: one folder's tables, measurement sets and folders."""
+        from cubevis.toolbox.window.open_tab import error_text
+        if not self._owns_window:
+            return {"status": "error", "message": "not offered here"}
+        path = (msg or {}).get("path") or None
+        loop = asyncio.get_running_loop()
+        try:
+            listing = await loop.run_in_executor(None, self._list_dir, path)
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            log.debug("calplot: listing %r failed", path, exc_info=True)
+            return {"status": "error", "message": error_text(exc, str(path))}
+        if listing["kind"] != "dir" and listing.get("parent") and not listing.get("error"):
+            listing = await loop.run_in_executor(None, self._list_dir, listing["parent"])
+        return {"status": "ok", "listing": listing}
+
+    async def _handle_open(self, msg, context=None):
+        """Open… (C1e4): another calibration table in a calplot, or a
+        measurement set in a visplot, in a new tab of this group.  The path
+        is looked at where the table is read (a folder is listed instead);
+        data already open in one of the group's tabs is refused, as
+        visplot's Open MS… refuses it (each tab will have its own pending
+        flags)."""
+        from cubevis.toolbox.window.open_tab import (WindowGroup, error_text, normalize_path,
+                                                     same_data, show_in_new_tab)
+        if not self._owns_window:
+            return {"status": "error",
+                    "message": "Open\u2026 is offered only where calplot has its own tab; "
+                               "in a notebook, run calplot in another cell"}
+        path = normalize_path((msg or {}).get("path"))
+        if not path:
+            return {"status": "error",
+                    "message": "Give the path of a calibration table or a measurement set"}
+        loop = asyncio.get_running_loop()
+        try:
+            listing = await loop.run_in_executor(None, self._list_dir, path)
+        except Exception as exc:                            # noqa: BLE001
+            return {"status": "error", "message": error_text(exc, path)}
+        kind = listing.get("kind")
+        if kind == "dir":
+            return {"status": "browse", "listing": listing, "message": f"{path} is a folder"}
+        if kind == "missing":
+            return {"status": "error", "message": f"{path!r}: no such file or directory"}
+        if kind not in ("caltable", "msv2", "msv4"):
+            return {"status": "error",
+                    "message": f"{path!r} is not a calibration table or a measurement set"}
+        if self._window_group is None:
+            self._window_group = WindowGroup(self)
+        for open_path in self._window_group.open_paths():
+            if same_data(open_path, path):
+                return {"status": "error",
+                        "message": f"{os.path.basename(path)} is already open in a tab; "
+                                   "use that tab"}
+        t0 = loop.time()
+        build = self._open_calplot if kind == "caltable" else self._open_visplot
+        try:
+            other = await loop.run_in_executor(None, build, path)
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            log.warning("calplot: Open %r failed", path, exc_info=True)
+            return {"status": "error", "message": f"Could not open {path}: {error_text(exc, path)}"}
+        reply = await show_in_new_tab(self._window_group, other, path,
+                                      "a new tab" if kind == "caltable"
+                                      else "visplot, in a new tab")
+        if reply["status"] == "ok":
+            log.info("calplot: opened %s in a new tab in %.1fs", path, loop.time() - t0)
+        return reply
+
     def _stop(self, _=None):
-        if self._result_future is not None and not self._result_future.done():
+        if self._result_future is None:
+            # before the server started (a tab stopped as soon as it was
+            # opened): kept, so that the server ends as it starts
+            self._stop_early = True
+        elif not self._result_future.done():
             self._result_future.set_result(None)

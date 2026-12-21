@@ -51,6 +51,32 @@ read on a remote kernel ({ref}`remote-calplot`) says on which computer.
 [arcae](https://github.com/ratt-ru/arcae)); it also opens a calibration
 table saved as a Zarr store by `cubevis.xarray.caltab`.
 
+(cp-open)=
+
+### Opening another table
+
+**Open…** (Data drawer, under the table) opens a row: a path, a list of
+what is in a folder, **Open** and **Cancel**. The list starts in the
+table's folder, read where the table is read (the kernel's computer for a
+table on a remote kernel): calibration tables (◇), measurement sets (◆)
+and folders. Click a folder to enter it, ↑ .. to go up, and a table or a
+measurement set to put its path in the field; a double click, **Open** or
+Enter opens it.
+
+A calibration table opens in calplot, a measurement set in visplot, each
+in a new tab, with this window's theme and preferences (not its antennas,
+windows, view or reference antenna, which belong to this table); this tab
+stays open. A table on a remote kernel: the new one reads on the same
+kernel, with no new connection. Data already open in one of the tabs is
+not opened twice. `calplot()` returns when the last of its tabs is closed.
+
+visplot's **Open MS…** lists calibration tables too, and opens them in
+calplot the same way.
+
+Opening another table is offered where calplot has its own tab (the
+`calplot` task), not in a notebook cell (`calplot.notebook`): there, run
+`calplot` in another cell.
+
 (cp-views)=
 
 ### Views

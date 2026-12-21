@@ -175,19 +175,18 @@ class RemoteCalTableReader:
         from cubevis.remote import RemoteCallError
         self._closed = False
         if share_with is not None:
-            self._conn = share_with.connection.sibling({"path": path}, data=path)
+            # a worker of calplot's on another window's kernel (Open…, C1e4;
+            # that window may be visplot's)
+            self._conn = share_with.connection.sibling({"path": path}, data=path,
+                                                       as_app=_as_app(call_timeout))
         else:
             from cubevis.remote import RemoteObjectConnection
+            a = _as_app(call_timeout)
             try:
                 self._conn = RemoteObjectConnection(
-                    kernel_name, _CLASS, {"path": path}, register_function=REGISTER_FUNCTION,
-                    app="calplot", data=path, open_timeout=open_timeout,
-                    create_context_timeout=create_context_timeout,
-                    call_timeout=30.0 if call_timeout is None else call_timeout,
-                    data_methods=frozenset({"read"}),
-                    data_timeout=600.0 if call_timeout is None else call_timeout,
-                    restart_worker=True, restart_hint=RESTART_HINT,
-                    repeatable_methods=REPEATABLE)
+                    kernel_name, a.pop("class_name"), {"path": path}, data=path,
+                    open_timeout=open_timeout,
+                    create_context_timeout=create_context_timeout, **a)
             except RemoteCallError as exc:
                 raise _local_error(exc, kernel_name) from None
         self.kernel_name = self._conn.kernel_name
@@ -221,6 +220,15 @@ class RemoteCalTableReader:
     def info(self):
         return self._info
 
+    def exec_code(self, code: str, timeout: Optional[float] = None):
+        """Statements run in this reader's worker, on the kernel's host;
+        ``_result`` is returned (Open…'s folder listing)."""
+        from cubevis.remote import RemoteCallError
+        try:
+            return self._conn.exec_code(code, timeout or 120)
+        except RemoteCallError as exc:
+            raise _local_error(exc, self.kernel_name) from None
+
     def read(self, quantity: str, **kwargs):
         for k, v in list(kwargs.items()):
             if isinstance(v, np.ndarray):
@@ -242,6 +250,17 @@ class RemoteCalTableReader:
             self.close()
         except Exception:
             pass
+
+
+def _as_app(call_timeout: Optional[float] = None) -> dict:
+    """calplot's worker and call settings: for its own connection, and for
+    a worker on a kernel another window connected to (visplot's, C1e4)."""
+    return dict(class_name=_CLASS, register_function=REGISTER_FUNCTION, wire_types=[],
+                app="calplot",
+                call_timeout=30.0 if call_timeout is None else call_timeout,
+                data_methods=frozenset({"read"}),
+                data_timeout=600.0 if call_timeout is None else call_timeout,
+                restart_worker=True, restart_hint=RESTART_HINT, repeatable_methods=REPEATABLE)
 
 
 def _local_error(exc, kernel_name: str) -> Exception:

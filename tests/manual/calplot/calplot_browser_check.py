@@ -1,4 +1,4 @@
-"""calplot C1b live in a browser (and C1e: Save PNG… against plotfile=, Save my defaults…): the window (``CalPlotter``) on a table,
+"""calplot C1b live in a browser (and C1e: Save PNG… against plotfile=, Save my defaults…, Open…): the window (``CalPlotter``) on a table,
 served as the task serves it (``cubevis.exe``, the page from a file, a
 websocket to Python), driven by Playwright.
 
@@ -50,6 +50,7 @@ from __future__ import annotations
 import argparse
 import importlib.util
 import os
+import re
 import subprocess
 import sys
 import time
@@ -460,6 +461,93 @@ def check_table(table, a, check) -> None:
             ok = (presp.get("status") == "ok" and data.get("calplot") == {"png": pattern}
                   and "prefs=" in presp.get("message", ""))
             check("defaults", ok, f"{presp.get('message', presp)!r}; file: {data.get('calplot')}")
+            # C1e4: Open… -- another table of this folder, in a new tab: the
+            # list shows the folder (read where the table is), the new tab is
+            # asked of the browser and paints its grid
+            pg.mouse.move(700, 500)
+            pg.keyboard.press("d")
+            pg.wait_for_timeout(400)
+            if os.path.exists(url_file):
+                os.unlink(url_file)
+            click_model("m => m.type === 'Button' && m.label === 'Open\u2026'")
+            pg.wait_for_function(f"""() => {{ const l = {MODELS}.find(m => m.type === 'MultiSelect');
+                return l && l.options.length > 0; }}""", timeout=60000)
+            opts = pg.evaluate(f"() => {MODELS}.find(m => m.type === 'MultiSelect').options")
+            here = os.path.abspath(table)
+            others = [o[0].split("|", 1)[1] for o in opts
+                      if o[0].startswith("caltable|") and o[0].split("|", 1)[1] != here]
+            if not others:
+                check("open", True, "no other table in the folder: not tried")
+            else:
+                target = others[0]
+                pg.evaluate(f"""(p) => {{ {MODELS}.find(m => m.type === 'TextInput'
+                    && m.title === 'Open in a new tab').value = p; }}""", target)
+                click_model("m => m.type === 'Button' && (m.tags || []).includes('calplot-open')")
+                t0 = time.time()
+                while not os.path.exists(url_file) and time.time() - t0 < 120:
+                    time.sleep(0.2)
+                new_url = open(url_file).read().strip() if os.path.exists(url_file) else ""
+                note = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                    && (m.text || '').includes('Opened ')); return d ? d.text : ''; }}""")
+                new_status, painted_new = "", 0
+                if new_url and new_url != url:
+                    pg2 = ctx.new_page()
+                    pg2.goto(new_url)
+                    pg2.wait_for_function("window.__cvGrid && Object.keys(window.__cvGrid).length"
+                                          " > 0 && window.__cvCalplot", timeout=60000)
+                    pg2.wait_for_timeout(1500)
+                    new_status = pg2.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                        && (m.text || '').includes(' \u00b7 ')); return d ? d.text : ''; }}""")
+                    pg2.screenshot(path=os.path.join(out, "opened_tab.png"))
+                    painted_new = len({tuple(px) for px in
+                                       np.asarray(Image.open(os.path.join(out, "opened_tab.png"))
+                                                  .convert("RGB")).reshape(-1, 3)[::97]})
+                    pg2.close()
+                base = os.path.basename(target)
+                ok = (f"Opened {base} in a new tab" in note and base in new_status and painted_new > 20)
+                n_tables = sum(o[0].startswith("caltable|") for o in opts)
+                n_ms = sum(o[0].startswith(("msv2|", "msv4|")) for o in opts)
+                check("open", ok, f"list: {n_tables} tables, {n_ms} MSs; {note!r}; new tab: "
+                      f"{re.sub('<[^>]+>', '', new_status)[:60]!r}, {painted_new} colors")
+                ms_paths = [o[0].split("|", 1)[1] for o in opts
+                            if o[0].startswith(("msv2|", "msv4|"))]
+                if ms_paths:
+                    # a measurement set: visplot, in a new tab
+                    os.unlink(url_file)
+                    pg.evaluate("() => { window.__cvOpenMsDir = undefined; }")
+                    pg.evaluate(f"""(p) => {{ {MODELS}.find(m => m.type === 'TextInput'
+                        && m.title === 'Open in a new tab').value = p; }}""", ms_paths[0])
+                    if not pg.evaluate(f"""() => {MODELS}.find(m => m.type === 'Button'
+                            && (m.tags || []).includes('calplot-open')) !== undefined"""):
+                        raise AssertionError("no Open button")
+                    # the row closed after the first open: open it again
+                    click_model("m => m.type === 'Button' && m.label === 'Open\u2026'")
+                    pg.evaluate(f"""(p) => {{ {MODELS}.find(m => m.type === 'TextInput'
+                        && m.title === 'Open in a new tab').value = p; }}""", ms_paths[0])
+                    click_model("m => m.type === 'Button' && (m.tags || []).includes('calplot-open')")
+                    t0 = time.time()
+                    while not os.path.exists(url_file) and time.time() - t0 < 180:
+                        time.sleep(0.3)
+                    vurl = open(url_file).read().strip() if os.path.exists(url_file) else ""
+                    vnote = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
+                        && (m.text || '').includes('Opened ')); return d ? d.text : ''; }}""")
+                    vcolors = 0
+                    if vurl:
+                        pg3 = ctx.new_page()
+                        pg3.goto(vurl)
+                        pg3.wait_for_function("window.Bokeh && Bokeh.documents.length > 0",
+                                              timeout=60000)
+                        pg3.wait_for_timeout(4000)
+                        pg3.screenshot(path=os.path.join(out, "opened_visplot.png"))
+                        vcolors = len({tuple(px) for px in
+                                       np.asarray(Image.open(os.path.join(out, "opened_visplot.png"))
+                                                  .convert("RGB")).reshape(-1, 3)[::97]})
+                        pg3.close()
+                    mb = os.path.basename(ms_paths[0])
+                    check("open MS", f"Opened {mb} in visplot, in a new tab" in vnote
+                          and vcolors > 20, f"{vnote!r}; visplot tab {vcolors} colors")
+            pg.keyboard.press("Escape")
+            pg.mouse.move(700, 500)
             if a.kernel:
                 where = pg.evaluate(f"""() => {{ const d = {MODELS}.find(m => m.type === 'Div'
                     && (m.text || '').includes('read on ')); return d ? d.text : null; }}""")

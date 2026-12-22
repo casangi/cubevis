@@ -99,7 +99,9 @@ def _eval_str_expr(node: ast.AST, known: dict) -> str:
 
 
 def _do_plot_js() -> str:
-    cv_set_busy_js = _module_level_str(_find_module("visibility_plot.py"), "_CV_SET_BUSY_JS")
+    # moved to toolbox/window/busy.py as BUSY_JS (calplot, 2026-12-20);
+    # visibility_plot.py imports it under its old name
+    cv_set_busy_js = _module_level_str(_find_module("busy.py", package="window"), "BUSY_JS")
     tree = ast.parse(_find_plotter().read_text())
     for node in ast.walk(tree):
         if (isinstance(node, ast.Assign)

@@ -678,9 +678,36 @@ def check_table(table, a, check) -> None:
             left = pg.evaluate("() => [window.__cvBusyN || 0, "
                                "!!document.getElementById('__cv_busy_overlay')]")
             ups = blog.count("up")
-            check("busy", ups >= 5 and blog.count("down") == ups and left == [0, False],
+            # held up, its style is left alone (2026-12-21: rewritten every 200 ms
+            # before, and on macOS the spinner came and went); a resize places
+            # it again, once
+            pg.evaluate("""() => {
+                window.__cvSetBusy(true);
+                const ov = document.getElementById('__cv_busy_overlay');
+                window.__styleWrites = 0;
+                window.__styleMO = new MutationObserver(ms => { window.__styleWrites += ms.length; });
+                window.__styleMO.observe(ov, {attributes: true, attributeFilter: ['style']}); }""")
+            pg.wait_for_timeout(1500)
+            still = pg.evaluate("() => window.__styleWrites")
+            vp = pg.viewport_size
+            pg.set_viewport_size({"width": vp["width"] - 40, "height": vp["height"]})
+            pg.wait_for_timeout(300)
+            churn = pg.evaluate("""() => { window.__styleMO.disconnect();
+                const ov = document.getElementById('__cv_busy_overlay');
+                const r = ov.getBoundingClientRect();
+                const covers = r.left <= 0 && r.top <= 0 && r.right >= innerWidth
+                               && r.bottom >= innerHeight;
+                const out = [window.__styleWrites, getComputedStyle(ov).cursor, covers];
+                window.__cvSetBusy(false); return out; }""")
+            churn = [still, churn[0] - still, churn[1], churn[2]]
+            pg.set_viewport_size(vp)
+            pg.wait_for_function("!document.getElementById('__cv_busy_overlay')", timeout=10000)
+            check("busy", ups >= 5 and blog.count("down") == ups and left == [0, False]
+                  and churn[0] == 0 and churn[2] == "progress" and churn[3],
                   f"up {ups} times, down {blog.count('down')}; now count {left[0]}, "
-                  f"overlay {'up' if left[1] else 'gone'}")
+                  f"overlay {'up' if left[1] else 'gone'}; held 1.5 s: {churn[0]} style "
+                  f"writes; after a resize {churn[1]}, "
+                  f"{'the whole window' if churn[3] else 'NOT the whole window'}; cursor {churn[2]}")
             check("console", not errs, "; ".join(errs[:3]))
             b.close()
     finally:

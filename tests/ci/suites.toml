@@ -161,8 +161,11 @@ after = "tiny-ms"
 name = "window"
 # the window pieces visplot and calplot share (cubevis.toolbox.window, M0a):
 # the old module names are the moved modules, visplot holds each moved
-# constant under its old name, and the package imports none of visplot
-pytest = ["tests/manual/window"]
+# constant under its old name, and the package imports none of visplot.
+# The busy indicator (window/busy.py, moved 2026-12-20) as visplot's tests
+# exercise it under node: its watchdog, and the checkbox guard that uses it
+pytest = ["tests/manual/window", "tests/manual/visplot/test_busy_watchdog.py",
+          "tests/manual/visplot/test_checkbox_guard.py"]
 args = ["-q"]
 
 [[suite]]

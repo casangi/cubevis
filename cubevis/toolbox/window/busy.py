@@ -137,7 +137,12 @@ window.__cvSetBusy = window.__cvSetBusy || function(on) {
         } catch (e) { /* keep the viewport fallback */ }
         const css = 'position:fixed;z-index:2147483647;'
                   + 'background:transparent;cursor:progress;' + where;
-        if (el.style.cssText !== css) el.style.cssText = css;
+        // Written only when the place changes (2026-12-21).  The comparison
+        // was with el.style.cssText, which the browser gives back
+        // normalised ("left: 0px; ..."), never equal to what was written:
+        // the style, cursor included, was rewritten every 200 ms, and on
+        // macOS the spinner came and went over the drawers while busy.
+        if (el.__cvCss !== css) { el.style.cssText = css; el.__cvCss = css; }
     };
     if (!window.__cvBusyScrollHooked) {
         window.__cvBusyScrollHooked = true;

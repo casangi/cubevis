@@ -173,8 +173,9 @@ Two different things can leave a gap in a plot:
 
 * **Flagged**: the table has the solution, marked bad. Flagged solutions
   are hidden, and a line breaks where one was. **Show flagged
-  solutions** (View drawer) draws them as gray crosses, on the same
-  scale. An antenna whose solutions are all flagged has an empty cell
+  solutions** (Flag drawer) draws them as crosses on the same scale:
+  gray for flags in the table, magenta for flags made here and not yet
+  written. An antenna whose solutions are all flagged has an empty cell
   marked *all flagged*.
 
 (cp-missing)=
@@ -190,6 +191,97 @@ times the usual step: a change of scan.
 
 Some tables have solutions at different times for each antenna (Tsys):
 there, "missing" has no meaning, and only the last rule breaks a line.
+
+(cp-flagging)=
+
+## Flagging solutions
+
+Flags are made in one plot: open a cell (click it), or use a view that
+is one plot (K's delay by antenna). In the plot's toolbar choose
+**Flag** or **Unflag**, then
+
+* **drag a box**: the solutions drawn inside it, in both directions,
+  are taken -- on phase against time, only those whose phase is inside
+  the box, not every solution in that time range;
+* or **click a solution**: the one drawn nearest the pointer (within a
+  few pixels), and any drawn on the same spot.
+
+A flagged solution disappears from the plot, and its line breaks there.
+To see the flags and unflag one, tick **Show flagged solutions** in the
+Flag drawer: flags in the table are gray crosses, flags made here and not
+yet written magenta ones; Unflag on them takes them back.
+
+What a flag takes is fixed when it is made: the solutions themselves (by
+time, antenna, window, receptor and channel), not the box. Changing the
+view afterwards (another reference antenna, unwrapped phase) does not
+change what a pending flag means. A flag on a receptor ratio or
+difference takes both receptors; on a delay drawn as phase across the
+band, the delay solution.
+
+Nothing is written to the table until **Write flags** (Export / commit).
+The grid shows the pending flags too.
+
+(cp-flag-reach)=
+
+### Flag reaches
+
+What a flag takes besides the solutions drawn, as in AIPS's EDITA. Each
+stays as set until changed; the note above them says what a flag now
+takes.
+
+| Reach | A flag also takes |
+|---|---|
+| All receptors | the other receptor(s) of each solution |
+| All spectral windows | the solution of the same time in every window |
+| All antennas (at those times) | every antenna's solution at those times |
+| All channels | the whole spectrum of each solution (B, and Tsys with channels) |
+
+"The same time" is each antenna's own nearest solution: windows' times
+can differ by a fraction of a second, and some tables (Tsys) have times
+for each antenna. A solution counts when it is nearer than 0.4 of that
+antenna's shortest step between solutions in that window, so the next
+solution interval is never taken. Reaches a table cannot use (one
+receptor, one window, one channel) are not offered.
+
+(cp-flag-reason)=
+
+### Reason
+
+Text stored with each flag made from now on: it is in a saved flag file
+and in the description of the pending flags.
+
+(cp-flag-undo)=
+
+### Undo, Redo, Clear, and the flag bar
+
+The flags made since the last write are a list of operations. **Undo**
+(U) takes back the last, **Redo** (Shift+U) puts it back, **Clear** drops
+them all (Undo brings them back). The bar's last line counts the
+operations and the solutions they flag and unflag.
+
+The flag bar under the plots shows while Flag or Unflag is chosen, or the
+Flag drawer is open; its 📌 (or B) keeps it shown.
+
+(cp-flag-export)=
+
+### Export / commit
+
+What to do with the pending flags; nothing happens until **Go**.
+
+* **Save flags as JSON**: the operations, with their reasons, as a file
+  that can be loaded again (on this table, or the same table opened
+  again).
+* **Load flags from JSON**: a saved file's operations, added as pending.
+  The files in the working directory and next to the table are listed.
+* **Write flags to the table**: asks first. The table's `FLAG` column
+  gets the pending flags; what it had is saved in a backup next to the
+  table (`.npz`), and the table is read back to check. Then the list is
+  empty.
+* **Restore flags from a commit backup**: puts back what a write
+  replaced (asks first). Pending flags are kept.
+* **Recover autosaved flags** (a table read on a remote kernel): pending
+  flags are copied to this computer after each change, in case the
+  kernel is lost.
 
 (cp-time-axis)=
 
@@ -346,7 +438,9 @@ flagged, the result is.
 | PgUp PgDn | previous / next page of the grid |
 | A | all antennas and windows again (and back to the grid) |
 | Esc, G | back to the grid from an opened cell (Esc closes a drawer first) |
-| D, V | open or close the Data, View drawer |
+| D, V, F | open or close the Data, View, Flag drawer |
+| U, Shift+U | undo, redo the last flag |
+| B | pin or unpin the flag bar |
 | ? | the entry for what the status area shows; with nothing marked, the list of keys |
 
 The keys act while the pointer is over the window (in a notebook, over

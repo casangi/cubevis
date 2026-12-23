@@ -9,7 +9,13 @@ table type's default view first.
 
 What is calplot's own here: the table and its selection (antennas,
 spectral windows), the views of its type (``default_views``), the keys'
-meanings, and the status text.  The Flag drawer comes with flagging (C2).
+meanings, and the status text.
+
+Flagging (C2b, ``flag_controls.py``): in one plot, Flag and Unflag in the
+plot's toolbar take the solutions drawn in a box, or the one clicked;
+the flag strip under the plots holds what a flag reaches, its reason,
+Undo / Redo / Clear and the pending count; the Flag drawer the Export /
+commit menu.  Nothing is written to the table until Write flags.
 
 One plot (C1c): a view whose ``layout`` is ``"one"`` (K's delay by
 antenna, phases of all antennas overlaid), and a cell tapped in the grid
@@ -44,8 +50,8 @@ from uuid import uuid4
 
 log = logging.getLogger(__name__)
 
-#: the drawers, in rail order (no Flag drawer before C2)
-DRAWER_TITLES = {"data": "Data", "view": "View"}
+#: the drawers, in rail order
+DRAWER_TITLES = {"data": "Data", "view": "View", "flag": "Flag"}
 #: a drawer's width, and its container's with the padding (visplot's)
 SIDEBAR_WIDTH = 260
 SIDEBAR_WIDTH_COL = 268
@@ -71,7 +77,9 @@ KEYS = (
     ("A", "all antennas and windows again (and back to the grid)"),
     ("click a cell", "that antenna alone, in one plot (◀ ▶ step it)"),
     ("Esc  G", "back to the grid from a cell opened (Esc: the drawer first)"),
-    ("D  V", "open or close the Data / View drawer"),
+    ("D  V  F", "open or close the Data / View / Flag drawer"),
+    ("U  /  Shift+U", "undo / redo the last flag"),
+    ("B", "pin / unpin the flag bar"),
     ("?", "this list"),
 )
 
@@ -107,6 +115,10 @@ _KEY_CASES_JS = """
             break;
         case 'd': case 'D': if (dr) { dr.open('data'); done = true; } break;
         case 'v': case 'V': if (dr) { dr.open('view'); done = true; } break;
+        case 'f': case 'F': if (dr) { dr.open('flag'); done = true; } break;
+        case 'u': done = press(undo); break;
+        case 'U': done = press(redo); break;
+        case 'b': case 'B': if (flag_pin) { flag_pin.active = !flag_pin.active; done = true; } break;
 """
 
 # What the chips say (window.toolbar.chips_js): the quantity shown, and the
@@ -396,7 +408,8 @@ class CalPlotter:
                  owns_window: bool = True, refant=None, receptor_pair: bool = False,
                  unwrap: bool = False, badge: Optional[str] = None, worst_first: bool = False,
                  time_axis: str = "clock", prefs=None,
-                 kernel_name: Optional[str] = None, share_remote=None) -> None:
+                 kernel_name: Optional[str] = None, share_remote=None,
+                 flag_reach=None, flag_reason: str = "") -> None:
         # what Open… gives a calplot opened from this one (C1e4,
         # open_tab.sibling_arguments; share_remote is per window)
         self._init_args = {k: v for k, v in locals().items()
@@ -464,6 +477,11 @@ class CalPlotter:
         rows, cols = _grid_shape(len(self.info.antennas))
         self._rows = int(gridrows or rows)
         self._cols = int(gridcols or cols)
+        # flagging (C2b): the pending operations, what a new one reaches
+        from .flag_controls import CalFlagController
+        if isinstance(flag_reach, str):
+            flag_reach = [r.strip() for r in flag_reach.split(",") if r.strip()]
+        self.flags = CalFlagController(self, reach=flag_reach or (), reason=flag_reason)
         self._uid = str(uuid4())
         self._built = False
         self._app_context = None
@@ -547,6 +565,10 @@ class CalPlotter:
             parts.append(html.escape(cells))
         if self.source.time_axis == "index" and self.shown.x == "time":
             parts.append("solutions in order")
+        npend = len(self.flags.db) if getattr(self, "flags", None) is not None else 0
+        if npend:
+            parts.append(f"<b>{npend} flag operation{'s' if npend != 1 else ''} not yet "
+                         "written</b>")
         if self.drilled:
             parts.append("Esc: back to the grid")
         from .help_text import status_marker
@@ -592,6 +614,14 @@ class CalPlotter:
         quantity, and its ``also`` when a cell was opened; for *antennas*
         (indices; default those shown)."""
         from .panel import panel_data
+        v, kw = self._panel_args(antennas)
+        out = [panel_data(self.reader, v, **kw)]
+        if self.drilled and v.also:
+            out.append(panel_data(self.reader, v, v.also, **kw))
+        return out
+
+    def _panel_args(self, antennas=None) -> tuple:
+        """The view and ``panel_data``'s arguments for what the panel shows."""
         v = self.shown
         ants = list(self.source.antennas) if antennas is None else list(antennas)
         if self.drilled and len(ants) > 1 and v.color_by == "receptor":
@@ -600,9 +630,45 @@ class CalPlotter:
         kw = dict(spw=self.source.spw, antennas=ants,
                   show_flagged=self.source.show_flagged, theme=self._theme,
                   time_axis=self.source.time_axis, **self._options())
-        out = [panel_data(self.reader, v, **kw)]
-        if self.drilled and v.also:
-            out.append(panel_data(self.reader, v, v.also, **kw))
+        return v, kw
+
+    # ---- flagging (C2b): what flag_controls.CalFlagController asks ----------------------
+
+    def in_panel(self) -> bool:
+        """One plot is shown (a cell opened, or a one-plot view)."""
+        return bool(self.drilled or self.shown.layout != "grid")
+
+    def panel_points(self, i: int = 0):
+        """What plot *i* of the panel draws (``panel.panel_points``), or
+        None when it is not shown."""
+        from .panel import panel_points
+        v, kw = self._panel_args()
+        if i == 0:
+            return panel_points(self.reader, v, **kw)
+        if i == 1 and self.drilled and v.also:
+            return panel_points(self.reader, v, v.also, **kw)
+        return None
+
+    def after_flags(self) -> dict:
+        """The flags changed: what the page draws again -- the panel
+        (``{"panels"}``, its axes kept) or the grid (``{"grid": n}``)."""
+        self.source.reload()
+        if self.in_panel():
+            return {"panels": self.panels()}
+        return {"grid": len(self.source.labels())}
+
+    def flag_provenance(self) -> dict:
+        """Where a flag was made, for the "Describe pending flags" page."""
+        s = self.source
+        out = {"view": self.shown.name,
+               "antennas_shown": [self.info.antennas[a] for a in s.antennas],
+               "spws_shown": None if s.spw is None else list(s.spw)}
+        if s.refant is not None:
+            out["relative_to"] = self.info.antennas[s.refant]
+        if s.receptor_pair:
+            out["receptor_pair"] = True
+        if s.phase != "wrapped":
+            out["phase"] = s.phase
         return out
 
     def select(self, msg: dict) -> dict:
@@ -810,7 +876,11 @@ class CalPlotter:
         cm.reconnect_timeout = None
         self._pipe = cm.open(squash_queue=False, description="calplot")
         ids = {k: str(uuid4()) for k in ("select", "theme", "save_png", "save_prefs",
-                                          "open_ms", "open_ms_list")}
+                                          "open_ms", "open_ms_list", "flag_box", "flag_click",
+                                          "flag_action")}
+        self._pipe.register(ids["flag_box"], self.flags.handle_box)
+        self._pipe.register(ids["flag_click"], self.flags.handle_click)
+        self._pipe.register(ids["flag_action"], self.flags.handle_action)
         self._pipe.register(ids["open_ms"], self._handle_open)
         self._pipe.register(ids["open_ms_list"], self._handle_open_list)
         self._pipe.register(ids["select"], self._handle_select)
@@ -1008,7 +1078,7 @@ class CalPlotter:
                              active=self.views.index(self.shown),
                              width=SIDEBAR_WIDTH, stylesheets=[dark])
         view_prev, view_next = stepper("view")
-        flag_cb = CheckboxGroup(labels=["Show flagged solutions"],
+        flag_cb = CheckboxGroup(labels=["Show flagged solutions (to unflag)"],
                                 active=[0] if self.source.show_flagged else [],
                                 width=SIDEBAR_WIDTH, stylesheets=[dark])
         # the time axis, the badges and the cells' order (C1d)
@@ -1089,7 +1159,6 @@ class CalPlotter:
             helped(column(step_row((view_prev, view_next),
                                    "the views of a " + html.escape(info.caltype or "") + " table"),
                           view_rg, width=SIDEBAR_WIDTH), "quantity"),
-            helped(flag_cb, "flagged"),
             section("Time axis"), helped(axis_rb, "time_axis"),
             section("Cells"), helped(stat_sel, "badge"), helped(worst_cb, "worst"),
             muted("a cell far beyond the others, on the worse side, is outlined"),
@@ -1104,7 +1173,34 @@ class CalPlotter:
             helped(prefs_btn, "defaults"), prefs_row,
         ]
 
-        drawers = Drawers({"data": data_kids, "view": view_kids}, DRAWER_TITLES,
+        # ---- Flag drawer and the flag strip (C2b) ---------------------
+        from .flag_controls import CAL_FLAG_PREFIX_JS, CAL_FLAG_REPLY_JS
+        from cubevis.toolbox.flagging.strip import (add_strip_pin, strip_init_script,
+                                                    watch_flag_tools)
+        fw = self.flags.build_widgets(self._pipe, ids, uid=uid, grid_key=self.view.key,
+                                      notify_div=area.notify_div, status_div=area.status_div,
+                                      stylesheets=[dark], hover=helped, width=SIDEBAR_WIDTH - 4,
+                                      muted=muted)
+        flag_reply = CustomJS(args=self.flags.response_args,
+                              code=CAL_FLAG_PREFIX_JS + "cvApplyFlagResponse(cb_data.response);")
+        self.panel.add_flag_tools(self._pipe, ids["flag_box"], ids["flag_click"], flag_reply)
+        toolbars = [f.toolbar for f in self.panel.figs]
+        flag_strip = fw["strip"]
+        flag_pin = add_strip_pin(flag_strip, uid=uid, stylesheets=[dark],
+                                 hover=lambda w: helped(w, "flag_pin"))
+        strip_init_script(ac, uid=uid, strip=flag_strip, pin=flag_pin,
+                          tools=self.panel.flag_tools, toolbars=toolbars)
+        watch_flag_tools(toolbars, uid)
+        ac.add_init_script(code=CAL_FLAG_REPLY_JS,
+                           args=dict(uid=uid, grid_key=self.view.key, undo=fw["undo"],
+                                     redo=fw["redo"]),
+                           description="calplot flag replies")
+        flag_kids = [section("Flagging", margin=(0, 0, 2, 0)), *fw["drawer"][:1],
+                     section("Flagged solutions"), helped(flag_cb, "flagged"),
+                     section("Export / commit"), *fw["drawer"][1:]]
+
+        drawers = Drawers({"data": data_kids, "view": view_kids, "flag": flag_kids},
+                          DRAWER_TITLES,
                           start=None, pinned=False, uid=uid, width=SIDEBAR_WIDTH,
                           column_width=SIDEBAR_WIDTH_COL, stylesheet=dark,
                           title_color=SECTION_DARK)
@@ -1179,7 +1275,8 @@ class CalPlotter:
         ac.add_init_script(
             code=keys_js(_KEY_CASES_JS, helpers=_KEY_HELPERS_JS, title="calplot keys"),
             args=dict(uid=uid, owns_window=self._owns_window, keys=[list(k) for k in KEYS],
-                      steps=steps, grid_key=self.view.key, all_btn=all_btn),
+                      steps=steps, grid_key=self.view.key, all_btn=all_btn,
+                      undo=fw["undo"], redo=fw["redo"], flag_pin=flag_pin),
             description="calplot keys")
 
         # ---- Light / Dark ---------------------------------------------
@@ -1187,7 +1284,7 @@ class CalPlotter:
                    stat_sel, worst_cb, theme_btn, all_btn, back_btn, drawers.pin,
                    drawers.close, ant_prev, ant_next, spw_prev, spw_next, view_prev, view_next,
                    png_btn, png_path, png_scope, png_go, png_cancel, prefs_btn, prefs_path,
-                   prefs_go, prefs_cancel, help_btn] + self._open_widgets + grid_widgets + [b for b in nav if hasattr(b, "label")]
+                   prefs_go, prefs_cancel, help_btn, flag_pin] + fw["themed"] + self._open_widgets + grid_widgets + [b for b in nav if hasattr(b, "label")]
                   + [b for p in chip_btns.values() for b in p])
         hints = list(hints.values())
         status_col = area.finish(hints)
@@ -1227,12 +1324,13 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
                            args=restyle_args, description="theme at start")
 
         body = wpage.body_row(drawers.rail, drawers.column, grid_area, self.panel.layout)
-        ac.ui = wpage.root_column(wpage.page_css_div(), toolbar, body, readout, status_col,
-                                  uid=uid)
+        ac.ui = wpage.root_column(wpage.page_css_div(), toolbar, body, fw["preview_box"],
+                                  flag_strip, readout, status_col, uid=uid)
         self._models = dict(toolbar=toolbar, chips=chips, ant_cbg=ant_cbg, spw_cbg=spw_cbg,
                             view_rg=view_rg, flag_cb=flag_cb, theme_btn=theme_btn,
                             drawers=drawers, all_btn=all_btn, path_div=path_div,
-                            steppers=steps, grid_area=grid_area)
+                            steppers=steps, grid_area=grid_area, flag_strip=flag_strip,
+                            flag_pin=flag_pin, flag_widgets=fw)
         self._built = True
 
     # ------------------------------------------------------------------

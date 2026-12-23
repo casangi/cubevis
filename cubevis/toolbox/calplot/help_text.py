@@ -60,9 +60,32 @@ HELP = {
                  "what it opens with. A view is a grid (a cell per antenna) or one plot "
                  "(K's delay by antenna, all antennas overlaid).",
                  "cp-views"),
-    "flagged": ("<b>Show flagged solutions</b> \u2014 draw them as gray crosses; hidden, a "
-                "line breaks where one was.",
+    "flagged": ("<b>Show flagged solutions</b> \u2014 draw them as crosses, gray when written, "
+                "magenta when not yet written, so they can be unflagged; hidden, a line breaks "
+                "where one was.",
                 "cp-flagged"),
+    # the Flag drawer and the flag strip (C2b)
+    "flag_how": ("<b>Flagging</b> \u2014 in one plot (a cell opened): <b>Flag</b> or "
+                 "<b>Unflag</b> in its toolbar, then drag a box or click a solution. Nothing "
+                 "is written until Write flags.",
+                 "cp-flagging"),
+    "flag_reach": ("<b>Flag reaches</b> \u2014 what a flag takes besides the solutions drawn: "
+                   "the other receptor, every window, every antenna at those times, every "
+                   "channel. Stays as set.",
+                   "cp-flag-reach"),
+    "flag_reason": ("<b>Reason</b> \u2014 stored with each flag made from now on: in the "
+                    "saved file and the description of pending flags.",
+                    "cp-flag-reason"),
+    "flag_undo": ("<b>Undo, Redo, Clear</b> \u2014 the pending flags, one operation at a "
+                  "time (U, Shift+U); Clear drops them all, and Undo brings them back.",
+                  "cp-flag-undo"),
+    "flag_pin": ("<b>\U0001f4cc</b> \u2014 keep the flag bar shown (B); otherwise it shows "
+                 "while Flag or Unflag is chosen or the Flag drawer is open.",
+                 "cp-flag-undo"),
+    "flag_export": ("<b>Export / commit</b> \u2014 save the pending flags as a file, load "
+                    "one, write them to the table (backed up, read back), or restore a "
+                    "backup. Nothing happens until <b>Go</b>.",
+                    "cp-flag-export"),
     "time_axis": ("<b>Time axis</b> \u2014 clock time, or the solutions in order: each "
                   "solution time's place in the table, without the empty time between "
                   "scans, the scan changes marked.",

@@ -4,7 +4,7 @@ Slice C1c (``devel/notes/drs/calplot/calplot_c1_proposal.md``, section
 4.2): the grid's cells are images; one plot -- a cell opened from the
 grid, or a view whose ``layout`` is ``"one"`` (K's delay by antenna, the
 phases of every antenna overlaid) -- is drawn with native glyphs, so
-each solution can be hovered (and, in C2, flagged).
+each solution can be hovered and flagged (C2b: ``PanelFigures.add_flag_tools``).
 
 Two halves:
 
@@ -30,7 +30,7 @@ from typing import Optional, Sequence
 
 import numpy as np
 
-from .grid_source import (FLAGGED_COLOR, SCAN_LINE_COLOR, CalView, _display, _varies,
+from .grid_source import (FLAGGED_COLOR, PENDING_COLOR, SCAN_LINE_COLOR, CalView, _display, _varies,
                           gap_breaks, missing_times, quantity_name, read_options,
                           receptor_names, scan_changes, solution_index)
 
@@ -189,11 +189,15 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
         if s.refant is not None and s.refant[k] >= 0 and s.refant[k] != s.antenna[k]:
             tip.append(f"ref {info.antennas[int(s.refant[k])]}")
         flagged = bool(s.flag[k])
+        pending = s.pending is not None and bool(s.pending[k])
         if flagged:
-            tip.append("(flagged)")
+            tip.append("(flagged, not yet written)" if pending else "(flagged)")
+        elif pending:
+            tip.append("(unflagged, not yet written)")
         pts["x"].append(float(x[k]))
         pts["y"].append(float(y[k]))
-        pts["color"].append(FLAGGED_COLOR if flagged else colors[int(key[k])])
+        pts["color"].append((PENDING_COLOR if pending else FLAGGED_COLOR) if flagged
+                            else colors[int(key[k])])
         pts["marker"].append("x" if flagged else "circle")
         pts["tip"].append(html.escape("  ".join(tip)))
     out["n"] = len(idx)
@@ -278,11 +282,12 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
 #: fills the panel's figures from ``panel_data`` dicts.  Args: figs, srcs
 #: (per figure: {pts, lines, err}), tickers {time, basic, fixed},
 #: formatters {time, basic}, legend_div, title_div, note_divs.
-#: Installed as ``window.__cvCalPanel[uid] = fill(list)``.
+#: Installed as ``window.__cvCalPanel[uid] = fill(list, keep)``; *keep*:
+#: the axes stay as they are (zoomed in to flag, C2), only the points change.
 PANEL_JS = r"""
 window.__cvCalPanel = window.__cvCalPanel || {};
 const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
-window.__cvCalPanel[uid] = function (panels) {
+window.__cvCalPanel[uid] = function (panels, keep) {
     panels = panels || [];
     for (let i = 0; i < figs.length; i++) {
         const f = figs[i], d = panels[i], S = srcs[i];
@@ -308,7 +313,8 @@ window.__cvCalPanel[uid] = function (panels) {
         ax.axis_label = (i === figs.length - 1 || !panels[i + 1]) ? d.x_label : '';
         ay.axis_label = d.y_label;
         for (const [r, v] of [[f.x_range, d.x_range], [f.y_range, d.y_range]]) {
-            r.setv({start: v[0], end: v[1], reset_start: v[0], reset_end: v[1]});
+            if (keep) r.setv({reset_start: v[0], reset_end: v[1]});
+            else r.setv({start: v[0], end: v[1], reset_start: v[0], reset_end: v[1]});
         }
         note_divs[i].text = d.note ? esc(d.note) : '';
         note_divs[i].visible = !!d.note;
@@ -320,6 +326,28 @@ window.__cvCalPanel[uid] = function (panels) {
         ';font-size:15px">\u25cf</span> ' + esc(n) + '</span>').join(' ') +
         (d0.legend.length > 40 ? ' \u2026' : '') : '';
 };
+"""
+
+
+#: a click on a solution while Flag or Unflag is the chosen drag tool:
+#: where, in the plot's units, and its units per screen pixel (so Python
+#: takes the solution drawn nearest, within a few pixels).  Args: comm,
+#: msg_id, fig, panel, ft, ut (the figure's FlagTools), cb (the reply's
+#: CustomJS, given ``{response}``).
+_CLICK_JS = r"""
+const act = fig.toolbar.active_drag;
+if (act !== ft && act !== ut) return;
+const g = cb_data && cb_data.geometries;
+if (!g || !isFinite(g.x) || !isFinite(g.y)) return;
+const w = fig.inner_width || fig.width || 1, h = fig.inner_height || fig.height || 1;
+const msg = {x: g.x, y: g.y, panel: panel, flag: act === ft,
+             px: (fig.x_range.end - fig.x_range.start) / w,
+             py: (fig.y_range.end - fig.y_range.start) / h};
+if (window.__cvSetBusy) window.__cvSetBusy(true);
+comm.send(msg_id, msg, (resp) => {
+    if (window.__cvSetBusy) window.__cvSetBusy(false);
+    cb.execute(fig, {response: resp});
+});
 """
 
 
@@ -344,6 +372,8 @@ class PanelFigures:
             minsec="%H:%M:%S", days="%m-%d %H:%M"), "basic": BasicTickFormatter()}
         xr = Range1d(0, 1)
         self.figs, self.srcs, self.note_divs = [], [], []
+        self.pts_renderers: list = []
+        self.flag_tools: list = []
         for i in range(2):
             f = figure(x_range=xr, y_range=Range1d(0, 1), sizing_mode="stretch_both",
                        tools="pan,wheel_zoom,box_zoom,reset", active_drag="box_zoom",
@@ -360,6 +390,7 @@ class PanelFigures:
                       line_width=1, line_alpha=0.8)
             pts = f.scatter("x", "y", source=src["pts"], marker="marker", color="color",
                             size=6, line_width=1.5)
+            self.pts_renderers.append(pts)
             f.add_tools(HoverTool(renderers=[pts], tooltips="@tip{safe}"))
             f.toolbar.logo = None
             self.figs.append(f)
@@ -377,6 +408,32 @@ class PanelFigures:
         self.header = row(*head, self.title_div, self.legend_div, sizing_mode="stretch_width")
         self.layout = column(self.header, self.note_divs[0], self.figs[0], self.note_divs[1],
                              self.figs[1], sizing_mode="stretch_both", visible=False)
+
+    def add_flag_tools(self, comm, box_id: str, click_id: str, response_callback) -> list:
+        """Flag and Unflag (``FlagTool``) on each figure, and a click on a
+        solution while one of them is chosen (C2b): a box goes to
+        *box_id* with ``panel`` the figure's number; a click to
+        *click_id* with the point, the axes' units per pixel, the panel
+        and whether it flags.  *response_callback* (a ``CustomJS``) gets
+        each reply as ``cb_data.response`` (the click's too).  Returns the
+        tools."""
+        from bokeh.models import CustomJS, TapTool
+        from cubevis.bokeh.tools._flag_tool import FlagTool
+        out = []
+        for i, f in enumerate(self.figs):
+            ft = FlagTool(flag=True, comm=comm, msg_id=box_id, panel=str(i),
+                          response_callback=response_callback)
+            ut = FlagTool(flag=False, comm=comm, msg_id=box_id, panel=str(i),
+                          response_callback=response_callback)
+            tap = TapTool(renderers=[self.pts_renderers[i]], behavior="inspect")
+            tap.callback = CustomJS(
+                args=dict(comm=comm, msg_id=click_id, fig=f, panel=str(i), ft=ft, ut=ut,
+                          cb=response_callback),
+                code=_CLICK_JS)
+            f.add_tools(ft, ut, tap)
+            out += [ft, ut]
+        self.flag_tools = out
+        return out
 
     def script_args(self, uid: str) -> dict:
         return dict(uid=uid, figs=self.figs, srcs=self.srcs, tickers=self.tickers,

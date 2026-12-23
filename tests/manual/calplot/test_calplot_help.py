@@ -119,9 +119,12 @@ def test_no_cue_written_into_the_text(name):
 
 
 def test_every_help_is_wired_and_nothing_else():
-    src = (CODE / "cal_plotter.py").read_text(encoding="utf-8")
+    # the window's own (helped), and the flag controls' (hover: the same
+    # function, passed to CalFlagController.build_widgets)
+    src = (CODE / "cal_plotter.py").read_text(encoding="utf-8") + "\n" + \
+        (CODE / "flag_controls.py").read_text(encoding="utf-8")
     wired = set()
-    for m in re.finditer(r"\bhelped\(", src):       # the name closing each call
+    for m in re.finditer(r"\b(?:helped|hover)\(", src):   # the name closing each call
         depth, i = 1, m.end()
         while depth:
             depth += {"(": 1, ")": -1}.get(src[i], 0)

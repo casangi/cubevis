@@ -96,6 +96,43 @@ Nothing needs to move first.
   leaves out `CUBEVIS_TEST_KERNEL*` for every run, and calplot's browser
   `kernel` becomes `python3`.
 
+## 2b. C2b as built (2026-12-22, zip `calplot-c2b_c6604ae4.zip`)
+
+The Export / commit menu came along with C2b, because it is the shared
+`FlagFileMenu`. C2c keeps the "Describe pending flags" page.
+
+- `toolbox/calplot/flag_controls.py`: `CalFlagController(FlagFileMenu)`.
+  - The pending list, reaches and reason.
+  - `box` / `click` turned into operations through `panel_points`.
+  - Replies carry `panels` (the panel refilled with its axes kept) or
+    `grid` (the grid redrawn).
+  - `build_widgets`: the flag strip, the Flag drawer and the confirmation
+    box.
+- Panel: Flag/Unflag `FlagTool`s and a `TapTool` (click while one is
+  active) on both figures (`PanelFigures.add_flag_tools`);
+  `fill(panels, keep)`.
+- Window:
+  - A Flag drawer: how to flag; Show flagged (moved there from View, as
+    in visplot); Export / commit.
+  - The flag strip under the plots, with its pin.
+  - Keys F, U, Shift+U and B.
+  - The status line shows "N flag operations not yet written".
+  - New arguments `flag_reach=` and `flag_reason=`.
+- Drawing: pending flags shown magenta (visplot's pending colour) with
+  Show flagged on, in the panel and the grid. `CalGridSource.reload()`.
+- Shared menu changes:
+  - `CHANGE_NOUN` ("sample"; calplot: "solution") in commit and restore
+    reports.
+  - Remote restore no longer checks that the backup path exists locally
+    (it is the worker's path). This was a bug in visplot too.
+- Tests:
+  - `test_calplot_flag_window.py` (12, including remote), added to the
+    CI suite `calplot-flags`.
+  - Browser step "flag": 15 tables local (279/279) and 2 with
+    `--kernel python3` (39/39).
+- Note: on `tl016b.gc` many solutions are drawn on one spot, so one click
+  takes all of them (by design: what is drawn there).
+
 ## 3. Slices
 
 | Slice | What | Exit |

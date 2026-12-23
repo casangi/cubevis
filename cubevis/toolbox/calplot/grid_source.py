@@ -54,13 +54,16 @@ import numpy as np
 from ..gridplot.panel_spec import ColorBand, PanelSpec, RenderedPanel
 from ..gridplot.points import PointLayer, rasterize
 
-__all__ = ["CalView", "CalGridSource", "default_views", "FLAGGED_COLOR", "missing_times",
+__all__ = ["CalView", "CalGridSource", "default_views", "FLAGGED_COLOR", "PENDING_COLOR",
+           "missing_times",
            "STATS", "TIME_AXES", "cell_statistic", "outliers", "solution_index", "scan_changes",
            "grid_views",
            "gap_breaks", "quantity_name"]
 
 #: flagged solutions, when shown (visplot's default for flagged data)
 FLAGGED_COLOR = "#7f849c"
+#: flagged solutions not yet written, when shown (visplot's pending color, C2)
+PENDING_COLOR = "#ff00ff"
 
 Viewport = Tuple[float, float, float, float]
 
@@ -455,6 +458,10 @@ class CalGridSource:
             self._order()
         return reload or changed
 
+    def reload(self) -> None:
+        """Read the solutions again: their flags changed (C2)."""
+        self._load()
+
     # ---- data -------------------------------------------------------------------------------
 
     def _options(self) -> dict:
@@ -654,10 +661,12 @@ class CalGridSource:
                                                                           y1 + 50 * span]),
                                             SCAN_LINE_COLOR, size=0.0, line=True))
         if self.show_flagged:
-            f = cell & s.flag
-            if f.any():
-                layers.insert(0, PointLayer(self._x[f], self._y[f], FLAGGED_COLOR, marker="x",
-                                            size=self.marker + 0.5, line=False))
+            pend = s.pending if s.pending is not None else np.zeros(len(s), bool)
+            for f, color in ((cell & s.flag & ~pend, FLAGGED_COLOR),
+                             (cell & s.flag & pend, PENDING_COLOR)):     # not yet written
+                if f.any():
+                    layers.insert(0, PointLayer(self._x[f], self._y[f], color, marker="x",
+                                                size=self.marker + 0.5, line=False))
         return layers
 
     def _spec(self, a: int, vp: Viewport, status: str, note: Optional[str]) -> PanelSpec:

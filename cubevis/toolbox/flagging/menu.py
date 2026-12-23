@@ -93,6 +93,8 @@ class FlagFileMenu:
     #: giving ``capabilities()[reason]``.
     COMMIT_KINDS = {"commit": (None, "write", "write_reason")}
     AUTOSAVE_DELAY_S = 1.0
+    #: What one flag change is, in the menu's reports (calplot: "solution").
+    CHANGE_NOUN = "sample"
 
     def _init_menu(self) -> None:
         self._commit_pending: Optional[dict] = None
@@ -499,12 +501,12 @@ class FlagFileMenu:
                 return self.response(f"⚠ Give the backup{self._backup_ext()} file in the "
                                      "file box.",
                                      NOTIFY_WARN, refresh=False)
-            if not os.path.exists(path):
+            if not self.is_remote and not os.path.exists(path):      # remote: the worker's path
                 return self.response(f"⚠ {html.escape(path)} does not exist.", NOTIFY_WARN,
                                      refresh=False)
             rep = await asyncio.to_thread(self.reader.restore_flag_backup, path)
             self._after_disk_change()
-            what = (f"{rep['restored']:,} sample flag(s)" if "restored" in rep
+            what = (f"{rep['restored']:,} {self.CHANGE_NOUN} flag(s)" if "restored" in rep
                     else f"the flags of {rep.get('restored_rows', 0):,} row(s)")
             return self.response(f"Restored {what} from {html.escape(path)}", NOTIFY_OK)
         if kind in self.COMMIT_KINDS:
@@ -544,7 +546,7 @@ class FlagFileMenu:
                                  NOTIFY_OK, preview_closed=True)
         if rep.get("verified", True):
             text = (f"✓ Wrote {len(deltas)} operation(s) "
-                    f"({rep.get('expected_changes', 0):,} sample changes"
+                    f"({rep.get('expected_changes', 0):,} {self.CHANGE_NOUN} changes"
                     + self._commit_details(rep)
                     + "); verified. "
                     f"Previous flags saved as {where}.{where_extra}")
@@ -552,7 +554,7 @@ class FlagFileMenu:
         else:
             k = rep.get("mismatch_kinds", {})
             text = (f"⚠ Wrote {len(deltas)} operation(s), but {rep.get('mismatches', 0):,} "
-                    f"sample(s) differ from what {self.APP_NAME} showed "
+                    f"{self.CHANGE_NOUN}(s) differ from what {self.APP_NAME} showed "
                     f"({k.get('should_be_flagged', 0):,} not flagged, "
                     f"{k.get('should_be_unflagged', 0):,} not unflagged, "
                     f"{k.get('collateral', 0):,} changed that should not have). "

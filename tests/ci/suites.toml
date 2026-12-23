@@ -243,9 +243,14 @@ name = "calplot-flags"
 # backups, restore), the same through the remote reader on a kernel on
 # this computer (a worker that lost the list gets it again); real tables
 # need CALTABLES
-pytest = ["tests/manual/calplot/test_calplot_flags.py"]
+# C2b: the same in the window, without a browser (test_calplot_flag_window):
+# a box or click from the panel, drawn again, undo, reaches, refused in the
+# grid, the Export / commit menu writing, saving, loading and restoring,
+# and remotely.  The browser half: calplot_browser_check.py (step "flag")
+pytest = ["tests/manual/calplot/test_calplot_flags.py",
+          "tests/manual/calplot/test_calplot_flag_window.py"]
 args = ["-q"]
-requires = ["xarray", "arcae"]
+requires = ["xarray", "arcae", "bokeh"]
 
 [[suite]]
 name = "calplot-help"

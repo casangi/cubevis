@@ -23,6 +23,12 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
     cell         a click on a cell opens that antenna alone in one plot
                  (and the view's second quantity below it, if it has one);
                  Ant ▶ steps it there; Esc goes back to the grid, painted
+    flag         C2b, in a cell opened: Flag chosen in the plot's toolbar
+                 shows the flag bar; a box dragged over a solution and a
+                 click on another flag them (pending, gone from the plot);
+                 U undoes, Shift+U redoes; Show flagged draws pending flags
+                 magenta; Write flags asks first, and Reject writes nothing;
+                 Clear empties the list.  The table is not written.
     spw ▶        one window: the status line says which
     options      the View drawer's phase options (C1d): relative to another
                  antenna (the Y axis says so, or the status line says the
@@ -227,6 +233,18 @@ def check_table(table, a, check) -> None:
                 return pg.evaluate(f"""(t) => {MODELS}.some(m =>
                     ['text', 'axis_label'].some(k => typeof m[k] === 'string' && m[k].includes(t)))""", t)
 
+            def click_model(find_js):
+                # as a person would: not while the busy indicator is up
+                pg.wait_for_function("!document.getElementById('__cv_busy_overlay')",
+                                     timeout=120000)
+                box = pg.evaluate(f"""() => {{ const m = {MODELS}.find({find_js});
+                    const v = Bokeh.index.find_one_by_id(m.id);
+                    v.el.scrollIntoView({{block: 'center'}});
+                    const r = v.el.getBoundingClientRect();
+                    return [r.left + r.width / 2, r.top + r.height / 2]; }}""")
+                pg.mouse.click(*box)
+                pg.wait_for_timeout(300)
+
             # a CustomJS's args (a Map in BokehJS, or a plain object)
             ARGS = "const A = (cb) => (cb.args instanceof Map ? Object.fromEntries(cb.args) : (cb.args || {}));"
 
@@ -345,6 +363,97 @@ def check_table(table, a, check) -> None:
                   f" ({len(tips2)}); \u25b6 {len(tips_next)} of {ants[a2]}; "
                   f"Esc: {len(shown())} cells, painted ({back_colors} colors)")
 
+            # C2b: flagging in a cell opened -- a box, a click, undo, redo,
+            # pending drawn, Write flags asked and rejected, Clear
+            busy(); click_cell(ants[a1]); wait_panel()
+            FIG0 = (f"{MODELS}.filter(m => m.type === 'Figure' && m.toolbar.tools.some(t =>"
+                    " t.type === 'HoverTool' && t.tooltips === '@tip{safe}'))[0]")
+
+            def screen_pts():
+                """The panel's solutions as [x, y] on the screen."""
+                return pg.evaluate(f"""() => {{ const f = {FIG0};
+                    const v = Bokeh.index.find_one_by_id(f.id);
+                    const sc = f.renderers.find(x => x.data_source && 'tip' in x.data_source.data);
+                    const d = sc.data_source.data, r = v.canvas_view.el.getBoundingClientRect();
+                    const fx = v.frame.x_scale, fy = v.frame.y_scale;
+                    return [...d.x].map((x, k) => [r.left + fx.compute(x),
+                                                    r.top + fy.compute(d.y[k])]); }}""")
+
+            def flag_reply(act):
+                pg.evaluate("() => { window.__cvCalFlagged = undefined; }")
+                act()
+                pg.wait_for_function("window.__cvCalFlagged !== undefined", timeout=60000)
+                pg.wait_for_timeout(300)
+                return pg.evaluate("() => window.__cvCalFlagged") or {}
+
+            def strip_shown():
+                return pg.evaluate(f"""() => {{ const r = {MODELS}.find(m =>
+                    (m.css_classes || []).includes('cv-flag-strip')); return r ? r.visible : null; }}""")
+
+            strip_before = strip_shown()
+            pg.evaluate(f"""() => {{ const f = {FIG0};
+                f.toolbar.active_drag = f.toolbar.tools.find(t => t.at_pixel_res !== undefined && t.flag === true); }}""")
+            pg.wait_for_timeout(300)
+            strip_after = strip_shown()
+            pts0 = screen_pts()
+            n0 = len(pts0)
+            fx, fy = pts0[len(pts0) // 2]
+            pg.mouse.move(fx - 5, fy - 5)
+            r1 = flag_reply(lambda: (pg.mouse.down(), pg.mouse.move(fx + 5, fy + 5, steps=4),
+                                     pg.mouse.up()))
+            n1 = len(screen_pts())
+            pts1 = screen_pts()
+            cx, cy = pts1[0]
+            r2 = flag_reply(lambda: pg.mouse.click(cx, cy))
+            n2 = len(screen_pts())
+            pg.mouse.move(700, 500)
+            r3 = flag_reply(lambda: pg.keyboard.press("u"))
+            r4 = flag_reply(lambda: pg.keyboard.press("Shift+U"))
+            pg.keyboard.press("f")
+            pg.wait_for_timeout(400)
+            busy()
+            pg.evaluate(f"""() => {{ {MODELS}.find(m => m.type === 'CheckboxGroup'
+                && m.labels[0].startsWith('Show flagged')).active = [0]; }}""")
+            wait_panel()
+            colors = pg.evaluate(f"""() => {{ const f = {FIG0};
+                const sc = f.renderers.find(x => x.data_source && 'tip' in x.data_source.data);
+                return [...new Set(sc.data_source.data.color)]; }}""")
+            pg.keyboard.press("Escape")                      # the drawer off the plot
+            pg.wait_for_timeout(400)
+            pg.screenshot(path=os.path.join(out, "flag.png"))
+            pg.keyboard.press("f")
+            pg.wait_for_timeout(400)
+            # Write flags: the confirmation, rejected
+            flag_reply(lambda: (pg.evaluate(f"""() => {{ {MODELS}.find(m => m.type === 'Select'
+                && m.title === 'Export / commit').value = 'commit'; }}"""),
+                click_model("m => m.type === 'Button' && m.label === 'Go'")))
+            box_up = pg.evaluate(f"""() => {MODELS}.some(m => m.type === 'Button'
+                && m.label === 'Reject' && m.visible)""")
+            r7 = flag_reply(lambda: click_model("m => m.type === 'Button' && m.label === 'Reject'"))
+            r8 = flag_reply(lambda: click_model("m => m.type === 'Button' && m.label === 'Clear'"))
+            busy()
+            pg.evaluate(f"""() => {{ {MODELS}.find(m => m.type === 'CheckboxGroup'
+                && m.labels[0].startsWith('Show flagged')).active = []; }}""")
+            wait_panel()
+            pg.keyboard.press("Escape")                      # the drawer
+            pg.evaluate(f"""() => {{ const f = {FIG0};
+                f.toolbar.active_drag = f.toolbar.tools.find(t => t.type === 'BoxZoomTool'); }}""")
+            pg.wait_for_timeout(600)
+            ok = (strip_before is False and strip_after is True
+                  and r1.get("pending") == 1 and n1 < n0
+                  and r2.get("pending") == 2 and n2 < n1
+                  and r3.get("pending") == 1 and r4.get("pending") == 2
+                  and "#ff00ff" in colors and box_up
+                  and "nothing was written" in (r7.get("notify_text") or "")
+                  and r8.get("pending") == 0)
+            check("flag", ok,
+                  f"bar {strip_before}→{strip_after}; box: {r1.get('notify_text')!r} "
+                  f"({n0}→{n1} drawn); click: {r2.get('pending')} pending ({n2} drawn); "
+                  f"U {r3.get('pending')}, Shift+U {r4.get('pending')}; shown flagged "
+                  f"{colors}; write asked {box_up}, {r7.get('notify_text')!r}; "
+                  f"Clear {r8.get('pending')}")
+            mark(); pg.keyboard.press("Escape"); wait_drawn()
+
             spw_labels = pg.evaluate(f"""(ants) => {{ const c = {MODELS}.find(m => m.type === 'CheckboxGroup'
                 && JSON.stringify(m.labels) !== JSON.stringify(ants) && m.labels.length > 1
                 && /^\\d/.test(m.labels[0])); return c ? c.labels : null; }}""", ants)
@@ -416,17 +525,6 @@ def check_table(table, a, check) -> None:
             # This page, Save), and the same page written with no window
             # (calplot(plotfile=...)) at the cell size the browser measured:
             # the same pixels, badges, outlines, order and heading included
-            def click_model(find_js):
-                # as a person would: not while the busy indicator is up
-                pg.wait_for_function("!document.getElementById('__cv_busy_overlay')",
-                                     timeout=120000)
-                box = pg.evaluate(f"""() => {{ const m = {MODELS}.find({find_js});
-                    const v = Bokeh.index.find_one_by_id(m.id);
-                    v.el.scrollIntoView({{block: 'center'}});
-                    const r = v.el.getBoundingClientRect();
-                    return [r.left + r.width / 2, r.top + r.height / 2]; }}""")
-                pg.mouse.click(*box)
-                pg.wait_for_timeout(300)
             st = pg.evaluate("() => Object.values(window.__cvGrid)[0].state()")
             pattern = os.path.join(out, "{table}-plots", "{view}-page{page}.png")
             pg.keyboard.press("v")

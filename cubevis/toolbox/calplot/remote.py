@@ -24,7 +24,12 @@ On the wire: plain JSON.  ``CalInfo`` as a dict; ``CalSamples``' arrays as
 their bytes (base64) with dtype and shape (:func:`pack`), so they arrive
 exactly as they were, whatever the transport does with numpy arrays.
 
-Flags (writing them, C2) are not here yet.
+Flags (C2a): the pending operations are applied in the worker, where
+the table is (``apply_flag_deltas``), so reads there show them; and the
+Export / commit menu's four ``FlagCommitter`` methods run there.  The
+list is sent whole, with a token naming it; each read carries the token,
+and a worker without it (a new one, after the old died and the table was
+opened again) says so, gets the list again and is read again.
 """
 from __future__ import annotations
 
@@ -46,7 +51,8 @@ __all__ = ["CalplotRemoteBackend", "RemoteCalTableReader", "register",
 REGISTER_FUNCTION = "cubevis.toolbox.calplot.remote:register"
 _CLASS = "CalplotRemoteBackend"
 #: reads, safe to send again after the connection dropped and came back
-REPEATABLE = frozenset({"info", "read", "where"})
+REPEATABLE = frozenset({"info", "read", "where", "apply_flag_deltas", "pending_counts",
+                        "flag_commit_capabilities", "list_flag_backups"})
 #: what a dead worker means for calplot
 RESTART_HINT = "the next request starts a new one and opens the table again"
 
@@ -140,16 +146,47 @@ class CalplotRemoteBackend:
     def info(self) -> dict:
         return info_to_wire(self._reader.info())
 
-    def read(self, quantity: str, **kwargs: Any) -> dict:
+    def read(self, quantity: str, flag_token: str = "", **kwargs: Any) -> dict:
+        if flag_token != self._reader.flag_token:
+            return {"stale_flags": True}            # the caller sends its list, and reads again
         for k in ("time", "channel", "frequency"):
             if isinstance(kwargs.get(k), list):
                 kwargs[k] = tuple(kwargs[k])
         return samples_to_wire(self._reader.read(quantity, **kwargs))
 
+    # ---- flags (C2a) ----
+    def apply_flag_deltas(self, deltas: list, token: str = "") -> dict:
+        return self._reader.apply_flag_deltas(deltas, token=token)
+
+    def pending_counts(self) -> dict:
+        return self._reader.pending_counts()
+
+    def flag_commit_capabilities(self) -> dict:
+        return self._reader.flag_commit_capabilities()
+
+    def commit_pending_flags(self, deltas: list, **options: Any) -> dict:
+        return _json_safe(self._reader.commit_pending_flags(deltas, **options))
+
+    def list_flag_backups(self) -> list:
+        return _json_safe(self._reader.list_flag_backups())
+
+    def restore_flag_backup(self, backup_path: str) -> dict:
+        return _json_safe(self._reader.restore_flag_backup(backup_path))
+
     def close(self) -> None:
         close = getattr(self._reader, "close", None)
         if close is not None:
             close()
+
+
+def _json_safe(v):
+    if isinstance(v, dict):
+        return {str(k): _json_safe(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_json_safe(x) for x in v]
+    if isinstance(v, np.generic):
+        return v.item()
+    return v
 
 
 def register(comm, registry, **kwargs: Any) -> None:
@@ -190,6 +227,8 @@ class RemoteCalTableReader:
             except RemoteCallError as exc:
                 raise _local_error(exc, kernel_name) from None
         self.kernel_name = self._conn.kernel_name
+        self._deltas: list = []                 # the pending list, as dicts (C2a)
+        self._flag_token = ""
         try:
             self._where = self._call("where")
             self._info = info_from_wire(self._call("info"))
@@ -235,7 +274,50 @@ class RemoteCalTableReader:
                 kwargs[k] = v.tolist()
             elif isinstance(v, tuple):
                 kwargs[k] = list(v)
-        return samples_from_wire(self._call("read", quantity=quantity, **kwargs))
+        for _ in range(2):
+            out = self._call("read", quantity=quantity, flag_token=self._flag_token, **kwargs)
+            if not out.get("stale_flags"):
+                return samples_from_wire(out)
+            self._send_deltas()                 # a new worker: give it the pending list
+        raise RuntimeError("calplot: the remote worker did not take the pending flags")
+
+    # ---- flags (C2a): as ``CalTableReader``'s, done where the table is ----
+    @property
+    def flag_token(self) -> str:
+        return self._flag_token
+
+    def _send_deltas(self) -> dict:
+        return self._call("apply_flag_deltas", deltas=self._deltas, token=self._flag_token)
+
+    def apply_flag_deltas(self, deltas=(), token: str = "") -> dict:
+        import hashlib
+        import json
+        self._deltas = [d if isinstance(d, dict) else d.to_dict() for d in deltas]
+        self._flag_token = token or (hashlib.sha1(json.dumps(
+            [d.get("delta_id") for d in self._deltas] or ["-"]).encode()).hexdigest()
+            if self._deltas else "")
+        return self._send_deltas()
+
+    def pending_counts(self) -> dict:
+        return self._call("pending_counts")
+
+    def flag_commit_capabilities(self) -> dict:
+        return self._call("flag_commit_capabilities")
+
+    def commit_pending_flags(self, deltas, **options) -> dict:
+        ds = [d if isinstance(d, dict) else d.to_dict() for d in deltas]
+        rep = self._call("commit_pending_flags", deltas=ds, **options)
+        if not options.get("dry_run"):
+            self._deltas, self._flag_token = [], ""       # written: the worker's token is "" too
+        return rep
+
+    def list_flag_backups(self) -> list:
+        return self._call("list_flag_backups")
+
+    def restore_flag_backup(self, backup_path: str) -> dict:
+        rep = self._call("restore_flag_backup", backup_path=backup_path)
+        self._deltas, self._flag_token = [], ""
+        return rep
 
     def close(self) -> None:
         if self._closed:
@@ -258,7 +340,7 @@ def _as_app(call_timeout: Optional[float] = None) -> dict:
     return dict(class_name=_CLASS, register_function=REGISTER_FUNCTION, wire_types=[],
                 app="calplot",
                 call_timeout=30.0 if call_timeout is None else call_timeout,
-                data_methods=frozenset({"read"}),
+                data_methods=frozenset({"read", "commit_pending_flags", "restore_flag_backup"}),
                 data_timeout=600.0 if call_timeout is None else call_timeout,
                 restart_worker=True, restart_hint=RESTART_HINT, repeatable_methods=REPEATABLE)
 

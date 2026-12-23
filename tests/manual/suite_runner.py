@@ -38,6 +38,11 @@ _COUNT = re.compile(r"(\d+) (passed|failed|errors?|skipped|xfailed|xpassed|desel
 
 PYTEST_ARGS = ["-q", "-rfE", "-p", "no:cacheprovider"]
 
+#: the settings that point the tests at a kernel on another computer; with
+#: ``[run] remote = false`` (or ``--no-remote``) they are left out of every
+#: run, the setup's and any already in the environment alike
+REMOTE_ENV = ("CUBEVIS_TEST_KERNEL", "CUBEVIS_TEST_KERNEL_MS", "CUBEVIS_TEST_KERNEL_PS")
+
 
 @dataclass
 class Job:
@@ -107,7 +112,7 @@ def load_config(suite: Suite, path: Path) -> dict:
         cfg = tomllib.load(fh)
     run = {"files": "test_*.py", "skip": [], "outdir": f"~/{suite.name}-test-runs",
            "open_files": 8192, "timeout": 1800, "python": "",
-           "pytest_args": list(PYTEST_ARGS), **suite.run_defaults}
+           "pytest_args": list(PYTEST_ARGS), "remote": True, **suite.run_defaults}
     run.update(cfg.get("run", {}))
     env = {}
     for k, v in (cfg.get("env") or {}).items():
@@ -281,6 +286,9 @@ def run_job(suite: Suite, job: Job, run: dict, outdir: Path) -> dict:
             env.pop(k, None)
         else:
             env[k] = v
+    if not run["remote"]:
+        for k in REMOTE_ENV:
+            env.pop(k, None)
     py = run["python"] or sys.executable
     cmd = job.cmd(py, outdir) if job.cmd else [py, "-m", "pytest", str(job.path), *run["pytest_args"]]
     log = outdir / f"{job.name}.log"
@@ -363,6 +371,12 @@ def main(suite: Suite, argv=None, description: str = "") -> int:
                     help="only files whose names contain TEXT (repeatable)")
     ap.add_argument("--failed", action="store_true", help="only what failed in the last run")
     ap.add_argument("--list", action="store_true", help="show what would run, and stop")
+    rem = ap.add_mutually_exclusive_group()
+    rem.add_argument("--no-remote", dest="remote", action="store_false", default=None,
+                     help="leave out the remote-kernel settings for this run, whatever "
+                          "[run] remote says")
+    rem.add_argument("--remote", dest="remote", action="store_true", default=None,
+                     help="use them for this run, whatever [run] remote says")
     if suite.fetch:
         ap.add_argument("--fetch", action="store_true",
                         help="get or make the data the setup names, and stop")
@@ -389,7 +403,13 @@ def main(suite: Suite, argv=None, description: str = "") -> int:
         print("fetch: done; now: python " + script if rc == 0 else
               "fetch: not everything could be got or made (above)")
         return rc
+    if args.remote is not None:
+        cfg["run"]["remote"] = args.remote
     run, env = cfg["run"], cfg["env"]
+    run["remote"] = bool(run["remote"])
+    if not run["remote"]:
+        for k in REMOTE_ENV:
+            env.pop(k, None)
     base = Path(os.path.expanduser(run["outdir"]))
 
     only = None
@@ -410,6 +430,9 @@ def main(suite: Suite, argv=None, description: str = "") -> int:
         print(f"  {k}={v}")
         if k in suite.check_paths and not os.path.exists(v):
             print(f"  ** {k} does not exist: tests that need it will skip")
+    if not run["remote"]:
+        print("  remote = false: no remote kernel (" + ", ".join(REMOTE_ENV)
+              + " left out): kernel tests run on this computer or skip")
     for line in (suite.describe(cfg) if suite.describe else []):
         print(line)
     if args.list:

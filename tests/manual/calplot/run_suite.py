@@ -9,6 +9,7 @@ command line, for ``tests/manual/calplot``::
     python run_suite.py -k caltab -k grid      # only runs whose names contain these
     python run_suite.py --failed               # again, only what failed last time
     python run_suite.py --list                 # what would run, and with what
+    python run_suite.py --no-remote            # this once, no remote kernel ([run] remote)
     python run_suite.py --fetch                # get or make the tables the setup names
 
 The setup names the tables (``CALTABLES``: a folder holding ``tl016b/``
@@ -71,6 +72,11 @@ timeout = 900                # seconds per run
 # casa6 build) also runs the comparisons with CASA's own reads.
 python = ""
 pytest_args = ["-q", "-rfE", "-p", "no:cacheprovider"]
+# false: leave out the remote-kernel settings (CUBEVIS_TEST_KERNEL,
+# CUBEVIS_TEST_KERNEL_MS, CUBEVIS_TEST_KERNEL_PS) for every run, keeping them
+# here; the kernel tests then run as when they are left out (on a kernel
+# on this computer, or skipped).  --no-remote / --remote override this for one run.
+remote = true
 
 [browser]
 # cal_grid_browser_check.py: each table as a grid of antennas in Chromium;
@@ -83,7 +89,7 @@ views = [0]                  # which of each table's default views (0: the first
 chrome = ""                  # Chrome / Chromium executable or .app; empty: Google Chrome
 # C1e3: also the window with each table read on this Jupyter kernel
 # ("python3": a kernel on this computer, which must see the tables at the
-# same paths); empty: not
+# same paths); empty: not.  With [run] remote = false, "python3" instead.
 kernel = ""
 
 [fetch]
@@ -155,6 +161,8 @@ def extra_jobs(cfg: dict) -> list:
                 + (["--chrome", chrome] if chrome else []))
     jobs.append(Job("calplot_browser_check", win, dict(cfg["env"]), wcmd))
     kernel = str(b.get("kernel") or "").strip()
+    if kernel and not cfg["run"]["remote"]:
+        kernel = "python3"           # [run] remote = false: a kernel on this computer
     if kernel:
         # C1e3: the window with the tables read on a kernel; its Save PNG…
         # against a local plotfile=, the same pixels

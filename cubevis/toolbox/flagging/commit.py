@@ -42,7 +42,9 @@ The four methods
 
 ``list_flag_backups() -> list``
     The commit backups of this data, newest first:
-    ``[{"path", "created", "operations", ...}]``.
+    ``[{"path", "created", "operations", ...}]``; a ``"summary"`` (text),
+    when given, is what the menu shows instead of the operations
+    (calplot's backups count solutions and rows).
 
 ``restore_flag_backup(path) -> dict``
     Put back the flags a commit replaced.  The report says how much:

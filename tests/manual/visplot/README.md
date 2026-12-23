@@ -36,6 +36,8 @@ python run_suite.py --list      # what would run, with what
 
 `--init -c ~/.config/cubevis/visplot-tests.toml` keeps the setup outside the checkout; the runner finds it there too.
 
+**No remote kernel for a while?** Set `remote = false` in the setup's `[run]` section: the remote-kernel settings (`CUBEVIS_TEST_KERNEL`, `CUBEVIS_TEST_KERNEL_MS`, `CUBEVIS_TEST_KERNEL_PS`) stay in the file but are left out of every run, including any set in your shell, so the kernel tests run as when they are not given: on a kernel on this computer (`python3`), or skipped. `--no-remote` does the same for one run, and `--remote` the opposite.
+
 Run as one pytest process, the suite with the TW Hya data grows past what a laptop has. One process per file keeps the peak at one file's needs: the frame cache, the plotters, the reads. The runner also:
 
 - raises the open-file limit itself, so no `ulimit -n` is needed;

@@ -235,6 +235,19 @@ requires = ["xradio", "arcae", "xarray_ms", "bokeh"]
 after = "tiny-ms"
 
 [[suite]]
+name = "calplot-flags"
+# calplot C2a: flag operations on solutions (toolbox/calplot/flags.py) --
+# points and reaches, a box or a click on a plot taking what is drawn
+# there (panel.panel_points), the reader applying the whole pending list
+# and writing it (the four FlagCommitter methods over caltab.commit_flags,
+# backups, restore), the same through the remote reader on a kernel on
+# this computer (a worker that lost the list gets it again); real tables
+# need CALTABLES
+pytest = ["tests/manual/calplot/test_calplot_flags.py"]
+args = ["-q"]
+requires = ["xarray", "arcae"]
+
+[[suite]]
 name = "calplot-help"
 # calplot's in-window help: every cp- label its controls name is defined in
 # docs/source (calplot_help.md), none twice, cp-help the top of the page;

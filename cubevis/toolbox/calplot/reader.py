@@ -145,9 +145,11 @@ class CalSamples:
     time_index: Optional[np.ndarray] = None   # the solution's time, as its place on its
                                               # window's time axis (solutions of one time
                                               # share it: a B table's solution intervals)
+    pending: Optional[np.ndarray] = None      # bool: the flag is a change not yet written
+                                              # (differs from the table's, C2)
 
     _COLUMNS = ("y", "flag", "time", "frequency", "channel", "antenna", "spw", "receptor",
-                "field", "scan", "error", "refant", "time_index")
+                "field", "scan", "error", "refant", "time_index", "pending")
 
     def __len__(self) -> int:
         return int(self.y.shape[0])
@@ -219,6 +221,13 @@ def _wrap(v: np.ndarray) -> np.ndarray:
     return np.where(w == -np.pi, np.pi, w)
 
 
+def _either(a: Optional[np.ndarray], b: Optional[np.ndarray]) -> Optional[np.ndarray]:
+    """``a | b`` of two optional bool columns."""
+    if a is None or b is None:
+        return a if b is None else b
+    return a | b
+
+
 def _rereference(s: "CalSamples", rs: "CalSamples", ref: int) -> "CalSamples":
     """*s* less the reference antenna's solutions *rs* (``read(refant=)``)."""
     key = lambda x: np.stack([x.spw, x.time_index, x.receptor, x.channel], 1)  # noqa: E731
@@ -233,8 +242,9 @@ def _rereference(s: "CalSamples", rs: "CalSamples", ref: int) -> "CalSamples":
     if s.error is not None and rs.error is not None:
         err = np.hypot(s.error, rs.error[j])
     label = f"{s.label} − {s.antennas[ref]}" if s.antennas else s.label
+    pend = _either(s.pending, None if rs.pending is None else rs.pending[j])
     return replace(s, y=y, flag=s.flag | rs.flag[j], error=err, label=label,
-                   refant=np.full(len(s), ref, np.int64))
+                   refant=np.full(len(s), ref, np.int64), pending=pend)
 
 
 def _pair_receptors(s: "CalSamples", info) -> "CalSamples":
@@ -268,8 +278,9 @@ def _pair_receptors(s: "CalSamples", info) -> "CalSamples":
             err = np.hypot(a.error, b.error[j])
         units = a.units
         label = f"{base} difference {pair}{minus}{ref}"
+    pend = _either(a.pending, None if b.pending is None else b.pending[j])
     return replace(a, y=y, flag=a.flag | b.flag[j], error=err, units=units, label=label,
-                   receptor=np.zeros(len(a), np.int64), receptors=(pair,))
+                   receptor=np.zeros(len(a), np.int64), receptors=(pair,), pending=pend)
 
 
 def _unwrap(s: "CalSamples", along: str) -> "CalSamples":
@@ -322,6 +333,11 @@ class CalTableReader:
         first = next(iter(self._nodes.values())).dataset
         self._generic = S.RECEPTOR not in first.dims
         self._last = S.PARAMETER if self._generic else S.RECEPTOR
+        # the flags as in the store: what pending flags are applied to
+        # (``apply_flag_deltas``) and compared with (``pending``)
+        self._stored = {s: np.array(n[S.FLAG].data, dtype=bool, copy=True)
+                        for s, n in self._nodes.items()}
+        self._flag_token = ""
 
     # ---- opening -----------------------------------------------------------------------
 
@@ -554,7 +570,8 @@ class CalTableReader:
             error=cat("error") if has_error else None,
             antennas=info.antennas, receptors=info.receptors, fields=info.fields, scans=info.scans,
             evaluated=evaluated, refant=cat("refant", np.int64),
-            time_index=cat("time_index", np.int64))
+            time_index=cat("time_index", np.int64),
+            pending=cat("pending", bool) if all("pending" in p for p in parts) else None)
 
     def read(self, quantity: str, *, antenna: Names = None, spw: Names = None, field: Names = None,
              scan: Names = None, receptor: Names = None, time: Range = None, channel: Range = None,
@@ -638,6 +655,7 @@ class CalTableReader:
             idx = np.nonzero(mask)
             part = self._columns(s, ds, idx, a_number)
             part["flag"] = flag_all[idx]
+            part["pending"] = part["flag"] != self._stored[s][0][idx]
             if q.name == "snr":
                 part["y"], part["error"] = ds[S.SNR].values[0][idx].astype(np.float64), None
             elif q.name == "value":
@@ -766,6 +784,7 @@ class CalTableReader:
             part["frequency"] = np.tile(freq, n)
             part["channel"] = np.tile(np.arange(m, dtype=np.int64), n)
             part["y"], part["flag"], part["error"] = phase.ravel(), rep(flag_all[ti, ai, ci, ri]), None
+            part["pending"] = rep(flag_all[ti, ai, ci, ri] != self._stored[s][0][ti, ai, ci, ri])
             parts.append(part)
         return self._samples(q, parts, evaluated=True)
 
@@ -797,12 +816,17 @@ class CalTableReader:
 
     def commit_flags(self, **kwargs) -> dict[str, Any]:
         """Write the flags to the table (``cubevis.xarray.caltab.commit_flags``:
-        checked, backed up, read back).  Returns its report."""
+        checked, backed up, read back).  Returns its report.  What was
+        written is then the table's (no longer pending)."""
         from ...xarray.caltab import commit_flags
-        return commit_flags(self._tree, **kwargs)
+        report = commit_flags(self._tree, **kwargs)
+        if not kwargs.get("dry_run"):
+            self._take_as_stored()
+        return report
 
     def restore_flags(self, backup_path: str) -> dict[str, Any]:
-        """Put back what a commit replaced, in the table and in this reader."""
+        """Put back what a commit replaced, in the table and in this reader
+        (pending changes are dropped)."""
         from ...xarray.caltab import restore_flags
         report = restore_flags(backup_path, self.info().source)
         self.reload_flags()
@@ -826,5 +850,168 @@ class CalTableReader:
                 raise ValueError(f"{info.source} has changed since it was read; open it again")
             changed += int((new.values != node.dataset[S.FLAG].values).sum())
             node[S.FLAG].data[...] = new.values
-        self._info = None
+        self._take_as_stored()
         return changed
+
+    def _take_as_stored(self) -> None:
+        """The flags here are now the store's: nothing is pending."""
+        for s, node in self._nodes.items():
+            self._stored[s][...] = node[S.FLAG].data
+        self._flag_token = ""
+        self._info = None
+
+    # ---- pending flags (C2) ----------------------------------------------------------------
+
+    def apply_flag_deltas(self, deltas: Sequence[Any] = (), token: str = "") -> dict[str, int]:
+        """Make the flags here the store's with *deltas* applied in order
+        (``CalFlagDelta`` objects or their dicts): the whole pending list,
+        not a change to it, so sending it again does nothing new.
+        *token* names this list (``flag_token``).  Returns
+        ``pending_counts()``."""
+        from .flags import CalFlagDelta
+        for s, node in self._nodes.items():
+            node[S.FLAG].data[...] = self._stored[s]
+        for d in deltas:
+            d = d if isinstance(d, CalFlagDelta) else CalFlagDelta.from_dict(d)
+            self._apply_points(d.points, d.flag)
+        self._flag_token = str(token or "")
+        self._info = None
+        return self.pending_counts()
+
+    @property
+    def flag_token(self) -> str:
+        """The *token* of the last ``apply_flag_deltas`` ("" after opening
+        or a commit): a remote reader checks it to know its worker has
+        the pending list."""
+        return self._flag_token
+
+    def pending_counts(self) -> dict[str, int]:
+        """Solutions whose flag here differs from the store's:
+        ``{"flagged", "unflagged"}``."""
+        flagged = unflagged = 0
+        for s, node in self._nodes.items():
+            now, was = np.asarray(node[S.FLAG].data[0], bool), self._stored[s][0]
+            flagged += int((now & ~was).sum())
+            unflagged += int((~now & was).sum())
+        return {"flagged": flagged, "unflagged": unflagged}
+
+    def _apply_points(self, points, flagged: bool) -> int:
+        """Set *flagged* on the solutions *points* name (``flags.Point``:
+        time, antenna, spw, receptor, channel, each a value or ``"*"``).
+        Returns how many changed.
+
+        A point's time names an antenna's solution in a window when it is
+        that antenna's nearest solution time there and close enough:
+        within ``TIME_TOLERANCE``, or 0.4 of the antenna's shortest
+        spacing between solutions in that window (one solution: half its
+        interval, at least 30 s).  So a point taken in one window finds
+        the same solution interval in another (TL016B's windows' times
+        differ by a fraction of a second) and in another antenna (a Tsys
+        table's antennas have times of their own), and never the
+        neighbouring one.
+        """
+        from .flags import ANY, TIME_TOLERANCE
+        if not points:
+            return 0
+        info = self.info()
+        rec_names = list(info.receptors)
+        changed = 0
+        for s in sorted(self._nodes):
+            pts = [p for p in points if p[2] == ANY or int(p[2]) == s]
+            if not pts:
+                continue
+            ds = self._nodes[s].dataset
+            times = ds[S.TIME].values.astype(np.float64)
+            solved = (ds[S.SOURCE_ROW] >= 0).values                          # (time, antenna)
+            interval = (ds[S.INTERVAL].values.astype(np.float64) if S.INTERVAL in ds
+                        else np.zeros(solved.shape))
+            ant_index = {str(n): i for i, n in enumerate(ds[S.ANTENNA].values.astype(str))}
+            nchan, nlast = ds.sizes[S.FREQUENCY], ds.sizes[self._last]
+            hit = np.zeros(self._stored[s].shape[1:], dtype=bool)          # (time, ant, chan, last)
+            by_ant: dict[int, list] = {}
+            for t, a, _w, r, c in pts:
+                if r == ANY:
+                    ri = -1
+                elif str(r) in rec_names and rec_names.index(str(r)) < nlast:
+                    ri = rec_names.index(str(r))
+                else:
+                    continue
+                if c == ANY:
+                    ci = -1
+                elif 0 <= int(c) < nchan:
+                    ci = int(c)
+                else:
+                    continue
+                if a == ANY:
+                    ants = range(solved.shape[1])
+                elif str(a) in ant_index:
+                    ants = (ant_index[str(a)],)
+                else:
+                    continue
+                for ai in ants:
+                    by_ant.setdefault(ai, []).append((t, ri, ci))
+            for ai, items in by_ant.items():
+                rows = np.nonzero(solved[:, ai])[0]
+                if not rows.size:
+                    continue
+                tc = times[rows]
+                if rows.size > 1:
+                    tol = max(TIME_TOLERANCE, 0.4 * float(np.min(np.diff(tc))))
+                else:
+                    tol = max(TIME_TOLERANCE, 0.5 * float(interval[rows[0], ai]), 30.0)
+                tq = np.array([np.nan if t == ANY else float(t) for t, _, _ in items])
+                every = np.isnan(tq)
+                j = np.clip(np.searchsorted(tc, np.where(every, tc[0], tq)), 1, rows.size - 1) \
+                    if rows.size > 1 else np.zeros(len(items), np.int64)
+                if rows.size > 1:
+                    j = np.where(np.abs(tc[j - 1] - tq) <= np.abs(tc[j] - tq), j - 1, j)
+                ok = every | (np.abs(tc[j] - tq) <= tol)
+                for (t, ri, ci), jj, good, all_t in zip(items, j, ok, every):
+                    if not good:
+                        continue
+                    ti = rows if all_t else rows[jj]
+                    hit[ti, ai, slice(None) if ci < 0 else ci, slice(None) if ri < 0 else ri] = True
+            values = self._nodes[s][S.FLAG].data[0]
+            differ = hit & (values != bool(flagged))
+            changed += int(differ.sum())
+            values[differ] = bool(flagged)
+        return changed
+
+    # ---- FlagCommitter (toolbox/flagging/commit.py): the Export / commit menu ---------------
+
+    def flag_commit_capabilities(self) -> dict[str, Any]:
+        info = self.info()
+        fmt = self._tree.attrs.get("source_format") or "?"
+        source = str(info.source or "")
+        ok = bool(info.can_write_flags) and not source.startswith("synthetic:")
+        reason = "" if ok else (
+            "the table was not read from a file" if source.startswith("synthetic:") or not source
+            else f"flags cannot be written to a {fmt!r} source")
+        return {"format": fmt, "write": ok, "write_reason": reason}
+
+    def commit_pending_flags(self, deltas: Sequence[Any], **options) -> dict[str, Any]:
+        """``FlagCommitter``: the store's flags with *deltas* applied, then
+        written (``commit_flags``: backup, read back).  *options* go to
+        ``commit_flags`` (``backup=``, ``verify=``, ``dry_run=``)."""
+        self.apply_flag_deltas(deltas)
+        rep = dict(self.commit_flags(**options))
+        changes = int(rep.get("flagged", 0)) + int(rep.get("unflagged", 0))
+        rep["values_written"] = rep.get("written", 0)
+        rep["written"] = 0 if rep.get("dry_run") else changes
+        rep["expected_changes"] = changes
+        if "verified" not in rep and not rep.get("dry_run"):
+            rep["verified"] = changes == 0           # nothing to write: the store already says it
+        return rep
+
+    def list_flag_backups(self) -> list[dict[str, Any]]:
+        """``FlagCommitter``: the commit backups, newest first."""
+        out = []
+        for e in self.flag_backups():
+            out.append({**e, "operations": None,
+                        "summary": f"{e.get('flagged', 0)} flagged, "
+                                   f"{e.get('unflagged', 0)} unflagged, {e.get('rows', 0)} row(s)"})
+        return out
+
+    def restore_flag_backup(self, backup_path: str) -> dict[str, Any]:
+        """``FlagCommitter``: put back what a commit replaced."""
+        return self.restore_flags(backup_path)

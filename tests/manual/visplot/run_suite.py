@@ -9,6 +9,7 @@ not in shell history (Darrell, 2026-12-11)::
     python run_suite.py -k drawers -k prefs    # only files whose names contain these
     python run_suite.py --failed               # again, only what failed last time
     python run_suite.py --list                 # what would run, and with what
+    python run_suite.py --no-remote            # this once, no remote kernel ([run] remote)
 
 Why one process per file: run as one pytest process, the whole suite with
 the TW Hya data grows past what a laptop has.  The frame cache is
@@ -48,7 +49,8 @@ TEMPLATE = '''\
 # The data the tests read (see README.md in this directory).
 MS = "sis14_twhya_calibrated_flagged.ms"
 PS = "sis14_twhya_calibrated_flagged.ps.zarr"
-# The remote-kernel tests; leave these out to skip them.
+# The remote-kernel tests; leave these out (or set [run] remote = false)
+# to run them on a kernel on this computer instead.
 # CUBEVIS_TEST_KERNEL = "zuul06-visplot-devel"
 # CUBEVIS_TEST_KERNEL_MS = "/home/zuul06-2/dschieb/casa/visplot/sis14_twhya_calibrated_flagged.ms"
 # CUBEVIS_TEST_KERNEL_PS = "/home/zuul06-2/dschieb/casa/visplot/sis14_twhya_calibrated_flagged.ps.zarr"
@@ -67,6 +69,11 @@ timeout = 1800               # seconds per file (per backend pass)
 python = ""                  # the interpreter; empty: the one running this
 pytest_args = ["-q", "-rfE", "-p", "no:cacheprovider"]
 split_backends = true        # one process per backend for _backend_matrix files
+# false: leave out the remote-kernel settings (CUBEVIS_TEST_KERNEL,
+# CUBEVIS_TEST_KERNEL_MS, CUBEVIS_TEST_KERNEL_PS) for every run, keeping them
+# here; the kernel tests then run as when they are left out (on a kernel
+# on this computer, or skipped).  --no-remote / --remote override this for one run.
+remote = true
 '''
 
 

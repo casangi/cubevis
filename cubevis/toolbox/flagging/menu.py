@@ -65,6 +65,12 @@ NOTIFY_OK = "#a6e3a1"
 NOTIFY_WARN = "#f38ba8"
 
 
+def _backup_what(entry: dict) -> str:
+    """What a commit backup holds, for the menu: the committer's own
+    ``summary`` (calplot's: solutions and rows), else its operations."""
+    return entry.get("summary") or f"{entry.get('operations', '?')} op(s)"
+
+
 class FlagFileMenu:
     """The Export / commit menu's logic (see the module docstring)."""
 
@@ -447,7 +453,7 @@ class FlagFileMenu:
                                 NOTIFY_OK, refresh=False)
             out["backups"] = [
                 [e["path"], f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e['created']))}"
-                            f" · {e['operations']} op(s) · {os.path.basename(e['path'])}"]
+                            f" · {_backup_what(e)} · {os.path.basename(e['path'])}"]
                 for e in found]
             return out
         if kind == "recover":
@@ -464,7 +470,7 @@ class FlagFileMenu:
                 return self.response("No commit backups found next to the data.", NOTIFY_OK,
                                      refresh=False)
             lines = "; ".join(
-                f"{os.path.basename(e['path'])} ({e['operations']} op(s), "
+                f"{os.path.basename(e['path'])} ({_backup_what(e)}, "
                 f"{time.strftime('%Y-%m-%d %H:%M:%S', time.localtime(e['created']))})"
                 for e in found[:5])
             resp = self.response(f"{len(found)} backup(s), newest first: {html.escape(lines)}. "

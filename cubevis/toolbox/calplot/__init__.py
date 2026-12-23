@@ -19,6 +19,12 @@ Its window is ``cal_plotter.CalPlotter`` (C1b): the shared window of
     It reads CASA calibration tables (with arcae: no CASA needed), and
     trees saved to Zarr; the data layer is ``cubevis.xarray.caltab``.
 
+``flags`` (C2a)
+    Flag operations on solutions (``CalFlagDelta``, ``CalFlagDB``) and how
+    a box or a click on a plot becomes one.  The reader applies the
+    pending list (``apply_flag_deltas``) and writes it through the
+    ``FlagCommitter`` methods of ``cubevis.toolbox.flagging``.
+
 Nothing here imports Bokeh or CASA.
 """
 from __future__ import annotations

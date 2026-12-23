@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import datetime
 import html
+from types import SimpleNamespace
 from typing import Optional, Sequence
 
 import numpy as np
@@ -33,7 +34,7 @@ from .grid_source import (FLAGGED_COLOR, SCAN_LINE_COLOR, CalView, _display, _va
                           gap_breaks, missing_times, quantity_name, read_options,
                           receptor_names, scan_changes, solution_index)
 
-__all__ = ["panel_data", "PanelFigures", "PANEL_JS", "MAX_POINTS"]
+__all__ = ["panel_data", "panel_points", "PanelFigures", "PANEL_JS", "MAX_POINTS"]
 
 #: above this many solutions one plot is refused (ragavi's lesson at
 #: 30,000 points, with headroom); the grid draws them as images
@@ -45,26 +46,18 @@ def _utc(t: float) -> str:
         "%Y-%m-%d %H:%M:%S")
 
 
-def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=None,
-               antennas: Optional[Sequence[int]] = None, show_flagged: bool = False,
-               theme: str = "dark", max_points: int = MAX_POINTS, refant: Optional[int] = None,
-               receptor_pair: bool = False, phase: str = "wrapped",
-               time_axis: str = "clock") -> dict:
-    """What one plot of *quantity* (default the view's) shows, for the
-    antennas *antennas* (indices into ``info.antennas``; default all) and
-    windows *spw* (ids; default all).  A dict of plain lists:
-
-    ``title``, ``x_kind`` ("time", "frequency", "antenna"), ``x_label``,
-    ``y_label``, ``ticks`` (antenna names, for "antenna"), ``x_range``,
-    ``y_range``, ``pts`` {x, y, color, marker, tip}, ``lines`` {xs, ys,
-    color}, ``err`` {x0, y0, x1, y1, color}, ``legend`` [[name, color]],
-    ``n`` (solutions drawn), ``note`` (why nothing is, or "").
-
-    *refant*, *receptor_pair*, *phase*: as ``CalGridSource``'s (C1d),
-    applied where they mean something (``grid_source.read_options``).
-    *time_axis* "index": a time view against each solution time's place
-    in the table (``x_kind`` "index"), the scan changes drawn as lines.
-    """
+def panel_points(reader, view: CalView, quantity: Optional[str] = None, *, spw=None,
+                 antennas: Optional[Sequence[int]] = None, show_flagged: bool = False,
+                 theme: str = "dark", refant: Optional[int] = None,
+                 receptor_pair: bool = False, phase: str = "wrapped",
+                 time_axis: str = "clock") -> SimpleNamespace:
+    """The solutions of one plot with where they are drawn: ``s`` (the
+    ``CalSamples``), ``x`` and ``y`` (in the plot's units: ms, GHz, the
+    antenna's place; the quantity's display units), ``shown`` (drawn:
+    unflagged, or all with *show_flagged*), and what ``panel_data`` needs
+    besides (colors, labels).  Arguments as ``panel_data``'s.  calplot's
+    flagging (C2) picks solutions from these, so a box takes exactly
+    what is drawn under it."""
     from ..gridplot.palettes import categorical_cmap
     info = reader.info()
     quantity = quantity or view.quantity
@@ -127,6 +120,39 @@ def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=Non
         x_label = "Antenna"
     y_label = s.label + (f" ({units})" if units else "")
     title = quantity_name(quantity) + (f" \u2014 {names[0]}" if len(names) == 1 else "")
+    times = locals().get("times")
+    return SimpleNamespace(**{k: v for k, v in locals().items()
+                              if k not in ("reader", "view")})
+
+
+def panel_data(reader, view: CalView, quantity: Optional[str] = None, *, spw=None,
+               antennas: Optional[Sequence[int]] = None, show_flagged: bool = False,
+               theme: str = "dark", max_points: int = MAX_POINTS, refant: Optional[int] = None,
+               receptor_pair: bool = False, phase: str = "wrapped",
+               time_axis: str = "clock") -> dict:
+    """What one plot of *quantity* (default the view's) shows, for the
+    antennas *antennas* (indices into ``info.antennas``; default all) and
+    windows *spw* (ids; default all).  A dict of plain lists:
+
+    ``title``, ``x_kind`` ("time", "frequency", "antenna"), ``x_label``,
+    ``y_label``, ``ticks`` (antenna names, for "antenna"), ``x_range``,
+    ``y_range``, ``pts`` {x, y, color, marker, tip}, ``lines`` {xs, ys,
+    color}, ``err`` {x0, y0, x1, y1, color}, ``legend`` [[name, color]],
+    ``n`` (solutions drawn), ``note`` (why nothing is, or "").
+
+    *refant*, *receptor_pair*, *phase*: as ``CalGridSource``'s (C1d),
+    applied where they mean something (``grid_source.read_options``).
+    *time_axis* "index": a time view against each solution time's place
+    in the table (``x_kind`` "index"), the scan changes drawn as lines.
+    """
+    P = panel_points(reader, view, quantity, spw=spw, antennas=antennas,
+                     show_flagged=show_flagged, theme=theme, refant=refant,
+                     receptor_pair=receptor_pair, phase=phase, time_axis=time_axis)
+    (info, quantity, ants, names, opts, s, all_of_them, by_index, units, y, err, shown,
+     rec_names, key, colors, cats, x, x_label, y_label, title, times) = (
+        P.info, P.quantity, P.ants, P.names, P.opts, P.s, P.all_of_them, P.by_index, P.units,
+        P.y, P.err, P.shown, P.rec_names, P.key, P.colors, P.cats, P.x, P.x_label, P.y_label,
+        P.title, P.times)
 
     out = dict(title=title, x_kind="index" if by_index else view.x, x_label=x_label,
                y_label=y_label,

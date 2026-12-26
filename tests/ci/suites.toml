@@ -185,6 +185,18 @@ name = "syntax"
 command = ["{python}", "-m", "compileall", "-q", "cubevis"]
 
 [[suite]]
+name = "calibration"
+# calibration on the fly, A0 (cubevis.calibration): the Cal Library read and
+# written (ApplySpec), applycal's arguments, describe() against tables, the
+# session's cache over a stub engine (_calengine_NAME).  The CASA harness
+# against applycal is test_calibration_harness.py: casatasks and CALTABLES
+# (the simulated MS), with TL016B_MS the TL016B tables too
+pytest = ["tests/manual/calibration/test_calibration_spec.py",
+          "tests/manual/calibration/test_calibration_harness.py"]
+args = ["-q"]
+requires = ["xarray", "arcae"]
+
+[[suite]]
 name = "caltab"
 # the casa-caltab xarray backend (cubevis.xarray.caltab, calplot C0): the
 # schema table, the entry point, what is not a table; the synthetic source,

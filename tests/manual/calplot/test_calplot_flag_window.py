@@ -291,3 +291,30 @@ def test_describe_pending_flags(plotter):
     a, b = plotter.reader.read("phase"), again.read("phase")
     assert np.array_equal(a.flag, b.flag) and np.array_equal(a.pending, b.pending)
     assert again.pending_counts() == plotter.flags.counts()
+
+
+def test_one_antenna_is_a_cell_opened(tmp_path):
+    """One antenna in a grid view, however reached (stepped to, ticked
+    alone, asked for at the start), is shown as a cell opened: one plot,
+    flaggable -- not a grid of one cell (2026-12-26)."""
+    path = _table(tmp_path)
+    p = CalPlotter(path, prefs="none")
+    resp = p.select({"view": 0, "antennas": [2], "drill": False})
+    assert resp["mode"] == "panel" and resp["drill"] and p.in_panel()
+    assert len(resp["panels"]) == 2                        # G: amplitude under the phase
+    P = p.panel_points(0)
+    assert p.flags.box({**WHOLE, "flag": True, "panel": 0})["pending"] == 1
+    resp = p.select({"view": 0, "antennas": [1, 2], "drill": False})
+    assert resp["mode"] == "grid" and not resp["drill"]
+    resp = p.select({"view": 0, "antennas": [], "drill": False})      # all
+    assert resp["mode"] == "grid"
+    assert P is not None
+    # asked for at the start
+    p2 = CalPlotter(path, prefs="none", antenna="A01")
+    assert p2.drilled and p2.in_panel()
+    # a one-plot view is not changed by it
+    k = CalPlotter(_table(tmp_path / "k", "K") if (tmp_path / "k").mkdir() is None else None,
+                   prefs="none")
+    one = [i for i, v in enumerate(k.views) if v.layout != "grid"][0]
+    resp = k.select({"view": one, "antennas": [0], "drill": False})
+    assert resp["mode"] == "panel" and not resp["drill"]

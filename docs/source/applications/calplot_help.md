@@ -112,7 +112,8 @@ The toolbar's chips say what is plotted; their ◀ ▶ step it.
 * **SPW** ◀ ▶ (`[` `]`): one spectral window at a time. From all windows,
   ▶ shows the first and ◀ the last; then each step moves to the next.
 * **Ant** ◀ ▶ (← →): one antenna at a time, in the same way. A single
-  antenna fills the whole plot area.
+  antenna is shown as a cell opened ({ref}`cp-cell`): one plot, which
+  can be flagged; **Esc** goes back to the antennas shown before.
 * **A** shows all antennas and windows again.
 
 The Data drawer's ◀ ▶ do the same as the chips'.
@@ -124,7 +125,8 @@ The Data drawer's ◀ ▶ do the same as the chips'.
 In the Data drawer, tick the antennas and windows to show. None ticked
 and all ticked both mean all. Each antenna ticked is one cell, in the
 table's order (or the badge's: see {ref}`cp-badges`); the windows ticked
-share each cell.
+share each cell. One antenna ticked alone is shown as a cell opened
+({ref}`cp-cell`), not as a grid of one cell.
 
 **All antennas and windows** ticks everything again, and closes an
 opened cell.
@@ -153,8 +155,11 @@ antenna of that solution.
 ### A cell opened
 
 Click a cell to see that antenna alone in one plot drawn with Bokeh's own
-glyphs: hovering over a solution describes it, and the toolbar zooms and
-pans. For G and T tables the amplitude is shown below the phase, for B
+glyphs: hovering over a solution describes it, the toolbar zooms and
+pans, and its Flag and Unflag flag solutions ({ref}`cp-flagging`). Showing
+one antenna any other way (Ant ◀ ▶ or ← → from the grid, one antenna
+ticked, `antenna=` with one name) opens it the same way: a grid cell is a
+picture, with nothing in it to pick. For G and T tables the amplitude is shown below the phase, for B
 the phase below the amplitude.
 
 While a cell is open, the **Ant** ◀ ▶ (← →) step to the next antenna;
@@ -196,15 +201,18 @@ there, "missing" has no meaning, and only the last rule breaks a line.
 
 ## Flagging solutions
 
-Flags are made in one plot: open a cell (click it), or use a view that
-is one plot (K's delay by antenna). In the plot's toolbar choose
+Flags are made in one plot: open a cell (click it, or step to one
+antenna with Ant ◀ ▶ or ← →), or use a view that is one plot (K's delay
+by antenna). In the plot's toolbar choose
 **Flag** or **Unflag**, then
 
 * **drag a box**: the solutions drawn inside it, in both directions,
   are taken -- on phase against time, only those whose phase is inside
   the box, not every solution in that time range;
 * or **click a solution**: the one drawn nearest the pointer (within a
-  few pixels), and any drawn on the same spot.
+  few pixels), and any drawn on the same spot. There is no tool for
+  this in the toolbar: a click flags while Flag or Unflag is chosen,
+  and does nothing otherwise.
 
 A flagged solution disappears from the plot, and its line breaks there.
 To see the flags and unflag one, tick **Show flagged solutions** in the

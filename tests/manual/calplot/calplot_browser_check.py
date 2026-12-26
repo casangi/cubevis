@@ -13,11 +13,13 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
                  say Quantity <view>, SPW all, Ant all.  A type whose first
                  view is one plot (K: delay by antenna) opens to that
                  plot, and the checks below go on from its first grid view
-    ant ▶        the toolbar's Ant ▶: one cell, the first antenna, its
+    ant ▶        the toolbar's Ant ▶: the first antenna as a cell opened
+                 (one plot, not a grid of one cell): its Flag and Unflag
+                 in the toolbar, the click tool not, ◀ Grid shown, its
                  name on the chip and in the status line; ▶ again the
-                 second, ◀ back to the first
+                 second, ◀ back to the first; Esc back to every antenna
     key A        all antennas and windows again
-    key →        the next antenna (the keys act on the window)
+    key →        the next antenna (the keys act on the window), opened
     quantity ▶   the next view of the type: its quantity on the Y axis
                  (a grid), or its plot (one plot)
     cell         a click on a cell opens that antenna alone in one plot
@@ -303,25 +305,54 @@ def check_table(table, a, check) -> None:
                   f"{shown()}; {yname0!r}; {ants[live[0]]} painted ({colors} colors); "
                   f"chips {chip('Quantity')!r} {chip('SPW')!r} {chip('Ant')!r}")
 
-            pg.mouse.move(700, 500)
-            mark(); toolbar_btn(ants, 1); wait_drawn()
-            one = shown()
-            mark(); toolbar_btn(ants, 1); wait_drawn()
-            two = shown()
-            mark(); toolbar_btn(ants, -1); wait_drawn()
-            back = shown()
-            pg.screenshot(path=os.path.join(out, "one_antenna.png"))
-            ok = (one == ants[:1] and two == ants[1:2] and back == ants[:1]
-                  and (chip("Ant") or "").endswith(ants[0]) and ants[0] in status())
-            check("ant \u25b6", ok, f"{one} {two} {back}; chip {chip('Ant')!r}; {status()!r}")
+            def opened_on():
+                """The antenna the opened cell shows, with its state: [name or
+                None, drilled, ◀ Grid shown, the toolbar's tools shown]."""
+                vis, tips = panel(0)
+                st = pg.evaluate(f"""() => {{ const C = Object.values(window.__cvCalplot)[0];
+                    const f = {MODELS}.filter(m => m.type === 'Figure' && m.toolbar.tools.some(t =>
+                        t.type === 'HoverTool' && t.tooltips === '@tip{{safe}}'))[0];
+                    const back = {MODELS}.find(m => m.type === 'Button' && m.label === '\u25c0 Grid');
+                    return [C.mode === 'panel' && C.drill, back ? back.visible : null,
+                            f.toolbar.tools.filter(t => t.visible !== false).map(t =>
+                                t.at_pixel_res !== undefined ? (t.flag ? 'Flag' : 'Unflag')
+                                : t.type)]; }}""")
+                names = {t.split(" ")[0] for t in tips}
+                name = next(iter(names)) if vis and len(names) == 1 else None
+                return [name] + st
 
             pg.mouse.move(700, 500)
+            busy(); toolbar_btn(ants, 1); wait_panel()
+            one = opened_on()
+            busy(); toolbar_btn(ants, 1); wait_panel()
+            two = opened_on()
+            busy(); toolbar_btn(ants, -1); wait_panel()
+            back = opened_on()
+            pg.screenshot(path=os.path.join(out, "one_antenna.png"))
+            tools = one[3]
+            # an antenna with no solution unflagged is drawn empty: no name to read
+            def same(got, a):
+                return got[0] == ants[a] or (got[0] is None and a not in live)
+            ok = (same(one, 0) and same(two, 1) and same(back, 0)
+                  and one[1] and one[2] and "Flag" in tools and "Unflag" in tools
+                  and "TapTool" not in tools
+                  and (chip("Ant") or "").endswith(ants[0]) and ants[0] in status())
+            mark(); pg.keyboard.press("Escape"); wait_drawn()
+            esc = shown()
+            ok = ok and esc == ants
+            check("ant \u25b6", ok, f"{one[0]} {two[0]} {back[0]} opened {one[1]}, "
+                  f"\u25c0 Grid {one[2]}, tools {tools}; chip {chip('Ant')!r}; "
+                  f"Esc: {len(esc)} cells")
+
+            pg.mouse.move(700, 500)
+            busy(); toolbar_btn(ants, 1); wait_panel()
             mark(); pg.keyboard.press("a"); wait_drawn()
             check("key A", shown() == ants and (chip("Ant") or "").endswith("all"),
                   f"{len(shown())} cells; chip {chip('Ant')!r}")
 
-            mark(); pg.keyboard.press("ArrowRight"); wait_drawn()
-            check("key \u2192", shown() == ants[:1], f"{shown()}")
+            busy(); pg.keyboard.press("ArrowRight"); wait_panel()
+            right = opened_on()
+            check("key \u2192", same(right, 0) and right[1], f"{right[:3]}")
             mark(); pg.keyboard.press("a"); wait_drawn()
 
             if len(views) > 1:

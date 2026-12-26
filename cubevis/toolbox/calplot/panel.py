@@ -425,7 +425,9 @@ class PanelFigures:
                           response_callback=response_callback)
             ut = FlagTool(flag=False, comm=comm, msg_id=box_id, panel=str(i),
                           response_callback=response_callback)
-            tap = TapTool(renderers=[self.pts_renderers[i]], behavior="inspect")
+            # active but not in the toolbar: it does nothing alone, only
+            # while Flag or Unflag is chosen
+            tap = TapTool(renderers=[self.pts_renderers[i]], behavior="inspect", visible=False)
             tap.callback = CustomJS(
                 args=dict(comm=comm, msg_id=click_id, fig=f, panel=str(i), ft=ft, ut=ut,
                           cb=response_callback),

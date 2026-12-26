@@ -149,14 +149,18 @@ if (window.__cvCalplot[uid]) return;
 let timer = null, gen = 0;
 const C = {
     mode: start_panel ? 'panel' : 'grid',   // or 'panel': one plot in place of the grid
-    drill: false,          // a cell was opened (Esc goes back)
-    before: null,          // the antennas ticked when it was
+    drill: start_drill,    // a cell was opened (Esc goes back); one antenna shown is one
+    before: start_drill ? ant_cbg.labels.map((_, i) => i) : null,
+                           // the antennas ticked before it was
+    many: null,            // the last selection of several antennas (where Esc goes
+                           // back to when one was reached by stepping or ticking)
     // what is selected, sent to Python; the grid draws page 1 again, or
     // the panel is filled
     apply() {
         clearTimeout(timer);
         timer = setTimeout(() => {
             const my = ++gen;
+            if (ant_cbg.active.length !== 1) C.many = [...ant_cbg.active];
             const msg = {view: view_rg.active, spw: [...spw_cbg.active], antennas: [...ant_cbg.active],
                          show_flagged: flag_cb.active.includes(0), drill: C.drill,
                          refant: ref_sel.value === '' ? -1 : Number(ref_sel.value),
@@ -180,6 +184,15 @@ const C = {
                 const g = window.__cvGrid && window.__cvGrid[grid_key];
                 const was = C.mode;
                 C.mode = resp.mode;
+                // one antenna shown is a cell opened, however it was reached
+                // (stepped to, ticked alone): flaggable, and Esc goes back
+                if (resp.drill && !C.drill) {
+                    C.drill = true;
+                    C.before = C.many || ant_cbg.labels.map((_, i) => i);
+                } else if (resp.drill === false && C.drill) {
+                    C.drill = false;
+                    C.before = null;
+                }
                 back_btn.visible = C.drill;
                 for (const m of grid_bits) m.visible = resp.mode !== 'panel';
                 if (resp.mode === 'panel') {
@@ -474,6 +487,8 @@ class CalPlotter:
                                     phase="unwrapped" if unwrap else "wrapped",
                                     stat=badge or None, worst_first=worst_first,
                                     time_axis=time_axis)
+        # one antenna asked for (antenna="KP"): the window opens on it as a cell
+        self.drilled = self._lone(self.shown, self.source.antennas)
         rows, cols = _grid_shape(len(self.info.antennas))
         self._rows = int(gridrows or rows)
         self._cols = int(gridcols or cols)
@@ -634,6 +649,13 @@ class CalPlotter:
 
     # ---- flagging (C2b): what flag_controls.CalFlagController asks ----------------------
 
+    def _lone(self, view, ants) -> bool:
+        """One antenna in a grid view: shown as a cell opened (one plot,
+        flaggable; Esc back to the grid), not as a grid of one cell.
+        *ants*: antenna positions (empty: all)."""
+        n = len(ants) if ants else len(self.info.antennas)
+        return view.layout == "grid" and n == 1
+
     def in_panel(self) -> bool:
         """One plot is shown (a cell opened, or a one-plot view)."""
         return bool(self.drilled or self.shown.layout != "grid")
@@ -689,7 +711,7 @@ class CalPlotter:
             spw = [self.info.spws[i].id for i in spw_pos if 0 <= i < len(self.info.spws)]
             ants = [int(i) for i in (msg.get("antennas") or [])]
             self.shown = view
-            self.drilled = bool(msg.get("drill"))
+            self.drilled = bool(msg.get("drill")) or self._lone(view, ants)
             refant = msg.get("refant", ...)
             if refant is not ...:
                 refant = int(refant)
@@ -702,7 +724,7 @@ class CalPlotter:
                             worst_first=msg.get("worst"), time_axis=msg.get("time_axis"))
             panel = self.drilled or view.layout != "grid"
             out = {"n": len(self.source.labels()), "mode": "panel" if panel else "grid",
-                   "panels": self.panels() if panel else []}
+                   "panels": self.panels() if panel else [], "drill": self.drilled}
         except Exception as exc:                                    # noqa: BLE001 -- shown
             log.exception("calplot selection failed")
             return {"error": f"{type(exc).__name__}: {exc}"}
@@ -956,11 +978,12 @@ class CalPlotter:
 
         # ---- one plot (a view of one, or a cell opened) ---------------
         from .panel import PANEL_JS, PanelFigures
-        back_btn = Button(label="\u25c0 Grid", width=70, height=26, visible=False,
+        back_btn = Button(label="\u25c0 Grid", width=70, height=26, visible=self.drilled,
                           stylesheets=[dark], margin=(0, 4, 0, 4))
         back_btn.js_on_click(_call(uid, "C.back()"))
         self.panel = PanelFigures(helped(back_btn, "back"), theme=self._theme)
-        start_panel = self.shown.layout != "grid"
+        start_drill = self.drilled
+        start_panel = self.shown.layout != "grid" or start_drill
         nav_row.visible = readout.visible = not start_panel
         self.panel.layout.visible = start_panel
         ac.add_init_script(code=PANEL_JS, args=self.panel.script_args(uid),
@@ -1218,7 +1241,7 @@ class CalPlotter:
                       panel_col=self.panel.layout, back_btn=back_btn,
                       grid_bits=[nav_row, readout], phase_rb=phase_rb, ref_sel=ref_sel,
                       pair_rb=pair_rb, axis_rb=axis_rb, stat_sel=stat_sel, worst_cb=worst_cb,
-                      start_panel=start_panel),
+                      start_panel=start_panel, start_drill=start_drill),
             description="calplot selection")
         apply = _call(uid, "C.apply()")
         later = CustomJS(code=CHIPS_LATER_JS)

@@ -65,7 +65,8 @@ HELP = {
                 "where one was.",
                 "cp-flagged"),
     # the Flag drawer and the flag strip (C2b)
-    "flag_how": ("<b>Flagging</b> \u2014 in one plot (a cell opened): <b>Flag</b> or "
+    "flag_how": ("<b>Flagging</b> \u2014 in one plot (a cell opened, or one antenna): "
+                 "<b>Flag</b> or "
                  "<b>Unflag</b> in its toolbar, then drag a box or click a solution. Nothing "
                  "is written until Write flags.",
                  "cp-flagging"),

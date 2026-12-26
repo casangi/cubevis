@@ -412,7 +412,8 @@ class CalFlagController(FlagFileMenu):
             hover(reason_in, "flag_reason"),
             column(hover(row(*btns.values()), "flag_undo"), info, margin=(18, 4, 0, 4)))
         self.strip = strip
-        how = muted("Open a cell (click it) or a one-plot view; choose <b>Flag</b> or "
+        how = muted("Open a cell (click it, or step to one antenna) or a one-plot view; "
+                    "choose <b>Flag</b> or "
                     "<b>Unflag</b> in the plot's toolbar; drag a box, or click a solution. "
                     "Nothing is written until <b>Write flags</b> below.")
         drawer = [hover(how, "flag_how"),

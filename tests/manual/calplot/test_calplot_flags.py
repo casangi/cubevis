@@ -413,3 +413,55 @@ def test_real_reach_finds_the_same_interval(name, reach):
     assert len(np.unique(keys)) == len(keys) >= 2
     assert np.all(np.abs(took.time - t0) < 300)
     assert np.all(took.receptor == one.receptor[0]) and np.all(took.channel == one.channel[0])
+
+
+# ---------------------------------------------------------------------- #
+# against CASA: flagdata, and the data flags applycal derives (casatasks)  #
+# ---------------------------------------------------------------------- #
+
+def _casa_flags(path):
+    from casatools import table
+    tb = table()
+    tb.open(path)
+    try:
+        return tb.getcol("FLAG")
+    finally:
+        tb.close()
+
+
+def test_same_flags_as_flagdata(tmp_path):
+    """calplot's flags on a fringe table equal CASA's ``flagdata`` with the
+    same selection (2026-12-26, T17 of the calibration team's list): with
+    "All receptors" every element of the row; one receptor alone, its
+    four elements (phase, delay, rate, dispersive delay) and not the
+    other's -- which ``flagdata`` cannot select on such a table."""
+    import datetime
+    pytest.importorskip("casatasks")
+    from casatasks import flagdata
+    src = os.path.join(CALTABLES or "", "tl016b", "tl016b.gff")
+    if not CALTABLES or not os.path.isdir(src):
+        pytest.skip("no tl016b/tl016b.gff in CALTABLES")
+    ours, theirs, one = (str(tmp_path / n) for n in ("cp.gff", "casa.gff", "one.gff"))
+    for p in (ours, theirs, one):
+        shutil.copytree(src, p)
+    r = CalTableReader.open(ours)
+    s = r.read("delay", antenna="BR", spw=0, receptor="pol_0", include_flagged=False)
+    times = sorted(set(float(t) for t in s.time))[:3]
+    pts = [(t, "BR", 0, F.ANY, 0) for t in times]
+    r.apply_flag_deltas([F.CalFlagDelta(flag=True, points=pts, reach=("receptors",))])
+    assert r.commit_flags()["verified"]
+    for t in times:
+        f = lambda x: datetime.datetime.fromtimestamp(x, datetime.timezone.utc).strftime(
+            "%Y/%m/%d/%H:%M:%S.%f")[:-5]
+        flagdata(vis=theirs, mode="manual", antenna="BR", spw="0",
+                 timerange=f"{f(t - 1)}~{f(t + 1)}", flagbackup=False)
+    assert np.array_equal(_casa_flags(ours), _casa_flags(theirs))
+    # one receptor: its four elements of each of those rows, nothing else
+    r1 = CalTableReader.open(one)
+    r1.apply_flag_deltas([F.CalFlagDelta(flag=True, points=[(t, "BR", 0, "pol_0", 0)
+                                                               for t in times])])
+    assert r1.commit_flags()["verified"]
+    before, after = _casa_flags(src), _casa_flags(one)
+    rows = np.nonzero((after != before).any(axis=(0, 1)))[0]
+    assert len(rows) == 3
+    assert after[:4, :, rows].all() and np.array_equal(after[4:, :, rows], before[4:, :, rows])

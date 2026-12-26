@@ -3,7 +3,7 @@
 *cubevis `calplot`, 2026-12-17. For George Moellenbrock (CASA calibration),
 Des Small (xradio calibration schema, AstroVIPER), and the RADPS people
 who would use the same data. A companion to
-[`casa_caltab_xarray.md`](../../../docs/calplot/casa_caltab_xarray.md) (2026-11-16), which has
+[`casa_caltab_xarray.md`](casa_caltab_xarray.md) (2026-11-16), which has
 the background and the reader's design.*
 
 This collects, in one place, what we have run into while building a
@@ -71,6 +71,7 @@ the naming and units questions (Q8, Q13).
 | T14 | 2026-11-18 | **CAS-14723: fringe-fit tables will store the ordinary delay in s, not ns.** Nothing in a table says which it holds, so a reader that converts ns to s will make new tables' delays 10⁹ too small. | Takes ns (as every table so far); `CalTableReader.open(..., delay_unit="s")` reads a new table; with neither, a warning when delays come out below 1e-15 s (2026-12-17). A magnitude check is a fallback, not a fix. | **open** (Q9) |
 | T15 | 2026-12-16 | **A cal table's `SPECTRAL_WINDOW` subtable has no `BBC_NO`**, so a table alone cannot group windows by baseband (plotbandpass's `basebands`, `overlay='baseband'`). | Planned: read it from the MS named in `MSName` when it is at hand. | **open** (Q10) |
 | T16 | 2026-12-16 | **BPOLY tables**: not read yet. Their column layout (polynomial coefficients, the frequency range they are normalised to) has to be checked on a real table before coding. | Not read. | data wanted (section 3) |
+| T17 | 2026-12-26 | **`flagdata` cannot select one receptor of a fringe table.** Selection by solution element is through `correlation='Sol1'`, `'Sol2'`, …; on TL016B's `tl016b.gff` (CASA 6.7), `'Sol1'`, `'Sol2'` and `'Sol1,Sol2'` with `mode='manual'` all flag nothing ("There is no agent to run in list"). Every run warns "The 4th … 7th correlation is unknown: 37 … 40": the elements past the fourth (pol_1's phase, delay, rate and dispersive delay, T2) have no correlation type. Without `correlation`, `flagdata` flags all eight elements of a row, both receptors. | calplot flags one receptor's four elements (with the reach "All receptors", all eight). Checked against `flagdata` and `applycal` on TL016B: with both receptors, calplot's `FLAG` column and the data flags `applycal` derives from it are identical to `flagdata`'s (2026-12-26). | **open** (Q16) |
 
 ### 1.2 The xradio calibration schema (PR 578, branch `545-calset-schema`)
 
@@ -124,6 +125,12 @@ Grouped by who we think can answer. The numbers are referred to above.
   wrote it (and which version)? Will old tables be left as they are?
 - **Q10** (T15). Could a cal table's `SPECTRAL_WINDOW` carry the baseband
   (`BBC_NO`), as the MS's does?
+- **Q16** (T17). How is one receptor of a fringe table selected in
+  `flagdata` (and `flagcmd`)? Is `Sol1` meant to work for an 8-element
+  `FPARAM`, and which elements should it reach: the first receptor's four
+  parameters, or the first parameter only? Is flagging one receptor's
+  solution and not the other's something CASA supports on purpose for
+  fringe tables (calplot can now do it, and `applycal` honours it)?
 
 **For the schema (Des)**
 
@@ -293,3 +300,8 @@ So that the earlier document and this one agree:
 - Error bars only where the errors vary (T4).
 - `DataTree.ds` is deprecated in xarray 2026.12; the example now uses
   `.dataset`.
+- calplot writes flags (2026-12-22 to 26): box or click on solutions,
+  with reaches (all receptors, windows, antennas at those times,
+  channels), written to `FLAG` with a backup and read back. One receptor
+  is flagged as all its parameters together (T3); on a fringe table that
+  is four of the row's eight elements (T17).

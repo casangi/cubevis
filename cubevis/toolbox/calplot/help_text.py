@@ -82,6 +82,10 @@ HELP = {
     "flag_pin": ("<b>\U0001f4cc</b> \u2014 keep the flag bar shown (B); otherwise it shows "
                  "while Flag or Unflag is chosen or the Flag drawer is open.",
                  "cp-flag-undo"),
+    "flag_report": ("<b>Describe pending flags</b> \u2014 a page in a new tab: each pending "
+                    "operation, its reason, reach and solutions (times in UTC), and Python "
+                    "that repeats them on the table.",
+                    "cp-flag-report"),
     "flag_export": ("<b>Export / commit</b> \u2014 save the pending flags as a file, load "
                     "one, write them to the table (backed up, read back), or restore a "
                     "backup. Nothing happens until <b>Go</b>.",

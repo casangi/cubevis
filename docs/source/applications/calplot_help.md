@@ -283,6 +283,24 @@ What to do with the pending flags; nothing happens until **Go**.
   flags are copied to this computer after each change, in case the
   kernel is lost.
 
+(cp-flag-report)=
+
+### Describe pending flags
+
+A page in a new tab (allow pop-ups for the page if the browser blocks
+it) describing what is pending:
+
+* what is pending and what a new flag now reaches, and that nothing is
+  written yet;
+* each operation in order: flag or unflag, its reason and reach, how it
+  was made (a box or a click, on which quantity and view), how many
+  solutions it took, and the solutions themselves, per antenna, window
+  and receptor, with their channels and times (UTC);
+* **Python that repeats them**: the same operations applied in order to
+  the table's flags with `CalTableReader.apply_flag_deltas`, which gives
+  the flags this session has; its last line, commented out, writes
+  them (`commit_flags`: backed up, read back).
+
 (cp-time-axis)=
 
 ## The time axis

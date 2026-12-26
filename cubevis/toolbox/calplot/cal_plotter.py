@@ -1197,7 +1197,8 @@ class CalPlotter:
                            description="calplot flag replies")
         flag_kids = [section("Flagging", margin=(0, 0, 2, 0)), *fw["drawer"][:1],
                      section("Flagged solutions"), helped(flag_cb, "flagged"),
-                     section("Export / commit"), *fw["drawer"][1:]]
+                     section("Export / commit"), fw["drawer"][1],
+                     section("Pending flags"), fw["drawer"][2]]
 
         drawers = Drawers({"data": data_kids, "view": view_kids, "flag": flag_kids},
                           DRAWER_TITLES,

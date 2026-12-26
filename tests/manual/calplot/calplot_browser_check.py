@@ -28,6 +28,8 @@ For each table, one line per check (PASS/FAIL), and screenshots in DIR:
                  click on another flag them (pending, gone from the plot);
                  U undoes, Shift+U redoes; Show flagged draws pending flags
                  magenta; Write flags asks first, and Reject writes nothing;
+                 Describe pending flags opens a page with both operations
+                 and the Python repeating them;
                  Clear empties the list.  The table is not written.
     spw ▶        one window: the status line says which
     options      the View drawer's phase options (C1d): relative to another
@@ -430,6 +432,18 @@ def check_table(table, a, check) -> None:
             box_up = pg.evaluate(f"""() => {MODELS}.some(m => m.type === 'Button'
                 && m.label === 'Reject' && m.visible)""")
             r7 = flag_reply(lambda: click_model("m => m.type === 'Button' && m.label === 'Reject'"))
+            # Describe pending flags: a page in a new tab
+            with pg.context.expect_page(timeout=60000) as tab:
+                click_model("m => m.type === 'Button' && m.label === 'Describe pending flags'")
+            rp = tab.value
+            rp.wait_for_function("document.body && document.body.innerText.includes('Repeat these')"
+                                 " || document.body.innerText.includes('No pending')",
+                                 timeout=60000)
+            report = rp.evaluate("() => document.body.innerText")
+            rp.screenshot(path=os.path.join(out, "flag-report.png"), full_page=True)
+            rp.close()
+            described = ("#1 — Flag" in report and "#2 — Flag" in report
+                         and "Repeat these flags" in report and "apply_flag_deltas" in report)
             r8 = flag_reply(lambda: click_model("m => m.type === 'Button' && m.label === 'Clear'"))
             busy()
             pg.evaluate(f"""() => {{ {MODELS}.find(m => m.type === 'CheckboxGroup'
@@ -444,13 +458,14 @@ def check_table(table, a, check) -> None:
                   and r2.get("pending") == 2 and n2 < n1
                   and r3.get("pending") == 1 and r4.get("pending") == 2
                   and "#ff00ff" in colors and box_up
-                  and "nothing was written" in (r7.get("notify_text") or "")
+                  and "nothing was written" in (r7.get("notify_text") or "") and described
                   and r8.get("pending") == 0)
             check("flag", ok,
                   f"bar {strip_before}→{strip_after}; box: {r1.get('notify_text')!r} "
                   f"({n0}→{n1} drawn); click: {r2.get('pending')} pending ({n2} drawn); "
                   f"U {r3.get('pending')}, Shift+U {r4.get('pending')}; shown flagged "
                   f"{colors}; write asked {box_up}, {r7.get('notify_text')!r}; "
+                  f"described {described}; "
                   f"Clear {r8.get('pending')}")
             mark(); pg.keyboard.press("Escape"); wait_drawn()
 

@@ -14,8 +14,8 @@ menu (save, load, write, restore, autosave when remote) is the shared
 What the page shows of it is ``build_widgets``: the flag strip under the
 plots (its pin, Flag reaches, the reason, Undo / Redo / Clear and the
 pending count, ``flagging.strip``), the Flag drawer (how to flag, Show
-flagged, the Export / commit menu) and the confirmation box of a write
-or restore.
+flagged, the Export / commit menu, "Describe pending flags":
+``flag_report.py``) and the confirmation box of a write or restore.
 
 Every reply goes through ``CAL_FLAG_PREFIX_JS``: the shared
 ``cvApplyFlagResponse`` (notice, status line, pending count, confirmation
@@ -88,6 +88,25 @@ comm.send(msg_id, {action: 'config', reach: reach, reason: reason_in.value || ''
     window.__cvSetBusy(false);
     if (resp && resp.reach_text != null) reach_note.text = resp.reach_text;
     cvApplyFlagResponse(resp);
+});
+"""
+
+
+# "Describe pending flags": the tab opened in the click itself (pop-up
+# blockers allow window.open only there), filled when Python answers.  As
+# visplot's.  Args: comm, msg_id, and the response args.
+_REPORT_JS = r"""
+let w = null;
+try { w = window.open("", "_blank"); } catch (e) { console.warn("[calplot] window.open failed", e); }
+if (w) w.document.write("<html><body style='background:#1e1e2e;color:#cdd6f4;" +
+                        "font-family:sans-serif'><p>Describing the pending flags…</p></body></html>");
+window.__cvSetBusy(true);
+comm.send(msg_id, {action: 'report'}, (resp) => {
+    window.__cvSetBusy(false);
+    cvApplyFlagResponse(resp);
+    if (!resp || resp.report_html == null) return;
+    if (w && !w.closed) { w.document.open(); w.document.write(resp.report_html); w.document.close(); }
+    else if (notify_div) { notify_div.text = "⚠ Pop-up blocked: allow pop-ups to see the description."; }
 });
 """
 
@@ -249,6 +268,11 @@ class CalFlagController(FlagFileMenu):
         async def run():
             if action == "config":
                 return self.configure(msg)
+            if action == "report":
+                from .flag_report import report_html
+                out = self.response("", NOTIFY_OK, refresh=False)
+                out["report_html"] = await asyncio.to_thread(report_html, self)
+                return out
             resp = await self.menu_action(action, msg)
             if resp is not None:
                 return resp
@@ -377,6 +401,9 @@ class CalFlagController(FlagFileMenu):
             themed(w)
         wire_flag_actions(exp, btns, comm=comm, msg_id=ids["flag_action"],
                           response_args=rargs, prefix_js=prefix)
+        report_btn = themed(Button(label="Describe pending flags", width=width))
+        report_btn.js_on_click(CustomJS(args=dict(comm=comm, msg_id=ids["flag_action"], **rargs),
+                                        code=prefix + _REPORT_JS))
         reach_kids = list(reach_cbs.values())
         strip = strip_row(
             hover(row(column(reach_head, reach_note, width=180, margin=(0, 4, 0, 0)),
@@ -390,10 +417,11 @@ class CalFlagController(FlagFileMenu):
                     "Nothing is written until <b>Write flags</b> below.")
         drawer = [hover(how, "flag_how"),
                   hover(column(exp["sel"], exp["backups"], exp["path"], exp["go"], width=width),
-                        "flag_export")]
+                        "flag_export"),
+                  hover(report_btn, "flag_report")]
         self._widgets = dict(reach=reach_cbs, reason=reason_in, info=info, note=reach_note,
                              export=exp, **btns)
         return {"strip": strip, "drawer": drawer, "preview_box": pbox, "undo": btns["undo"],
                 "redo": btns["redo"], "info": info,
-                "themed": list(reach_cbs.values()) + [reason_in, acc, rej]
+                "themed": list(reach_cbs.values()) + [reason_in, acc, rej, report_btn]
                 + list(btns.values()) + list(exp.values())}

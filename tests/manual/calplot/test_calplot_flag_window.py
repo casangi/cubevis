@@ -259,3 +259,35 @@ def test_remote_flag_and_commit(tmp_path, monkeypatch):
         assert int(CalTableReader.open(path).read("phase").flag.sum()) == on_disk + took
     finally:
         p.close()
+
+
+def test_describe_pending_flags(plotter):
+    """The "Describe pending flags" page, and its Python repeating the
+    flags exactly (run here on the table)."""
+    import html as _html
+    import re
+    resp = run(plotter.flags.handle_action({"action": "report"}))
+    assert "No pending flag operations" in resp["report_html"]
+    assert "Repeat these flags" not in resp["report_html"]
+    plotter.flags.configure({"reach": ["receptors"], "reason": "RFI <spike>"})
+    P = plotter.panel_points(0)
+    k = int(np.nonzero(P.shown)[0][2])
+    plotter.flags.box(_box_around(P, k))
+    plotter.flags.configure({"reach": [], "reason": ""})
+    plotter.select({"view": 0, "antennas": [1], "drill": True, "show_flagged": True})
+    P = plotter.panel_points(0)
+    plotter.flags.box({**WHOLE, "flag": False, "panel": 0})
+    page = run(plotter.flags.handle_action({"action": "report"}))["report_html"]
+    assert page.startswith("<!DOCTYPE html>") and "Pending flags \u2014 t.G" in page
+    assert "#1 \u2014 Flag" in page and "#2 \u2014 Unflag" in page
+    assert "RFI &lt;spike&gt;" in page and "all receptors" in page
+    assert "Times (UTC)" in page and re.search(r"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}", page)
+    assert "box on" in page
+    script = _html.unescape(re.search(r"<pre class='cv-py'>(.*?)</pre>", page, re.S).group(1))
+    assert "# table.commit_flags()" in script
+    ns: dict = {}
+    exec(compile(script, "repeat.py", "exec"), ns)
+    again = ns["table"]
+    a, b = plotter.reader.read("phase"), again.read("phase")
+    assert np.array_equal(a.flag, b.flag) and np.array_equal(a.pending, b.pending)
+    assert again.pending_counts() == plotter.flags.counts()

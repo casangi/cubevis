@@ -133,6 +133,25 @@ The Export / commit menu came along with C2b, because it is the shared
 - Note: on `tl016b.gc` many solutions are drawn on one spot, so one click
   takes all of them (by design: what is drawn there).
 
+## 2c. C2c as built (2026-12-23, zip `calplot-c2c_73d95b80.zip`)
+
+- `toolbox/calplot/flag_report.py` builds the "Describe pending flags"
+  page, opened in a new tab from a button in the Flag drawer (as in
+  visplot). It shows:
+  - a summary;
+  - each operation (action, reason, reach, how it was made, the
+    solutions per antenna, window and receptor, with channels and times
+    in UTC);
+  - Python that repeats the flags.
+- **Change from the plan:** the script rebuilds the operations as
+  `CalFlagDelta`s and calls `CalTableReader.apply_flag_deltas`, not
+  `set_flags`, so it reproduces exactly the flags the session has. Its
+  last line, `commit_flags()`, is commented out.
+- A test runs the page's script and checks it gives the same flags. The
+  browser step "flag" opens the page: 15 tables, 279/279.
+- Still to do: Darrell's check that the flags read back in plotms and
+  that `applycal` honours them.
+
 ## 3. Slices
 
 | Slice | What | Exit |

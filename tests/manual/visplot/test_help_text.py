@@ -319,7 +319,12 @@ console.log(JSON.stringify([n1, v.markup_el.children.length, hv.shadow_el.childr
 def test_wiring_in_plotter():
     import inspect
     src = inspect.getsource(vp)
-    assert "tags=_helptext.help_tag(label)" in src
+    # The help rows and the status lines are built by the window's
+    # StatusArea (M0b1, 2026-12-16); visplot makes its rows through it.
+    from cubevis.toolbox.window import status as _status
+    area_src = inspect.getsource(_status.StatusArea)
+    assert "tags=_helptext.help_tag(label)" in area_src
+    assert "_hint = area.hint" in src and "area.finish(self._hint_divs())" in src
     assert "self._tb_help_btn = self._help_button(dark_btn)" in src
     assert 'self._hover(self._tb_help_btn, "tb_help")' in src
     assert "_helptext.KEY_HANDLER_JS" in src
@@ -327,7 +332,7 @@ def test_wiring_in_plotter():
     assert "window.__cvHelpCue(_shown)" in vp._NOTIFY_CHANGED_JS
     assert "window.__cvHelpCue(notify_div)" in vp._HIDE_HINT_JS
     assert "__cvHelpCue(cb_obj)" in vp._STATUS_TEXT_CUE_JS
-    assert "d.js_on_change(\"text\", CustomJS(code=_STATUS_TEXT_CUE_JS))" in src
+    assert "d.js_on_change(\"text\", CustomJS(code=STATUS_TEXT_CUE_JS))" in area_src
 
 
 # --------------------------------------------------------------------------

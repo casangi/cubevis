@@ -1,17 +1,20 @@
-"""Stable addresses for visplot's in-window help (2026-11-19).
+"""Stable addresses for the in-window help of visplot and calplot
+(2026-11-19; every application's prefix since M0d, 2026-12-18).
 
 Pressing **?** in the visplot window opens the documentation at the entry
 for what the status area is showing (``cubevis/toolbox/visplot/
 help_text.py``).  The code names an entry by a label, a MyST target such
 as ``(vp-flag-reach)=`` in ``applications/visplot_help.md``, and must not
 need to know which page that label is on or what its heading's anchor
-is: pages get reorganised.  So for every label starting with ``vp-`` this
-extension writes a small page
+is: pages get reorganised.  So for every label starting with an
+application's prefix (:data:`PREFIXES`: ``vp-`` visplot, ``cp-`` calplot)
+this extension writes a small page
 
     help/<label>.html   ->   ../<page>.html#<anchor>
 
 that forwards to it, and ``help/index.html``, which forwards to the page
-of the ``vp-help`` label.  The forward is relative, so it works in every
+of the ``vp-help`` label (visplot's Help button; calplot's opens
+``help/cp-help.html``, its own index label's page).  The forward is relative, so it works in every
 published copy (the latest at the top of the site, ``v<X.Y>/``,
 ``dev/<branch>/``) and in a local build opened from disk.
 
@@ -32,7 +35,12 @@ from __future__ import annotations
 import html
 import os
 
-PREFIX = "vp-"
+#: the applications' label prefixes, as ``cubevis.toolbox.window.help_text.
+#: PREFIXES`` (a test keeps the two the same; this file is read by Sphinx
+#: without importing cubevis)
+PREFIXES = ("vp-", "cp-")
+PREFIX = PREFIXES[0]                    # visplot's, as before
+#: help/index.html forwards to this label's page (visplot's Help button)
 INDEX_LABEL = "vp-help"
 HELP_DIR = "help"
 
@@ -79,7 +87,8 @@ def _stub(url: str, title: str) -> str:
 
 
 def help_targets(app) -> dict:
-    """``{label: (docname, anchor, title)}`` for every ``vp-`` label.
+    """``{label: (docname, anchor, title)}`` for every label with one of
+    :data:`PREFIXES`.
 
     A label may be put anywhere in the documentation, on any page: before
     a heading, or before a paragraph, list or note inside a section.
@@ -89,7 +98,7 @@ def help_targets(app) -> dict:
     titled = std.get("labels", {})
     out = {}
     for name, (doc, anchor) in std.get("anonlabels", {}).items():
-        if name.startswith(PREFIX) and doc:
+        if name.startswith(PREFIXES) and doc:
             title = titled.get(name, (None, None, None))[2]
             out[name] = (doc, anchor, title)
     return out

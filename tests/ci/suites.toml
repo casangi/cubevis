@@ -190,9 +190,14 @@ name = "calibration"
 # written (ApplySpec), applycal's arguments, describe() against tables, the
 # session's cache over a stub engine (_calengine_NAME).  The CASA harness
 # against applycal is test_calibration_harness.py: casatasks and CALTABLES
-# (the simulated MS), with TL016B_MS the TL016B tables too
+# (the simulated MS), with TL016B_MS the TL016B tables too.  A1a: visplot's
+# "corrected (on the fly)" (onthefly_reader): the arguments, the column's
+# names, the preferences and the coverage here; against applycal (locally,
+# and through a kernel's worker) with casatasks, xarray-ms and CALTABLES
 pytest = ["tests/manual/calibration/test_calibration_spec.py",
-          "tests/manual/calibration/test_calibration_harness.py"]
+          "tests/manual/calibration/test_calibration_harness.py",
+          "tests/manual/calibration/test_calibration_onthefly.py",
+          "tests/manual/calibration/test_calibration_onthefly_remote.py"]
 args = ["-q"]
 requires = ["xarray", "arcae"]
 

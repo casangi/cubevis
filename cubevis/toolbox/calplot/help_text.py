@@ -118,7 +118,8 @@ HELP = {
              "runs, named by a pattern: {table}, {view}, {page}; {antenna} for a file per "
              "antenna, {spw} per window. A folder in it is made.",
              "cp-save"),
-    "defaults": ("<b>Save my defaults\u2026</b> \u2014 the theme and the PNG name pattern, for "
+    "defaults": ("<b>Save my defaults\u2026</b> \u2014 the theme, the PNG name pattern and the Flag "
+                 "reaches, for "
                  "the next calplot. Only what differs from the defaults is written; an argument "
                  "to calplot still wins.",
                  "cp-defaults"),

@@ -235,7 +235,8 @@ The grid shows the pending flags too.
 
 What a flag takes besides the solutions drawn, as in AIPS's EDITA. Each
 stays as set until changed; the note above them says what a flag now
-takes.
+takes. All are off at the start unless **Save my defaults…** kept others
+(or `flag_reach=` names them).
 
 | Reach | A flag also takes |
 |---|---|
@@ -397,7 +398,8 @@ pages are named `…-page01.png`, `…-page02.png`.
 ## Save my defaults
 
 **Save my defaults…** (View drawer, *Save*) keeps, for the next calplot,
-the theme (Light / Dark) and the file name in Save PNG…'s row. **Save to**
+the theme (Light / Dark), the file name in Save PNG…'s row and the Flag
+reaches (Flag drawer) as they are set. **Save to**
 starts as the preferences file in use: your own,
 `~/.config/cubevis/prefs.json` (shared with visplot and interactive clean,
 each in its own part of it), or the one given by `prefs=` or
@@ -405,7 +407,7 @@ each in its own part of it), or the one given by `prefs=` or
 other than your own is read only when it is named (`prefs=` or
 `$CUBEVIS_PREFS`), and the message after saving says so.
 
-An argument to `calplot` (`theme="light"`) still wins over a saved
+An argument to `calplot` (`theme="light"`, `flag_reach="receptors"`) still wins over a saved
 default; `prefs=False` starts from the built-in defaults.
 
 ## Phase and receptors

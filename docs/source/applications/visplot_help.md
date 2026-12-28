@@ -142,6 +142,33 @@ Baselines from an antenna to itself.
   chosen here.
 * Applied by **Plot**.
 
+(vp-onthefly)=
+
+### Corrected (on the fly)
+
+With `callib=` (a Cal Library) or `gaintable=` (and `applycal`'s
+`gainfield=`, `interp=`, `spwmap=`, `calwt=`), the Data drawer's
+**Data column** also offers **CORRECTED (ON THE FLY)**: the data
+calibrated as given, as `applycal` would make CORRECTED_DATA, without
+writing the MS. `datacolumn="onthefly"` starts with it.
+
+* CASA's own code calibrates the plot's fields, windows and scans into
+  scratch data (a folder of its own, removed when visplot closes; the
+  preference `calibration.scratch_dir` says where), used again for every
+  view inside them. The first plot of a selection waits for it: seconds
+  for a small selection, longer for a large one.
+* Over the size limit (preference `calibration.scratch_gb`, 2 GB of
+  visibilities), it is narrowed to the plot's time range, then its
+  antennas or baselines, then its correlations, and made again more
+  often as the view moves. If even that is over the limit, the plot is
+  refused and says how large it would be.
+* A change to the MS or to a table (flags written in calplot, say) makes
+  it again.
+* Flags drawn on it are flags of the MS, shown in every column. Data
+  whose solutions are flagged show as flagged.
+* An MSv2 only, for now. With a remote kernel, the tables' paths are on
+  its computer, and so are the scratch data.
+
 ## Raster panels
 
 (vp-r-axes)=

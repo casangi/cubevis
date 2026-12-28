@@ -838,6 +838,25 @@ class RemoteReductionContext(ReductionContext):
         memo[key] = out
         return out
 
+    def set_calibration(self, args: dict, *, timeout: Optional[float] = None) -> None:
+        """Calibration on the fly (A1a): the worker's object made again on
+        the same data, with *args* (``onthefly_reader.calibration_arguments``,
+        and ``scratch_gb`` / ``scratch_dir``); its reader then answers the
+        ``"CORRECTED (ON THE FLY)"`` column, with the scratch data on the
+        kernel's computer.  Kept for a new worker too (the object's
+        arguments)."""
+        import dataclasses as _dc
+        import json as _json
+        from .onthefly_reader import ON_THE_FLY
+        kw = {"path": self._path, "backend_kind": self._backend_kind}
+        if args:
+            kw["calibration"] = _json.dumps(args)
+        self._conn.recreate(kw)
+        self.clear_memo()
+        cols = list(self._meta.data_columns)
+        if args and ON_THE_FLY not in cols:
+            self._meta = _dc.replace(self._meta, data_columns=tuple(cols) + (ON_THE_FLY,))
+
     def clear_memo(self) -> None:
         """Forget memoised coordinate queries (e.g. after the data changed
         on disk without a Reload)."""

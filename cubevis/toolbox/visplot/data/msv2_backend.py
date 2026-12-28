@@ -688,7 +688,21 @@ class MSv2Backend(XArrayReader):
         xarray-ms always names it ``VISIBILITY`` in its MSv4 view
         regardless of the underlying MSv2 column name (confirmed test_01).
         Falls back to ``DATA`` for forward-compatibility.
+
+        A backend made with ``data_column="CORRECTED_DATA"`` (or
+        ``"MODEL_DATA"``) reads xarray-ms's ``VISIBILITY_CORRECTED``
+        (``VISIBILITY_MODEL``) instead (A1a, 2026-12-28: calibration on the
+        fly's scratch MS, when CASA had to write CORRECTED_DATA).  The Data
+        drawer still offers one column per backend.
         """
+        col = str(self._data_column or "DATA").upper()
+        other = {"CORRECTED_DATA": "VISIBILITY_CORRECTED", "CORRECTED": "VISIBILITY_CORRECTED",
+                 "MODEL_DATA": "VISIBILITY_MODEL", "MODEL": "VISIBILITY_MODEL"}.get(col)
+        if other is not None:
+            if other in ds.data_vars:
+                return ds[other]
+            raise KeyError(f"No {other} variable ({col}) in partition with "
+                           f"dims={dict(ds.sizes)}.  Available: {list(ds.data_vars)}")
         for name in ("VISIBILITY", "DATA"):
             if name in ds.data_vars:
                 return ds[name]

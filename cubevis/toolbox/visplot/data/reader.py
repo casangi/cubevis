@@ -1246,8 +1246,8 @@ def _resolve_vis_variable(ds: xr.Dataset, data_column: str) -> str:
     """
     column_map = {
         "DATA": ["VISIBILITY", "DATA"],
-        "CORRECTED": ["CORRECTED_DATA", "CORRECTED"],
-        "MODEL": ["MODEL_DATA", "MODEL"],
+        "CORRECTED": ["CORRECTED_DATA", "CORRECTED", "VISIBILITY_CORRECTED"],
+        "MODEL": ["MODEL_DATA", "MODEL", "VISIBILITY_MODEL"],
     }
     candidates = column_map.get(data_column.upper(), [data_column])
     for name in candidates:

@@ -3526,6 +3526,22 @@ class VisibilityPlotter:
         Comma-separated correlation labels (``"XX,YY"``).  Default: all.
     datacolumn : str
         Visibility column: ``"data"``, ``"corrected"``, or ``"model"``.
+    callib : str
+        Calibration on the fly: a Cal Library (CASA's ``docallib`` file, or
+        its text: one ``caltable='...' ...`` line a table).  The Data
+        drawer then offers "CORRECTED (ON THE FLY)" (``datacolumn=
+        "onthefly"`` starts with it): the selection is
+        calibrated by CASA's own code into scratch data (preference
+        ``calibration.scratch_dir``; at most ``calibration.scratch_gb``,
+        2 GB, before it is narrowed to the view, or refused), never into
+        the MS.  Flags drawn on it are the MS's.  An MSv2 only, for now;
+        with a remote kernel, the tables' paths are on its computer.
+    gaintable : str or list
+        Calibration on the fly as ``applycal`` gives it, instead of
+        ``callib``: the tables, with ``gainfield``, ``interp``, ``spwmap``
+        and ``calwt`` as in ``applycal`` (one value, or one per table).
+    gainfield, interp, spwmap, calwt
+        ``applycal``'s, with ``gaintable``.
     averaging : str
         How raster cells combine the samples they cover: ``"vector"``
         (default; average the complex visibility, then take Amplitude /
@@ -3946,6 +3962,12 @@ class VisibilityPlotter:
         uvrange:          str           = "",
         correlation:      str           = "",
         datacolumn:       str           = "data",
+        callib:           Optional[str] = None,
+        gaintable:        str | list | None = None,
+        gainfield:        str | list | None = None,
+        interp:           str | list | None = None,
+        spwmap:           Optional[list] = None,
+        calwt:            bool | list | None = None,
         # Literal, not DEFAULT_AVERAGING: sync_layers copies this default
         # verbatim into the generated task layers, where that name does
         # not exist.  test_raster_averaging pins the two together.
@@ -4114,6 +4136,12 @@ class VisibilityPlotter:
         # grid repeats in every cell, apart from Panels A and B.  None: a
         # copy of Panel A, made the first time Grid is shown.
         self._grid_panel_arg = grid_panel
+        # Calibration on the fly (A1a, 2026-12-28): checked now, applied
+        # where the data are (_resolve_config, after they are opened).
+        from .onthefly_reader import calibration_arguments
+        self._cal_args = calibration_arguments(callib=callib, gaintable=gaintable,
+                                               gainfield=gainfield, interp=interp,
+                                               spwmap=spwmap, calwt=calwt)
 
         # A failure once the data are open closes them (and a remote
         # kernel) here, not in __del__ at interpreter exit, where closing a
@@ -4382,6 +4410,36 @@ class VisibilityPlotter:
         self._plot_width, self._plot_height = cell_sizes(
             self._row_height, self._column_width, lay)[0]
 
+    def _apply_calibration(self) -> None:
+        """Calibration on the fly (A1a): the reader made to answer
+        ``"CORRECTED (ON THE FLY)"`` (``onthefly_reader``) -- here, or in
+        the remote worker, where the data are.  Without ``callib=`` /
+        ``gaintable=``, nothing.  A ``datacolumn=`` of the on-the-fly
+        column without them is refused."""
+        from .onthefly_reader import ON_THE_FLY, wrap_reader
+        args = getattr(self, "_cal_args", None)
+        if not args:
+            if self._datacolumn == ON_THE_FLY:
+                raise ValueError(f"datacolumn={ON_THE_FLY.lower()!r} needs callib= or "
+                                 "gaintable= (what to apply)")
+            return
+        remote = next((o for o in (self._context, self._reader)
+                       if type(o).__name__ == "RemoteReductionContext"), None)
+        if remote is not None:
+            remote.set_calibration(dict(
+                args, scratch_gb=self._prefs.get("calibration", "scratch_gb"),
+                scratch_dir=self._prefs.get("calibration", "scratch_dir")))
+        else:
+            vis = getattr(self, "_ms_path", None)
+            if not vis:
+                raise ValueError("calibration on the fly needs an MSv2 (a measurement set) "
+                                 "for now")
+            self._reader = wrap_reader(self._reader, vis, args, prefs=self._prefs)
+        cols = list(self._meta.data_columns)
+        if ON_THE_FLY not in cols:
+            import dataclasses as _dc
+            self._meta = _dc.replace(self._meta, data_columns=tuple(cols) + (ON_THE_FLY,))
+
     def _resolve_config(
         self,
         *,
@@ -4447,7 +4505,8 @@ class VisibilityPlotter:
         self._timerange_str = timerange
         self._uvrange_str   = uvrange
         self._corr_str      = correlation
-        self._datacolumn    = datacolumn.upper()
+        from .onthefly_reader import normalize_datacolumn as _norm_col
+        self._datacolumn    = _norm_col(datacolumn)
         # HRS H1 (2026-10): raster cell averaging, "vector" | "scalar".
         # The INITIAL value for every raster panel; after construction
         # each panel carries its own (VisibilityRaster.averaging, set
@@ -4604,6 +4663,7 @@ class VisibilityPlotter:
             if self._version_warning:
                 log.warning("visplot: %s", self._version_warning)
 
+        self._apply_calibration()
         fc = getattr(self, "_frame_cache_mb", None)
         if fc is not None and hasattr(self._reader, "set_frame_cache_limit_mb"):
             self._reader.set_frame_cache_limit_mb(fc)
@@ -7795,7 +7855,9 @@ for (const dt of other.tools) {
             self._spw_str = msg["spw"]
             self._spw_ids = None
         if "correlation" in msg: self._corr_str     = msg["correlation"]
-        if "datacolumn"  in msg: self._datacolumn   = msg["datacolumn"].upper()
+        if "datacolumn"  in msg:
+            from .onthefly_reader import normalize_datacolumn as _norm_col
+            self._datacolumn = _norm_col(msg["datacolumn"])
         if msg.get("autocorr") in ("exclude", "include", "only"):
             self._autocorr = msg["autocorr"]
         # Scan / Time range / UV range boxes (HRS A1, 2026-10-11).  Bad

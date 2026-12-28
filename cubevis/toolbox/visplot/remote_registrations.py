@@ -156,7 +156,8 @@ class VisplotRemoteBackend:
             object.__setattr__(self, "_cv_stats", {})
         return out
 
-    def __init__(self, path: str, backend_kind: str = "msv2") -> None:
+    def __init__(self, path: str, backend_kind: str = "msv2",
+                 calibration: Optional[str] = None) -> None:
         # Local imports: keep worker startup fast for whichever backend
         # ISN'T being used, and keep this module importable even in an
         # environment where one of the two backend implementations isn't
@@ -184,6 +185,18 @@ class VisplotRemoteBackend:
         backend.open()
         self._backend = backend
         self._reader = LocalVisibilityReader(backend)
+        if calibration:
+            # Calibration on the fly (A1a): the scratch data are made here,
+            # where the data are (RemoteReductionContext.set_calibration).
+            import json
+            from cubevis.toolbox.visplot.onthefly_reader import OnTheFlyReader, spec_from_arguments
+            if backend_kind != "msv2":
+                raise ValueError("calibration on the fly needs an MSv2 (a measurement set) "
+                                 "for now")
+            args = json.loads(calibration)
+            self._reader = OnTheFlyReader(self._reader, path, spec_from_arguments(args),
+                                          limit_gb=args.get("scratch_gb"),
+                                          workdir=args.get("scratch_dir"))
 
     # ------------------------------------------------------------------ #
     # VisibilityReader protocol -- forwarded verbatim                     #
@@ -385,7 +398,11 @@ class VisplotRemoteBackend:
     # ------------------------------------------------------------------ #
 
     def close(self) -> None:
-        self._backend.close()
+        close = getattr(self._reader, "close", None)
+        if close is not None:              # on the fly: its scratch data too
+            close()
+        else:
+            self._backend.close()
 
 
 def _as_json(result: dict) -> str:

@@ -166,7 +166,7 @@ def test_calplot_preferences_group(tmp_path):
     from cubevis.toolbox.window import prefs as P
     # C1e2 (2026-12-18) added Save PNG\u2026's file name pattern
     assert "calplot" in P.GROUPS and P.builtin_defaults()["calplot"] == {
-        "theme": "dark", "png": "{table}-plots/{view}-page{page}.png"}
+        "theme": "dark", "png": "{table}-plots/{view}-page{page}.png", "flag_reach": []}
     assert not [a for g, k, a in P.ARGUMENT_KEYS if g == "calplot"]   # not visplot's arguments
     f = tmp_path / "p.json"
     f.write_text(json.dumps({"format": P.FORMAT, "schema": P.SCHEMA,

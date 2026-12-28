@@ -58,6 +58,12 @@ def _validate_params(
         uvrange,
         correlation,
         datacolumn,
+        callib,
+        gaintable,
+        gainfield,
+        interp,
+        spwmap,
+        calwt,
         averaging,
         raster_corr,
         baseline_order,
@@ -125,6 +131,12 @@ def _validate_params(
         'uvrange': 'str',
         'correlation': 'str',
         'datacolumn': 'str',
+        'callib': 'Optional[str]',
+        'gaintable': 'str | list | None',
+        'gainfield': 'str | list | None',
+        'interp': 'str | list | None',
+        'spwmap': 'Optional[list]',
+        'calwt': 'bool | list | None',
         'averaging': 'str',
         'raster_corr': 'str',
         'baseline_order': 'str',
@@ -250,6 +262,12 @@ def _validate_params(
     _check('uvrange', uvrange, _type_map['uvrange'])
     _check('correlation', correlation, _type_map['correlation'])
     _check('datacolumn', datacolumn, _type_map['datacolumn'])
+    _check('callib', callib, _type_map['callib'])
+    _check('gaintable', gaintable, _type_map['gaintable'])
+    _check('gainfield', gainfield, _type_map['gainfield'])
+    _check('interp', interp, _type_map['interp'])
+    _check('spwmap', spwmap, _type_map['spwmap'])
+    _check('calwt', calwt, _type_map['calwt'])
     _check('averaging', averaging, _type_map['averaging'])
     _check('raster_corr', raster_corr, _type_map['raster_corr'])
     _check('baseline_order', baseline_order, _type_map['baseline_order'])
@@ -317,6 +335,12 @@ def _visplot_notebook_t(
         uvrange: str = '',
         correlation: str = '',
         datacolumn: str = 'data',
+        callib: Optional[str] = None,
+        gaintable: str | list | None = None,
+        gainfield: str | list | None = None,
+        interp: str | list | None = None,
+        spwmap: Optional[list] = None,
+        calwt: bool | list | None = None,
         averaging: str = 'vector',
         raster_corr: str = 'auto',
         baseline_order: str = 'number',
@@ -383,6 +407,12 @@ def _visplot_notebook_t(
         uvrange = uvrange,
         correlation = correlation,
         datacolumn = datacolumn,
+        callib = callib,
+        gaintable = gaintable,
+        gainfield = gainfield,
+        interp = interp,
+        spwmap = spwmap,
+        calwt = calwt,
         averaging = averaging,
         raster_corr = raster_corr,
         baseline_order = baseline_order,
@@ -519,6 +549,22 @@ class _visplot_notebook:
         Comma-separated correlation labels (``"XX,YY"``).  Default: all.
     datacolumn : str
         Visibility column: ``"data"``, ``"corrected"``, or ``"model"``.
+    callib : str
+        Calibration on the fly: a Cal Library (CASA's ``docallib`` file, or
+        its text: one ``caltable='...' ...`` line a table).  The Data
+        drawer then offers "CORRECTED (ON THE FLY)" (``datacolumn=
+        "onthefly"`` starts with it): the selection is
+        calibrated by CASA's own code into scratch data (preference
+        ``calibration.scratch_dir``; at most ``calibration.scratch_gb``,
+        2 GB, before it is narrowed to the view, or refused), never into
+        the MS.  Flags drawn on it are the MS's.  An MSv2 only, for now;
+        with a remote kernel, the tables' paths are on its computer.
+    gaintable : str or list
+        Calibration on the fly as ``applycal`` gives it, instead of
+        ``callib``: the tables, with ``gainfield``, ``interp``, ``spwmap``
+        and ``calwt`` as in ``applycal`` (one value, or one per table).
+    gainfield, interp, spwmap, calwt
+        ``applycal``'s, with ``gaintable``.
     averaging : str
         How raster cells combine the samples they cover: ``"vector"``
         (default; average the complex visibility, then take Amplitude /
@@ -936,6 +982,12 @@ class _visplot_notebook:
             uvrange: str = '',
             correlation: str = '',
             datacolumn: str = 'data',
+            callib: Optional[str] = None,
+            gaintable: str | list | None = None,
+            gainfield: str | list | None = None,
+            interp: str | list | None = None,
+            spwmap: Optional[list] = None,
+            calwt: bool | list | None = None,
             averaging: str = 'vector',
             raster_corr: str = 'auto',
             baseline_order: str = 'number',
@@ -1016,6 +1068,12 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
             uvrange = uvrange,
             correlation = correlation,
             datacolumn = datacolumn,
+            callib = callib,
+            gaintable = gaintable,
+            gainfield = gainfield,
+            interp = interp,
+            spwmap = spwmap,
+            calwt = calwt,
             averaging = averaging,
             raster_corr = raster_corr,
             baseline_order = baseline_order,
@@ -1083,6 +1141,12 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
                 'uvrange=' + repr(uvrange),
                 'correlation=' + repr(correlation),
                 'datacolumn=' + repr(datacolumn),
+                'callib=' + repr(callib),
+                'gaintable=' + repr(gaintable),
+                'gainfield=' + repr(gainfield),
+                'interp=' + repr(interp),
+                'spwmap=' + repr(spwmap),
+                'calwt=' + repr(calwt),
                 'averaging=' + repr(averaging),
                 'raster_corr=' + repr(raster_corr),
                 'baseline_order=' + repr(baseline_order),
@@ -1151,6 +1215,12 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
                 uvrange = uvrange,
                 correlation = correlation,
                 datacolumn = datacolumn,
+                callib = callib,
+                gaintable = gaintable,
+                gainfield = gainfield,
+                interp = interp,
+                spwmap = spwmap,
+                calwt = calwt,
                 averaging = averaging,
                 raster_corr = raster_corr,
                 baseline_order = baseline_order,

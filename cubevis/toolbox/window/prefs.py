@@ -91,7 +91,7 @@ ENV = "CUBEVIS_PREFS"
 #: ``$CUBEVIS_PREFS`` / ``prefs=`` value that means "built-in defaults only"
 NONE_VALUES = ("none", "off", "false", "0")
 
-GROUPS = ("app", "grid", "panel", "iclean", "calplot")
+GROUPS = ("app", "grid", "panel", "iclean", "calplot", "calibration")
 
 # Vocabularies.  Copies of the plotter's own (which live in modules that
 # import Bokeh / numpy); tests/manual/visplot/test_prefs.py pins each to
@@ -108,6 +108,9 @@ FLAG_DISPLAY_MODES = ("hide", "color")            # flag_controls.DISPLAY_MODES
 ICLEAN_STATISTICS = ("channel", "mask")           # CubeMask: Channel / Mask Statistics
 
 #: the fields a calplot PNG pattern may use (calplot.export.FIELDS)
+#: calplot's flag reaches (calplot.flags.REACHES; not imported, so this
+#: module needs nothing of calplot)
+CAL_REACHES = ("receptors", "spws", "antennas", "channels")
 PNG_FIELDS = ("page", "antenna", "spw", "value", "table", "view")
 
 _HEX = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{6})$")
@@ -189,6 +192,28 @@ def _png_pattern(v):
     return v.strip()
 
 
+def _reaches(v):
+    """calplot's Flag reaches: a list of :data:`CAL_REACHES` names."""
+    if isinstance(v, (list, tuple)) and all(isinstance(r, str) for r in v):
+        bad = [r for r in v if r not in CAL_REACHES]
+        if not bad:
+            return [r for r in CAL_REACHES if r in v]
+        raise PrefError(f"unknown {', '.join(bad)}; any of {', '.join(CAL_REACHES)}")
+    raise PrefError(f"a list of any of {', '.join(CAL_REACHES)} (empty: what is drawn)")
+
+
+def _scratch_gb(v):
+    if isinstance(v, (int, float)) and not isinstance(v, bool) and 0 < v <= 1e6:
+        return float(v)
+    raise PrefError("a size in GB, more than 0")
+
+
+def _folder_or_none(v):
+    if v is None or (isinstance(v, str) and v.strip()):
+        return None if v is None else v.strip()
+    raise PrefError("a folder, or null (a new temporary folder)")
+
+
 def _iclean_palette(v):
     """An image colormap by the name iclean's Colormap menu shows it, or
     None (the default, Plasma)."""
@@ -266,6 +291,18 @@ PREFS: Dict[str, Dict[str, Pref]] = {
         # C1e2 (2026-12-18): what Save PNG… and plotfile= start with
         "png":   Pref("{table}-plots/{view}-page{page}.png", _png_pattern,
                       "the file name pattern of Save PNG… (relative: from where Python runs)"),
+        # A1a (2026-12-28): Flag reaches, saved by Save my defaults…
+        "flag_reach": Pref([], _reaches, "what a flag takes besides the solutions drawn"),
+    },
+    # calibration on the fly (A1a, 2026-12-28): visplot's "corrected (on the
+    # fly)" writes the calibrated selection to scratch data; these bound it.
+    # Set in the file (no control changes them yet).
+    "calibration": {
+        "scratch_gb":  Pref(2.0, _scratch_gb,
+                            "the largest scratch copy made without narrowing it to the view (GB)"),
+        "scratch_dir": Pref(None, _folder_or_none,
+                            "where scratch copies go (null: a new temporary folder; on the "
+                            "kernel's computer when remote)"),
     },
 }
 

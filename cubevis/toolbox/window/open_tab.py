@@ -62,6 +62,8 @@ DATA_ARGUMENTS = frozenset((
     "time_range", "freq_range", "uvdist_range",
     # another MS may not have the product or the column
     "raster_corr", "datacolumn",
+    # calibration on the fly (A1a): a calibration is for its own MS
+    "callib", "gaintable", "gainfield", "interp", "spwmap", "calwt",
     # a headless export, never a GUI
     "plotfile", "headless",
 ))

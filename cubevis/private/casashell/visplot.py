@@ -68,6 +68,12 @@ def _visplot_t(
         uvrange: str = '',
         correlation: str = '',
         datacolumn: str = 'data',
+        callib: Optional[str] = None,
+        gaintable: str | list | None = None,
+        gainfield: str | list | None = None,
+        interp: str | list | None = None,
+        spwmap: Optional[list] = None,
+        calwt: bool | list | None = None,
         averaging: str = 'vector',
         raster_corr: str = 'auto',
         baseline_order: str = 'number',
@@ -134,6 +140,12 @@ def _visplot_t(
         uvrange = uvrange,
         correlation = correlation,
         datacolumn = datacolumn,
+        callib = callib,
+        gaintable = gaintable,
+        gainfield = gainfield,
+        interp = interp,
+        spwmap = spwmap,
+        calwt = calwt,
         averaging = averaging,
         raster_corr = raster_corr,
         baseline_order = baseline_order,
@@ -263,6 +275,22 @@ class _visplot:
         Comma-separated correlation labels (``"XX,YY"``).  Default: all.
     datacolumn : str
         Visibility column: ``"data"``, ``"corrected"``, or ``"model"``.
+    callib : str
+        Calibration on the fly: a Cal Library (CASA's ``docallib`` file, or
+        its text: one ``caltable='...' ...`` line a table).  The Data
+        drawer then offers "CORRECTED (ON THE FLY)" (``datacolumn=
+        "onthefly"`` starts with it): the selection is
+        calibrated by CASA's own code into scratch data (preference
+        ``calibration.scratch_dir``; at most ``calibration.scratch_gb``,
+        2 GB, before it is narrowed to the view, or refused), never into
+        the MS.  Flags drawn on it are the MS's.  An MSv2 only, for now;
+        with a remote kernel, the tables' paths are on its computer.
+    gaintable : str or list
+        Calibration on the fly as ``applycal`` gives it, instead of
+        ``callib``: the tables, with ``gainfield``, ``interp``, ``spwmap``
+        and ``calwt`` as in ``applycal`` (one value, or one per table).
+    gainfield, interp, spwmap, calwt
+        ``applycal``'s, with ``gaintable``.
     averaging : str
         How raster cells combine the samples they cover: ``"vector"``
         (default; average the complex visibility, then take Amplitude /
@@ -680,6 +708,12 @@ class _visplot:
         'uvrange': 'UV-distance ranges, CASA style: ``"0~50klambda"``, ``"100~300m"``, ``">200m"``, ``"<1.5km"``, several with commas; units m, km, lambda, klambda, Mlambda, metres if none.',
         'correlation': 'Comma-separated correlation labels (``"XX,YY"``).',
         'datacolumn': 'Visibility column: ``"data"``, ``"corrected"``, or ``"model"``.',
+        'callib': "Calibration on the fly: a Cal Library (CASA's ``docallib`` file, or its text: one ``caltable='...' ...`` line a table).",
+        'gaintable': 'Calibration on the fly as ``applycal`` gives it, instead of ``callib``: the tables, with ``gainfield``, ``interp``, ``spwmap`` and ``calwt`` as in ``applycal`` (one value, or one per table).',
+        'gainfield': '',
+        'interp': '',
+        'spwmap': '',
+        'calwt': '',
         'averaging': 'How raster cells combine the samples they cover: ``"vector"`` (default; average the complex visibility, then take Amplitude / Phase -- Amplitude drops where samples are incoherent) or ``"scalar"`` (Amplitude is the mean of the amplitudes, Phase the circular mean).',
         'raster_corr': 'Which correlation a raster shows: ``"auto"`` (default; the first of ``correlation``), ``"parallel"`` (the mean of the parallel hands, (XX+YY)/2 or (RR+LL)/2, valid where both are unflagged; a flag box on it flags both), or a product such as ``"LL"`` (read whether ticked or not).',
         'baseline_order': 'How a raster orders its Baseline axis: ``"number"`` (default; by baseline number, as the sidebar\'s Baseline table lists them) or ``"length"`` (shortest first, from the antenna positions; the ticks then read the length).',
@@ -747,6 +781,12 @@ class _visplot:
         'uvrange': '',
         'correlation': '',
         'datacolumn': 'data',
+        'callib': None,
+        'gaintable': None,
+        'gainfield': None,
+        'interp': None,
+        'spwmap': None,
+        'calwt': None,
         'averaging': 'vector',
         'raster_corr': 'auto',
         'baseline_order': 'number',
@@ -849,6 +889,12 @@ class _visplot:
             'uvrange': 'str',
             'correlation': 'str',
             'datacolumn': 'str',
+            'callib': 'Optional[str]',
+            'gaintable': 'str | list | None',
+            'gainfield': 'str | list | None',
+            'interp': 'str | list | None',
+            'spwmap': 'Optional[list]',
+            'calwt': 'bool | list | None',
             'averaging': 'str',
             'raster_corr': 'str',
             'baseline_order': 'str',
@@ -1286,6 +1332,144 @@ class _visplot:
             shown = self.__to_string_(prefs['datacolumn'])
         self.__do_inp_output(
             '%-23.23s = %s%-23s%s' % ('datacolumn', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __callib_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('callib', self._arg_default['callib'])
+        default = self._arg_default['callib']
+        desc    = self._arg_description.get('callib', '')
+        if self.__validate_('callib', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('callib') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['callib'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('callib', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __gaintable_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('gaintable', self._arg_default['gaintable'])
+        default = self._arg_default['gaintable']
+        desc    = self._arg_description.get('gaintable', '')
+        if self.__validate_('gaintable', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('gaintable') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['gaintable'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('gaintable', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __gainfield_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('gainfield', self._arg_default['gainfield'])
+        default = self._arg_default['gainfield']
+        desc    = self._arg_description.get('gainfield', '')
+        if self.__validate_('gainfield', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('gainfield') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['gainfield'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('gainfield', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __interp_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('interp', self._arg_default['interp'])
+        default = self._arg_default['interp']
+        desc    = self._arg_description.get('interp', '')
+        if self.__validate_('interp', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('interp') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['interp'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('interp', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __spwmap_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('spwmap', self._arg_default['spwmap'])
+        default = self._arg_default['spwmap']
+        desc    = self._arg_description.get('spwmap', '')
+        if self.__validate_('spwmap', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('spwmap') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['spwmap'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('spwmap', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __calwt_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('calwt', self._arg_default['calwt'])
+        default = self._arg_default['calwt']
+        desc    = self._arg_description.get('calwt', '')
+        if self.__validate_('calwt', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('calwt') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['calwt'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('calwt', pre, shown, post),
             desc, fmt,
         )
 
@@ -2457,6 +2641,12 @@ class _visplot:
         if 'uvrange' in glb: del glb['uvrange']
         if 'correlation' in glb: del glb['correlation']
         if 'datacolumn' in glb: del glb['datacolumn']
+        if 'callib' in glb: del glb['callib']
+        if 'gaintable' in glb: del glb['gaintable']
+        if 'gainfield' in glb: del glb['gainfield']
+        if 'interp' in glb: del glb['interp']
+        if 'spwmap' in glb: del glb['spwmap']
+        if 'calwt' in glb: del glb['calwt']
         if 'averaging' in glb: del glb['averaging']
         if 'raster_corr' in glb: del glb['raster_corr']
         if 'baseline_order' in glb: del glb['baseline_order']
@@ -2532,6 +2722,12 @@ class _visplot:
         self.__uvrange_inp()
         self.__correlation_inp()
         self.__datacolumn_inp()
+        self.__callib_inp()
+        self.__gaintable_inp()
+        self.__gainfield_inp()
+        self.__interp_inp()
+        self.__spwmap_inp()
+        self.__calwt_inp()
         self.__averaging_inp()
         self.__raster_corr_inp()
         self.__baseline_order_inp()
@@ -2623,6 +2819,12 @@ class _visplot:
         _invocation_parameters['uvrange'] = glb.get('uvrange', self._arg_default['uvrange'])
         _invocation_parameters['correlation'] = glb.get('correlation', self._arg_default['correlation'])
         _invocation_parameters['datacolumn'] = glb.get('datacolumn', self._arg_default['datacolumn'])
+        _invocation_parameters['callib'] = glb.get('callib', self._arg_default['callib'])
+        _invocation_parameters['gaintable'] = glb.get('gaintable', self._arg_default['gaintable'])
+        _invocation_parameters['gainfield'] = glb.get('gainfield', self._arg_default['gainfield'])
+        _invocation_parameters['interp'] = glb.get('interp', self._arg_default['interp'])
+        _invocation_parameters['spwmap'] = glb.get('spwmap', self._arg_default['spwmap'])
+        _invocation_parameters['calwt'] = glb.get('calwt', self._arg_default['calwt'])
         _invocation_parameters['averaging'] = glb.get('averaging', self._arg_default['averaging'])
         _invocation_parameters['raster_corr'] = glb.get('raster_corr', self._arg_default['raster_corr'])
         _invocation_parameters['baseline_order'] = glb.get('baseline_order', self._arg_default['baseline_order'])
@@ -2706,6 +2908,12 @@ class _visplot:
             uvrange = _UNSET,
             correlation = _UNSET,
             datacolumn = _UNSET,
+            callib = _UNSET,
+            gaintable = _UNSET,
+            gainfield = _UNSET,
+            interp = _UNSET,
+            spwmap = _UNSET,
+            calwt = _UNSET,
             averaging = _UNSET,
             raster_corr = _UNSET,
             baseline_order = _UNSET,
@@ -2782,6 +2990,12 @@ class _visplot:
             uvrange,
             correlation,
             datacolumn,
+            callib,
+            gaintable,
+            gainfield,
+            interp,
+            spwmap,
+            calwt,
             averaging,
             raster_corr,
             baseline_order,
@@ -2877,6 +3091,24 @@ class _visplot:
             _invocation_parameters['datacolumn'] = \
                 datacolumn if datacolumn is not _UNSET \
                 else glb.get('datacolumn', self._arg_default['datacolumn'])
+            _invocation_parameters['callib'] = \
+                callib if callib is not _UNSET \
+                else glb.get('callib', self._arg_default['callib'])
+            _invocation_parameters['gaintable'] = \
+                gaintable if gaintable is not _UNSET \
+                else glb.get('gaintable', self._arg_default['gaintable'])
+            _invocation_parameters['gainfield'] = \
+                gainfield if gainfield is not _UNSET \
+                else glb.get('gainfield', self._arg_default['gainfield'])
+            _invocation_parameters['interp'] = \
+                interp if interp is not _UNSET \
+                else glb.get('interp', self._arg_default['interp'])
+            _invocation_parameters['spwmap'] = \
+                spwmap if spwmap is not _UNSET \
+                else glb.get('spwmap', self._arg_default['spwmap'])
+            _invocation_parameters['calwt'] = \
+                calwt if calwt is not _UNSET \
+                else glb.get('calwt', self._arg_default['calwt'])
             _invocation_parameters['averaging'] = \
                 averaging if averaging is not _UNSET \
                 else glb.get('averaging', self._arg_default['averaging'])
@@ -3055,6 +3287,18 @@ class _visplot:
                 glb.get('correlation', self._arg_default['correlation'])
             _invocation_parameters['datacolumn'] = \
                 glb.get('datacolumn', self._arg_default['datacolumn'])
+            _invocation_parameters['callib'] = \
+                glb.get('callib', self._arg_default['callib'])
+            _invocation_parameters['gaintable'] = \
+                glb.get('gaintable', self._arg_default['gaintable'])
+            _invocation_parameters['gainfield'] = \
+                glb.get('gainfield', self._arg_default['gainfield'])
+            _invocation_parameters['interp'] = \
+                glb.get('interp', self._arg_default['interp'])
+            _invocation_parameters['spwmap'] = \
+                glb.get('spwmap', self._arg_default['spwmap'])
+            _invocation_parameters['calwt'] = \
+                glb.get('calwt', self._arg_default['calwt'])
             _invocation_parameters['averaging'] = \
                 glb.get('averaging', self._arg_default['averaging'])
             _invocation_parameters['raster_corr'] = \
@@ -3188,6 +3432,12 @@ class _visplot:
                     'uvrange=' + repr(_invocation_parameters['uvrange']),
                     'correlation=' + repr(_invocation_parameters['correlation']),
                     'datacolumn=' + repr(_invocation_parameters['datacolumn']),
+                    'callib=' + repr(_invocation_parameters['callib']),
+                    'gaintable=' + repr(_invocation_parameters['gaintable']),
+                    'gainfield=' + repr(_invocation_parameters['gainfield']),
+                    'interp=' + repr(_invocation_parameters['interp']),
+                    'spwmap=' + repr(_invocation_parameters['spwmap']),
+                    'calwt=' + repr(_invocation_parameters['calwt']),
                     'averaging=' + repr(_invocation_parameters['averaging']),
                     'raster_corr=' + repr(_invocation_parameters['raster_corr']),
                     'baseline_order=' + repr(_invocation_parameters['baseline_order']),
@@ -3254,6 +3504,12 @@ class _visplot:
                 uvrange = _invocation_parameters['uvrange'],
                 correlation = _invocation_parameters['correlation'],
                 datacolumn = _invocation_parameters['datacolumn'],
+                callib = _invocation_parameters['callib'],
+                gaintable = _invocation_parameters['gaintable'],
+                gainfield = _invocation_parameters['gainfield'],
+                interp = _invocation_parameters['interp'],
+                spwmap = _invocation_parameters['spwmap'],
+                calwt = _invocation_parameters['calwt'],
                 averaging = _invocation_parameters['averaging'],
                 raster_corr = _invocation_parameters['raster_corr'],
                 baseline_order = _invocation_parameters['baseline_order'],

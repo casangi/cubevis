@@ -324,6 +324,14 @@ def test_save_my_defaults(gtable, tmp_path):
     assert "calplot" not in q
     with pytest.raises(PrefError, match="no field"):
         e.save_prefs(str(tmp_path / "r.json"), png="{tabl}.png")
+    # A1a: the Flag reaches in use are saved too, and are the next default
+    g = CalPlotter(gtable, prefs=False, flag_reach="channels,receptors")
+    g.save_prefs(str(tmp_path / "s.json"))
+    assert json.loads((tmp_path / "s.json").read_text())["calplot"]["flag_reach"] == \
+        ["receptors", "channels"]
+    assert CalPlotter(gtable, prefs=str(tmp_path / "s.json")).flags.reach == \
+        ("receptors", "channels")
+    assert CalPlotter(gtable, prefs=str(tmp_path / "s.json"), flag_reach="").flags.reach == ()
     with pytest.raises(PrefError, match="directory"):
         e.save_prefs(str(tmp_path))
 

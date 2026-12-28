@@ -496,6 +496,8 @@ class CalPlotter:
         from .flag_controls import CalFlagController
         if isinstance(flag_reach, str):
             flag_reach = [r.strip() for r in flag_reach.split(",") if r.strip()]
+        if flag_reach is None:          # A1a: the saved default
+            flag_reach = list(self._prefs.get("calplot", "flag_reach") or ())
         self.flags = CalFlagController(self, reach=flag_reach or (), reason=flag_reason)
         self._uid = str(uuid4())
         self._built = False
@@ -797,8 +799,8 @@ class CalPlotter:
 
     def save_prefs(self, path=None, png: Optional[str] = None) -> str:
         """Save calplot's defaults as they are now, as the window's "Save my
-        defaults…" does: the theme, and the PNG pattern (*png*, default the
-        one in use).  *path*: the file, default the one in use
+        defaults…" does: the theme, the PNG pattern (*png*, default the
+        one in use) and the Flag reaches in use.  *path*: the file, default the one in use
         (:meth:`_prefs_file_in_use`).  Only what differs from the layer
         below is written (``prefs.save_prefs``).  Returns the path; raises
         ``prefs.PrefError`` or ``OSError``."""
@@ -808,7 +810,8 @@ class CalPlotter:
         path = Path(os.path.expanduser(str(path).strip()))
         if path.is_dir():
             raise PrefError(f"{path} is a directory")
-        values = {"calplot": {"theme": self._theme, "png": png or self.png_pattern}}
+        values = {"calplot": {"theme": self._theme, "png": png or self.png_pattern,
+                              "flag_reach": list(self.flags.reach)}}
         save_prefs(path, values, groups=("calplot",),
                    baseline=baseline_for(path, self._prefs.user_path))
         self._prefs.save_path = path
@@ -817,7 +820,7 @@ class CalPlotter:
 
     def _saved_message(self, path) -> str:
         path = Path(path)
-        msg = f"Saved calplot's theme and PNG name as defaults in {path}"
+        msg = f"Saved calplot's theme, PNG name and Flag reaches as defaults in {path}"
         known = [p for p in (self._prefs.user_path, self._prefs_named) if p is not None]
         if not any(path.resolve() == p.resolve() for p in known):
             # only the user file is read without being named (visplot's rule)

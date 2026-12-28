@@ -619,6 +619,16 @@ class VisibilityPlot(Model):
             ctx = fn() if fn else ""
         except Exception:                   # a title must never break a render
             ctx = ""
+        # The data column, when it is not DATA (A1a, 2026-12-28): two
+        # screenshots or PNGs of the same plot from different columns
+        # cannot then be mistaken for each other.
+        try:
+            from .onthefly_reader import title_column
+            col = title_column(getattr(getattr(self, "_selection", None), "data_column", None))
+        except Exception:
+            col = ""
+        if col:
+            text = f"{text}  \u2014  {col}"
         return f"{text}  \u2014  {ctx}" if ctx else text
 
     @abc.abstractmethod

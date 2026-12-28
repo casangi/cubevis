@@ -26,6 +26,13 @@ calibrated data are then its CORRECTED_DATA.  The user's MS is still
 only read.
 
 casatasks is imported when a result is made, not before.
+
+CASA 6.7 logs "Caltable ... is missing the following fields: scan
+scanmap" at SEVERE for every table of a Cal Library, then applies it as
+it should (every test against ``applycal`` passes with it).  Being
+alarming and harmless, it is filtered out of CASA's log (console and file)
+by the first result made (``casalog.filterMsg``, for the rest of the
+Python session; nothing else is filtered).
 """
 from __future__ import annotations
 
@@ -36,6 +43,22 @@ import time
 from ._engine import CorrectedData, Selection
 
 __all__ = ["CasaCalibrationEngine"]
+
+#: CASA's message that is filtered out (see the module's docstring)
+HARMLESS = "is missing the following fields: scan scanmap"
+_filtered = False
+
+
+def _filter_harmless() -> None:
+    global _filtered
+    if _filtered:
+        return
+    try:
+        from casatasks import casalog
+        casalog.filterMsg(HARMLESS)
+    except Exception:                                               # noqa: BLE001
+        pass
+    _filtered = True
 
 
 class CasaCalibrationEngine:
@@ -53,6 +76,7 @@ class CasaCalibrationEngine:
 
     def corrected(self, vis: str, spec, selection: Selection, outputvis: str) -> CorrectedData:
         from casatasks import mstransform
+        _filter_harmless()
         vis = os.path.abspath(os.path.expanduser(vis))
         out = os.path.abspath(outputvis)
         if out == vis or out.startswith(vis + os.sep):

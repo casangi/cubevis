@@ -73,6 +73,15 @@ def normalize_datacolumn(value) -> str:
     return ON_THE_FLY if v in ON_THE_FLY_ALIASES else v
 
 
+def title_column(data_column) -> str:
+    """The data column as a plot title names it: nothing for DATA,
+    ``"CORRECTED (OTF)"`` for :data:`ON_THE_FLY`, else the column."""
+    col = normalize_datacolumn(data_column)
+    if col in ("DATA", ""):
+        return ""
+    return "CORRECTED (OTF)" if col == ON_THE_FLY else col
+
+
 def _given(v) -> bool:
     return v is not None and v != "" and v != [] and v != ()
 
@@ -427,7 +436,13 @@ class OnTheFlyReader:
         made = self._session.corrected(self._vis, self.spec, sel)
         corrected = str(made.datacolumn).upper().startswith("CORRECTED")
         backend = MSv2Backend(made.path, data_column="CORRECTED_DATA" if corrected else "DATA")
-        backend.open()
+        # xarray-ms's warnings about the MS's metadata (an empty PROCESSOR
+        # table, the UVW frame, ...) were given for the user's MS already;
+        # the scratch MS is a copy of it, so they would only repeat.
+        import warnings
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            backend.open()
         reader = LocalVisibilityReader(backend)
         if self._frame_mb is not None:
             reader.set_frame_cache_limit_mb(self._frame_mb)

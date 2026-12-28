@@ -155,6 +155,13 @@ if (!window.__cvNoAutofillPage) {
 # scrolls to the end.  Pure page script, outside Bokeh's layout (Bokeh
 # reasserts its own inline sizes, so the chip is position:fixed and follows
 # the area's bounding box).  Installed once with the page.
+#
+# Not shown all the time (Darrell, 2026-12-28: it covered the plots): a
+# chip shows for SHOW_MS when content first becomes hidden (a new layout,
+# a resize, more rows), and otherwise only while the pointer is in the
+# strip of the plot area along the edge it points to (EDGE_PX), i.e. when
+# the user goes toward what is hidden.  Over the plots themselves it stays
+# out of the way.
 MORE_BELOW_JS = r"""
 (function () {
   function findArea(root) {
@@ -167,6 +174,25 @@ MORE_BELOW_JS = r"""
     return null;
   }
   let area = null, chip = null, chipR = null;
+  const SHOW_MS = 4000, EDGE_PX = 72;
+  let px = null, py = null;              // the pointer, in the window
+  let wasHidden = false, wasHiddenR = false, until = 0, untilR = 0;
+  let lastH = 0, lastW = 0;
+  let queued = false;
+  function soon() {
+    if (queued) return;
+    queued = true;
+    requestAnimationFrame(() => { queued = false; update(); });
+  }
+  document.addEventListener('pointermove', (e) => { px = e.clientX; py = e.clientY; soon(); },
+                            {capture: true, passive: true});
+  // the pointer left the page (mouseleave on <html> itself, not the
+  // capture of every element's leave)
+  document.documentElement.addEventListener('mouseleave', () => { px = py = null; soon(); });
+  window.addEventListener('blur', () => { px = py = null; soon(); });
+  function inside(r) {
+    return px !== null && px >= r.left && px <= r.right && py >= r.top && py <= r.bottom;
+  }
   // "More to the right" (2026-10-14): plots wider than the window
   // (column_width) scroll sideways inside the plot area, and on a Mac the
   // scrollbar stays hidden until used, so the right-hand plot just looked
@@ -212,7 +238,14 @@ MORE_BELOW_JS = r"""
     const c = ensureChip();
     const hidden = area.scrollHeight - area.clientHeight - area.scrollTop;
     const r = area.getBoundingClientRect();
-    if (hidden > 8 && r.height > 0) {
+    const now = Date.now();
+    // newly hidden, or the content's size changed while hidden: show a while
+    if (hidden > 8 && (!wasHidden || Math.abs(area.scrollHeight - lastH) > 8)) until = now + SHOW_MS;
+    wasHidden = hidden > 8;
+    lastH = area.scrollHeight;
+    const bottom = Math.min(r.bottom, window.innerHeight);
+    const nearBottom = inside(r) && py >= bottom - EDGE_PX;
+    if (hidden > 8 && r.height > 0 && (now < until || nearBottom)) {
       c.style.left = (r.left + r.width / 2) + 'px';
       c.style.top = (r.bottom - 26) + 'px';
       c.style.display = 'block';
@@ -221,7 +254,12 @@ MORE_BELOW_JS = r"""
     }
     const cr = ensureChipR();
     const hiddenR = area.scrollWidth - area.clientWidth - area.scrollLeft;
-    if (hiddenR > 8 && r.width > 0) {
+    if (hiddenR > 8 && (!wasHiddenR || Math.abs(area.scrollWidth - lastW) > 8)) untilR = now + SHOW_MS;
+    wasHiddenR = hiddenR > 8;
+    lastW = area.scrollWidth;
+    const right = Math.min(r.left + area.clientWidth, window.innerWidth);
+    const nearRight = inside(r) && px >= right - EDGE_PX;
+    if (hiddenR > 8 && r.width > 0 && (now < untilR || nearRight)) {
       cr.style.left = '';
       cr.style.right = (window.innerWidth - (r.left + area.clientWidth) + 8) + 'px';
       cr.style.top = (r.top + Math.min(r.height, area.clientHeight) / 2) + 'px';

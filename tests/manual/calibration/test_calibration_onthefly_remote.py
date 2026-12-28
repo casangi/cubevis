@@ -8,9 +8,13 @@ from them equals CORRECTED_DATA after ``applycal`` (read here); the
 calibration is one of the worker object's arguments, so a new worker has
 it too; ``visplot(kernel_name=..., gaintable=...)`` offers the column.
 
-A kernel on this computer, as the remote layer's own tests use:
-``CUBEVIS_TEST_KERNEL`` names it (default ``python3``); its Python needs
-casatasks and xarray-ms, as this one does.
+``CUBEVIS_TEST_KERNEL`` names the kernel (default ``python3``, a kernel
+on this computer, as the remote layer's own tests use); its Python needs
+casatasks and xarray-ms, as this one does.  A kernel on another computer
+also needs ``CUBEVIS_TEST_KERNEL_CALTABLES``: the ``CALTABLES`` folder as
+that computer sees it (the same tables; the reference is made here).  The
+scratch data are then in the worker's own temporary folder, so where they
+went is not checked.
 """
 from __future__ import annotations
 
@@ -36,6 +40,11 @@ KERNEL = os.environ.get("CUBEVIS_TEST_KERNEL", "python3")
 _v = os.environ.get("CALTABLES")
 CALTABLES = os.path.abspath(os.path.expanduser(_v)) if _v else None
 SIM = os.path.join(CALTABLES or "", "sim")
+_k = os.environ.get("CUBEVIS_TEST_KERNEL_CALTABLES")
+#: the simulated set as the kernel's computer sees it
+K_SIM = os.path.join(_k, "sim") if _k else SIM
+#: the kernel is on another computer: its scratch folder is not ours to look in
+FAR = bool(_k)
 
 
 def _have_kernel() -> bool:
@@ -88,11 +97,12 @@ def test_worker_equals_applycal(tmp_path):
     from cubevis.toolbox.visplot.remote_reduction_context import RemoteReductionContext
     from cubevis.toolbox.visplot.selection import SelectionSpec
     ref = _reference(tmp_path)
-    ctx = RemoteReductionContext(os.path.join(SIM, "sim.ms"), KERNEL, backend_kind="msv2")
+    ctx = RemoteReductionContext(os.path.join(K_SIM, "sim.ms"), KERNEL, backend_kind="msv2")
     try:
         assert O.ON_THE_FLY not in ctx.metadata_dto().data_columns
-        ctx.set_calibration({"gaintable": [os.path.join(SIM, "sim.G")],
-                             "scratch_dir": str(tmp_path / "scratch"), "scratch_gb": 2.0})
+        ctx.set_calibration({"gaintable": [os.path.join(K_SIM, "sim.G")],
+                             "scratch_dir": None if FAR else str(tmp_path / "scratch"),
+                             "scratch_gb": 2.0})
         assert O.ON_THE_FLY in ctx.metadata_dto().data_columns
         for kw in ({}, {"spw": ["spw1"], "scan": ["3", "4"]}):
             s = SelectionSpec(data_column=O.ON_THE_FLY, **kw)
@@ -103,7 +113,7 @@ def test_worker_equals_applycal(tmp_path):
                     assert a.shape == r.shape
                     assert np.array_equal(np.isnan(a), np.isnan(r))
                     assert np.allclose(a, r, rtol=1e-5, atol=1e-3, equal_nan=True)
-        assert os.listdir(str(tmp_path / "scratch"))          # made there, in the worker
+        assert FAR or os.listdir(str(tmp_path / "scratch"))   # made there, in the worker
         # the calibration is the object's: kept by a worker made again
         assert "calibration" in ctx.connection._kwargs
         # DATA still DATA
@@ -118,10 +128,11 @@ def test_too_large_is_a_message(tmp_path):
     from cubevis.toolbox.visplot.data.reader import SelectionTooLargeError
     from cubevis.toolbox.visplot.remote_reduction_context import RemoteReductionContext
     from cubevis.toolbox.visplot.selection import SelectionSpec
-    ctx = RemoteReductionContext(os.path.join(SIM, "sim.ms"), KERNEL, backend_kind="msv2")
+    ctx = RemoteReductionContext(os.path.join(K_SIM, "sim.ms"), KERNEL, backend_kind="msv2")
     try:
-        ctx.set_calibration({"gaintable": [os.path.join(SIM, "sim.G")],
-                             "scratch_dir": str(tmp_path / "scratch"), "scratch_gb": 1e-6})
+        ctx.set_calibration({"gaintable": [os.path.join(K_SIM, "sim.G")],
+                             "scratch_dir": None if FAR else str(tmp_path / "scratch"),
+                             "scratch_gb": 1e-6})
         with pytest.raises(SelectionTooLargeError, match="scratch_gb"):
             _raster(ctx, SelectionSpec(data_column=O.ON_THE_FLY))
     finally:
@@ -130,13 +141,13 @@ def test_too_large_is_a_message(tmp_path):
 
 def test_visplot_with_a_kernel(tmp_path):
     from cubevis.toolbox.visplot.visibility_plotter import VisibilityPlotter
-    prefs = {"calibration": {"scratch_dir": str(tmp_path / "scratch")}}
-    vp = VisibilityPlotter(ms=os.path.join(SIM, "sim.ms"), kernel_name=KERNEL,
-                           backend="remote", gaintable=[os.path.join(SIM, "sim.G")],
+    prefs = {"calibration": {"scratch_dir": None if FAR else str(tmp_path / "scratch")}}
+    vp = VisibilityPlotter(ms=os.path.join(K_SIM, "sim.ms"), kernel_name=KERNEL,
+                           backend="remote", gaintable=[os.path.join(K_SIM, "sim.G")],
                            datacolumn="onthefly", prefs=prefs, headless=True)
     try:
         assert vp._datacolumn == O.ON_THE_FLY
         assert O.ON_THE_FLY in vp._meta.data_columns
-        assert os.listdir(str(tmp_path / "scratch"))
+        assert FAR or os.listdir(str(tmp_path / "scratch"))
     finally:
         vp.close()

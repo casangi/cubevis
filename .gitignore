@@ -126,3 +126,4 @@ docs/build/
 tests/manual/visplot/visplot-tests.toml
 tests/manual/visplot/visplot-bench.toml
 tests/manual/calplot/calplot-tests.toml
+tests/manual/calibration/calibration-tests.toml

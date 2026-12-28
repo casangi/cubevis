@@ -41,7 +41,8 @@ PYTEST_ARGS = ["-q", "-rfE", "-p", "no:cacheprovider"]
 #: the settings that point the tests at a kernel on another computer; with
 #: ``[run] remote = false`` (or ``--no-remote``) they are left out of every
 #: run, the setup's and any already in the environment alike
-REMOTE_ENV = ("CUBEVIS_TEST_KERNEL", "CUBEVIS_TEST_KERNEL_MS", "CUBEVIS_TEST_KERNEL_PS")
+REMOTE_ENV = ("CUBEVIS_TEST_KERNEL", "CUBEVIS_TEST_KERNEL_MS", "CUBEVIS_TEST_KERNEL_PS",
+              "CUBEVIS_TEST_KERNEL_CALTABLES")
 
 
 @dataclass

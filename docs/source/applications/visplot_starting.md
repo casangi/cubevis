@@ -17,6 +17,8 @@ Sets, and replaces CASA6's `plotms` and `msview` for this purpose.
 For a Jupyter notebook, add the `notebook` extra; see
 [In a Jupyter notebook](#in-a-jupyter-notebook) below. One panel on its
 own, without the sidebar, is [`vispanel`](vispanel_starting.md).
+Calibration tables are plotted by `calplot`; how the two work together is
+in [](visplot_and_calplot.md).
 
 ## Opening a data set
 

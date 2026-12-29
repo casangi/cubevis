@@ -528,6 +528,27 @@ settable.
 
   TW Hya with the pipeline's callib is still to be run.
 
+**Division of labor** (agreed 2026-12-28; user page
+`docs/source/applications/visplot_and_calplot.md`):
+- calplot draws solutions and writes a table's FLAG column.
+- visplot draws visibilities, writes the MS's flags, and holds the recipe:
+  which tables, their order, interpolation and maps.
+- The Calibration drawer edits the recipe and never plots solutions.
+- One table per calplot tab, and one tab per file in a window group.
+- The cal-table overlay on a visplot panel (7.1) stays read-only context.
+
+**Finding, 2026-12-28: two places writing one table lose work.** calplot's
+Write puts the whole FLAG column as that reader read it, with the pending
+list applied. So a second reader that opened the table before the first
+one's Write undoes the first one's flags. This was checked on a copy of
+sim.G: reader A flags W04 and writes, then reader B flags W06 and writes.
+W04 was unflagged again. A window group already avoids it, because Open…
+does not open a file twice, but two `calplot()` calls or two notebook
+cells do not. The fix to propose: at Write, read the stored flags again;
+if they changed, take them as stored and apply the pending list on top,
+then say so. The pending list is a list of operations, so that is a
+rebase. The user page warns about it until then.
+
 **A0 built 2026-12-26** (zip `calibration-a0_231df9a8.zip`):
 - `cubevis/calibration` contains:
   - `ApplySpec` / `ApplyEntry`: Cal Library text in and out,

@@ -1,0 +1,88 @@
+(visplot-and-calplot)=
+
+# visplot and calplot together
+
+*Updated 2026-12-28.*
+
+`cubevis` has two applications for calibration work, and they divide it
+along one line: **calplot looks at calibration solutions, visplot looks at
+visibilities.** This page says which to use for what, which one changes
+which files, and how they work together. How to start each, and what each
+control does, are in their own pages: [](visplot_starting.md) and
+[](visplot_help.md), [](calplot_starting.md) and [](calplot_help.md).
+[`vispanel`](vispanel_starting.md) is one visplot panel on its own.
+
+## Which one to use
+
+| | calplot | visplot |
+|---|---|---|
+| Opens | a calibration table (G, T, B, K, Fringe, Tsys, …) | a measurement set (MSv2), an MSv4 or a Processing Set |
+| Shows | the table's solutions: phase, amplitude, delay, rate, Tsys against time, frequency or antenna, one cell per antenna | the visibilities as rasters and scatter plots: as stored, or calibrated on the fly by tables you name |
+| Answers | Are these solutions good? Which antenna jumps, which bandpass is noisy? | Is the data good? Does this calibration make it right? |
+| Flags | solutions, in the table | visibilities, in the measurement set |
+| Needs CASA | no | only to calibrate on the fly |
+
+A table's solutions are drawn only by calplot, and visibilities only by
+visplot. Calibration on the fly ({ref}`vp-onthefly`) is visplot's: it
+needs the data, and it is where the *recipe* lives -- which tables, in
+which order, and how each is applied (interpolation, field and window
+maps, `calwt`), as `applycal`'s arguments or a Cal Library say it.
+calplot shows each table as it is stored.
+
+## Who changes what
+
+- **Each application writes only its own kind of file.** calplot writes a
+  table's `FLAG` column (with a backup it can restore:
+  {ref}`cp-flagging`); visplot writes a measurement set's flags
+  ({ref}`cap-flagging`). visplot never writes a calibration table, and calplot
+  never writes a measurement set.
+- **Data flagged because a solution is flagged** show as flagged in
+  visplot's calibrated column, as `applycal` would flag them. They are
+  not visplot's flags: to change them, unflag the solution in calplot.
+- **Calibrating on the fly never writes the measurement set.** It works
+  on a scratch copy of the selection ({ref}`vp-onthefly`).
+- **A file is open once in a window group.** Opening a table or a
+  measurement set from a window (calplot's **Open…**, visplot's
+  **Open MS…**) that is already open in one of the group's tabs does not
+  open it again ({ref}`cp-open`).
+
+:::{warning}
+Nothing yet stops one table being open in two places that are not one
+window group: two `calplot(...)` calls, two notebook cells, or two
+computers. Writing flags from both loses work: each Write puts the whole
+column as *that* window read it, so the second Write undoes the flags
+the first one wrote. Write a table's flags from one window, or reopen
+the table in the other before flagging there.
+:::
+
+## Moving between them
+
+- **From one window to the other.** calplot's **Open…** lists measurement
+  sets beside tables, and visplot's **Open MS…** lists tables beside
+  measurement sets. Each opens in a new tab of the same window group,
+  with the window's theme and preferences, and on the same kernel when
+  the data are on another computer ([](remote_kernels.md)).
+- **From a solution to the data it calibrates.** With visplot's
+  calibrated column showing the tables calplot flags, a Write in calplot
+  is seen at visplot's next **Plot**: a changed table makes the
+  calibrated copy again.
+
+A typical round:
+
+1. In calplot, find the antenna or time with bad solutions (badges and
+   worst-first order point at them: {ref}`cp-badges`), and flag them.
+2. **Write flags** in calplot.
+3. In visplot, with `gaintable=` or `callib=` naming that table, plot
+   **CORRECTED (ON THE FLY)** and see what the flags did to the data;
+   compare with DATA.
+4. Undo or restore in calplot if it made things worse
+   ({ref}`cp-flag-undo`).
+
+## Coming next
+
+- A **Calibration** drawer in visplot to build the recipe in the window:
+  add, order and set up tables, read and write a Cal Library, and open a
+  table in calplot.
+- Data flagged by their solutions drawn in a color of their own.
+- visplot tabs redrawing by themselves when calplot writes flags in the
+  same window group.

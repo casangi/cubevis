@@ -61,6 +61,7 @@ applications/visplot
 applications/visplot_help
 applications/calplot_starting
 applications/calplot_help
+applications/visplot_and_calplot
 applications/capabilities/index
 applications/vispanel_starting
 applications/iclean_starting

@@ -6,8 +6,8 @@ statistics that point at the antennas worth a look, and the reference
 antenna changeable after the fact. It reads CASA calibration tables
 without CASA.
 
-*Updated 2026-12-18. This is the first version: opening another table
-from the window, and flagging solutions, come next.*
+*Updated 2026-12-28. How calplot and visplot divide the work, and how
+they work together: [](visplot_and_calplot.md).*
 
 ## Before you start
 

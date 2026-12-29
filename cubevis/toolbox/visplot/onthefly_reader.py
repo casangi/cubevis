@@ -38,6 +38,7 @@ from __future__ import annotations
 import dataclasses
 import logging
 import os
+import shutil
 import threading
 import time
 from typing import Any, Optional
@@ -178,19 +179,18 @@ class OnTheFlyReader:
     def __init__(self, base, vis: str, spec, *, limit_gb: Optional[float] = None,
                  workdir: Optional[str] = None, engine=None, session=None,
                  keep: int = 4) -> None:
-        from cubevis.calibration import LocalCalibrationSession, as_spec
+        from cubevis.calibration import as_spec
         self._base = base
         self._vis = os.path.abspath(os.path.expanduser(vis))
-        self.spec = as_spec(spec)
+        # None: nothing to apply yet (A1b: the Calibration drawer sets it)
+        self.spec = as_spec(spec) if spec else None
         self.limit_bytes = int(float(limit_gb if limit_gb is not None else DEFAULT_SCRATCH_GB)
                                * 1e9)
-        if workdir:
-            workdir = os.path.abspath(os.path.expanduser(workdir))
-            os.makedirs(workdir, exist_ok=True)
-            import tempfile
-            workdir = tempfile.mkdtemp(prefix="cubevis-calibration-", dir=workdir)
-        self._session = session if session is not None else \
-            LocalCalibrationSession(engine, workdir=workdir, keep=keep)
+        self.workdir = os.path.abspath(os.path.expanduser(workdir)) if workdir else None
+        self._engine, self._keep = engine, keep
+        # made when first needed (_make): a visplot that never calibrates
+        # makes no scratch folder
+        self._session = session
         self._own_session = session is None
         self._scratch: list = []
         self._lock = threading.RLock()
@@ -215,7 +215,7 @@ class OnTheFlyReader:
         return getattr(base, name)
 
     def __repr__(self) -> str:  # pragma: no cover
-        return f"OnTheFlyReader({self._base!r}, {len(self.spec)} table(s))"
+        return f"OnTheFlyReader({self._base!r}, {len(self.spec) if self.spec else 0} table(s))"
 
     @property
     def _backend(self):
@@ -226,6 +226,10 @@ class OnTheFlyReader:
     def _route(self, selection):
         if selection is None or not is_on_the_fly(getattr(selection, "data_column", None)):
             return self._base, selection
+        if not self.spec:
+            raise CalibrationNotSet(
+                "No calibration to apply: add tables in the Calibration drawer "
+                "(or give callib= or gaintable=)")
         sc = self._scratch_for(selection)
         return sc.reader, self._for_scratch(selection, sc)
 
@@ -340,14 +344,87 @@ class OnTheFlyReader:
         for sc in old:
             _close(sc.reader)
         try:
-            self._session.clear()
+            if self._session is not None:
+                self._session.clear()
         except Exception:                                   # noqa: BLE001
             log.debug("calibration session clear failed", exc_info=True)
 
     def close(self) -> None:
         self.forget()
-        if self._own_session:
-            self._session.close()
+        if self._own_session and self._session is not None:
+            self._close_session()
+        close = getattr(self._base, "close", None)          # the user's MS
+        if close is not None:
+            close()
+
+    # ---- what the Calibration drawer changes (A1b) ----------------------------------------
+
+    def set_spec(self, spec) -> bool:
+        """What to apply (an ``ApplySpec``, Cal Library text, or None for
+        nothing).  Returns whether it changed; when it did, every scratch
+        MS is dropped."""
+        from cubevis.calibration import as_spec
+        new = as_spec(spec) if spec else None
+        old_text = self.spec.to_text() if self.spec else ""
+        new_text = new.to_text() if new else ""
+        if new_text == old_text and (new is None or self.spec is None
+                                     or new.stamp() == self.spec.stamp()):
+            self.spec = new if new is not None else self.spec
+            return False
+        self.spec = new
+        self.forget()
+        return True
+
+    def set_scratch(self, *, limit_gb: Optional[float] = None,
+                    workdir: Optional[str] = "\0") -> None:
+        """The size limit (GB) and the scratch folder (None: a new temporary
+        one).  A new folder takes effect for the next scratch MS; the ones
+        made stay where they are until dropped."""
+        if limit_gb is not None:
+            if not float(limit_gb) > 0:
+                raise ValueError("the scratch size limit must be more than 0 GB")
+            self.limit_bytes = int(float(limit_gb) * 1e9)
+        if workdir != "\0":
+            new = os.path.abspath(os.path.expanduser(workdir)) if workdir else None
+            if new != self.workdir:
+                self.workdir = new
+                if self._own_session and self._session is not None:
+                    self.forget()
+                    self._close_session()
+
+    def status(self) -> dict:
+        """For the Calibration drawer: the last scratch MS made, the limit,
+        the folder, how many scratch MSs are kept and their size."""
+        with self._lock:
+            n = len(self._scratch)
+            nbytes = sum(sc.nbytes for sc in self._scratch)
+        folder = self.workdir
+        if self._session is not None:
+            folder = getattr(self._session, "workdir", None) or folder
+        return {"note": self.last_note, "limit_gb": self.limit_bytes / 1e9,
+                "workdir": self.workdir, "folder": folder, "scratch": n, "bytes": nbytes,
+                "tables": len(self.spec) if self.spec else 0}
+
+    def _close_session(self) -> None:
+        made = getattr(self, "_made_dir", None)
+        self._session.close()
+        self._session = None
+        if made:                                # the folder made inside scratch_dir
+            shutil.rmtree(made, ignore_errors=True)
+            self._made_dir = None
+
+    def _session_now(self):
+        if self._session is None:
+            from cubevis.calibration import LocalCalibrationSession
+            workdir = None
+            if self.workdir:
+                import tempfile
+                os.makedirs(self.workdir, exist_ok=True)
+                workdir = tempfile.mkdtemp(prefix="cubevis-calibration-", dir=self.workdir)
+                self._made_dir = workdir
+            self._session = LocalCalibrationSession(self._engine, workdir=workdir,
+                                                     keep=self._keep)
+        return self._session
         close = getattr(self._base, "close", None)
         if close is not None:
             close()
@@ -357,7 +434,7 @@ class OnTheFlyReader:
         if self._stamp is not None and now - self._stamp_at < STAMP_SECONDS:
             return
         from cubevis.calibration._spec import _newest
-        stamp = (self.spec.stamp(), _newest(self._vis))
+        stamp = (self.spec.stamp() if self.spec else (), _newest(self._vis))
         self._stamp_at = now
         if self._stamp is not None and stamp != self._stamp:
             log.info("visplot: the MS or a calibration table changed; the calibrated "
@@ -433,7 +510,7 @@ class OnTheFlyReader:
         from .local_visibility_reader import LocalVisibilityReader
         sel = self.casa_selection(cov)
         t0 = time.perf_counter()
-        made = self._session.corrected(self._vis, self.spec, sel)
+        made = self._session_now().corrected(self._vis, self.spec, sel)
         corrected = str(made.datacolumn).upper().startswith("CORRECTED")
         backend = MSv2Backend(made.path, data_column="CORRECTED_DATA" if corrected else "DATA")
         # xarray-ms's warnings about the MS's metadata (an empty PROCESSOR
@@ -603,16 +680,28 @@ def _close(reader) -> None:
         log.debug("closing a scratch reader failed", exc_info=True)
 
 
-def wrap_reader(reader, vis: str, args: Optional[dict], *, prefs=None, engine=None):
-    """*reader* wrapped for on-the-fly calibration when *args*
-    (``calibration_arguments``) are given; else *reader* itself.  The size
-    limit and scratch folder are the ``calibration`` preferences."""
-    spec = spec_from_arguments(args)
-    if spec is None:
-        return reader
+class CalibrationNotSet(ValueError):
+    """The on-the-fly column asked for with nothing to apply."""
+
+
+def can_calibrate(reader) -> bool:
+    """Whether *reader* reads an MSv2 (what calibration on the fly takes)."""
     from .data.msv2_backend import MSv2Backend
-    if not isinstance(getattr(reader, "_backend", None), MSv2Backend):
-        raise ValueError("calibration on the fly needs an MSv2 (a measurement set) for now")
+    return isinstance(getattr(reader, "_backend", None), MSv2Backend)
+
+
+def wrap_reader(reader, vis: str, args: Optional[dict], *, prefs=None, engine=None):
+    """*reader* wrapped for on-the-fly calibration: always, for an MSv2
+    (A1b: the Calibration drawer can set what to apply later), with what
+    *args* (``calibration_arguments``) give, if anything; else *reader*
+    itself, and *args* refused.  The size limit and scratch folder are the
+    ``calibration`` preferences."""
+    spec = spec_from_arguments(args)
+    if not can_calibrate(reader):
+        if spec is not None:
+            raise ValueError("calibration on the fly needs an MSv2 (a measurement set) "
+                             "for now")
+        return reader
     limit = workdir = None
     if prefs is not None:
         limit = prefs.get("calibration", "scratch_gb")

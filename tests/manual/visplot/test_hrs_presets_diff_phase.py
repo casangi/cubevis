@@ -437,6 +437,9 @@ class TestOnAPlotter:
             # its tab (the visplot task), not on a plotter built like this.
             if getattr(vp, "_open_ms_btn", None) is None:
                 names.remove("open_ms")
+            # The Calibration drawer (A1b) is an MSv2's only
+            if getattr(vp, "_calib_drawer", None) is None:
+                names = [n for n in names if n != "rail_calib" and not n.startswith("cal_")]
             hints = {n: getattr(vp, f"_hint_{n}") for n in names}
             for n, h in hints.items():
                 assert isinstance(h, Div) and h.text and not h.visible, n

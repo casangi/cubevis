@@ -288,6 +288,10 @@ def reproducing_call(plotter) -> str:
     if getattr(plotter, "_autocorr", "exclude") != "exclude":
         args.append(("autocorr", plotter._autocorr))
     args.append(("datacolumn", getattr(plotter, "_datacolumn", "DATA").lower()))
+    # calibration on the fly (A1b): what is applied, as Cal Library text
+    recipe = getattr(plotter, "_recipe", None)
+    if recipe is not None and recipe.text("applied").strip():
+        args.append(("callib", recipe.text("applied")))
     if getattr(plotter, "_grid_on", False):
         # the Grid layout (gridplot G2): what it iterates over, its page
         args.append(("layout", "grid"))

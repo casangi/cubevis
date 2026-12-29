@@ -69,12 +69,15 @@ class TestLayout:
 
     def test_three_drawers_in_the_sidebar_one_rail_button_each(self, plotter):
         vp = plotter
-        assert list(vp._drawers) == ["data", "view", "flag"]
+        # an MSv2 also has the Calibration drawer (A1b)
+        calib = ["calib"] if getattr(vp, "_calib_drawer", None) is not None else []
+        assert list(vp._drawers) == ["data", "view", "flag"] + calib
         for name, d in vp._drawers.items():
             assert d in vp._sidebar_col.children
             assert f"cv-drawer-{name}" in d.css_classes
         assert list(vp._rail_btns) == list(vp._drawers)
-        assert [b.label for b in vp._rail_btns.values()] == ["Data", "View", "Flag"]
+        assert [b.label for b in vp._rail_btns.values()] == (
+            ["Data", "View", "Flag"] + (["Calibration"] if calib else []))
         for name, b in vp._rail_btns.items():
             cb = b.js_event_callbacks["button_click"][0]
             assert "_d.open(name)" in cb.code

@@ -839,23 +839,42 @@ class RemoteReductionContext(ReductionContext):
         return out
 
     def set_calibration(self, args: dict, *, timeout: Optional[float] = None) -> None:
-        """Calibration on the fly (A1a): the worker's object made again on
-        the same data, with *args* (``onthefly_reader.calibration_arguments``,
-        and ``scratch_gb`` / ``scratch_dir``); its reader then answers the
-        ``"CORRECTED (ON THE FLY)"`` column, with the scratch data on the
-        kernel's computer.  Kept for a new worker too (the object's
-        arguments)."""
+        """Calibration on the fly (A1a, A1b): what the worker's reader
+        applies for the ``"CORRECTED (ON THE FLY)"`` column, set in place
+        (the MS stays open), with *args*
+        (``onthefly_reader.calibration_arguments``, and ``scratch_gb`` /
+        ``scratch_dir``); the scratch data are on the kernel's computer.
+        Kept for a new worker too (the object's arguments)."""
         import dataclasses as _dc
         import json as _json
         from .onthefly_reader import ON_THE_FLY
         kw = {"path": self._path, "backend_kind": self._backend_kind}
         if args:
             kw["calibration"] = _json.dumps(args)
-        self._conn.recreate(kw)
+        # A1b: changed in place (the MS stays open); the object's arguments
+        # say it too, for a worker made again after a restart
+        self._conn.call("set_calibration", calibration=kw.get("calibration"), timeout=timeout)
+        self._conn.set_kwargs(kw)
         self.clear_memo()
         cols = list(self._meta.data_columns)
         if args and ON_THE_FLY not in cols:
             self._meta = _dc.replace(self._meta, data_columns=tuple(cols) + (ON_THE_FLY,))
+
+    def calibration_status(self) -> dict:
+        return self._conn.call("calibration_status")
+
+    def clear_scratch(self) -> dict:
+        self.clear_memo()
+        return self._conn.call("clear_scratch")
+
+    def describe_calibration(self, text: str) -> list:
+        return self._conn.call("describe_calibration", text=text, timeout=120)
+
+    def read_callib(self, path: str) -> tuple:
+        return tuple(self._conn.call("read_callib", path=path))
+
+    def write_callib(self, path: str, text: str) -> str:
+        return self._conn.call("write_callib", path=path, text=text)
 
     def clear_memo(self) -> None:
         """Forget memoised coordinate queries (e.g. after the data changed

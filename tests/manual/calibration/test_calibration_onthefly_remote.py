@@ -99,7 +99,9 @@ def test_worker_equals_applycal(tmp_path):
     ref = _reference(tmp_path)
     ctx = RemoteReductionContext(os.path.join(K_SIM, "sim.ms"), KERNEL, backend_kind="msv2")
     try:
-        assert O.ON_THE_FLY not in ctx.metadata_dto().data_columns
+        # offered for an MSv2 from the start (A1b: the Calibration drawer
+        # can set what to apply later)
+        assert O.ON_THE_FLY in ctx.metadata_dto().data_columns
         ctx.set_calibration({"gaintable": [os.path.join(K_SIM, "sim.G")],
                              "scratch_dir": None if FAR else str(tmp_path / "scratch"),
                              "scratch_gb": 2.0})

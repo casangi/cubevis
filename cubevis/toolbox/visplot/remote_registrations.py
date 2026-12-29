@@ -185,18 +185,17 @@ class VisplotRemoteBackend:
         backend.open()
         self._backend = backend
         self._reader = LocalVisibilityReader(backend)
-        if calibration:
-            # Calibration on the fly (A1a): the scratch data are made here,
-            # where the data are (RemoteReductionContext.set_calibration).
-            import json
-            from cubevis.toolbox.visplot.onthefly_reader import OnTheFlyReader, spec_from_arguments
-            if backend_kind != "msv2":
-                raise ValueError("calibration on the fly needs an MSv2 (a measurement set) "
-                                 "for now")
-            args = json.loads(calibration)
-            self._reader = OnTheFlyReader(self._reader, path, spec_from_arguments(args),
-                                          limit_gb=args.get("scratch_gb"),
-                                          workdir=args.get("scratch_dir"))
+        # Calibration on the fly (A1a; A1b: always, for an MSv2, so the
+        # Calibration drawer can set it later): the scratch data are made
+        # here, where the data are (RemoteReductionContext.set_calibration).
+        if backend_kind == "msv2":
+            from cubevis.toolbox.visplot.onthefly_reader import OnTheFlyReader
+            self._reader = OnTheFlyReader(self._reader, path, None)
+            if calibration:
+                self.set_calibration(calibration)
+        elif calibration:
+            raise ValueError("calibration on the fly needs an MSv2 (a measurement set) "
+                             "for now")
 
     # ------------------------------------------------------------------ #
     # VisibilityReader protocol -- forwarded verbatim                     #
@@ -396,6 +395,48 @@ class VisplotRemoteBackend:
     # wants to close explicitly via call_method("close") before          #
     # disposing, not because the framework invokes it automatically.     #
     # ------------------------------------------------------------------ #
+
+    # ---- calibration on the fly (A1a, A1b) -------------------------------------------------
+
+    def _otf(self):
+        from cubevis.toolbox.visplot.onthefly_reader import OnTheFlyReader
+        if not isinstance(self._reader, OnTheFlyReader):
+            raise ValueError("calibration on the fly needs an MSv2 (a measurement set) for now")
+        return self._reader
+
+    def set_calibration(self, calibration: Optional[str]) -> dict:
+        """What to apply and the scratch settings, as JSON
+        (``onthefly_reader.calibration_arguments`` and ``scratch_gb`` /
+        ``scratch_dir``).  Returns ``calibration_status``."""
+        import json
+        from cubevis.toolbox.visplot.onthefly_reader import spec_from_arguments
+        otf = self._otf()
+        args = json.loads(calibration) if calibration else {}
+        scratch = {k: args.pop(k) for k in ("scratch_gb", "scratch_dir") if k in args}
+        if "scratch_gb" in scratch or "scratch_dir" in scratch:
+            otf.set_scratch(limit_gb=scratch.get("scratch_gb"),
+                            workdir=scratch.get("scratch_dir"))
+        otf.set_spec(spec_from_arguments(args) if args else None)
+        return self.calibration_status()
+
+    def calibration_status(self) -> dict:
+        return _wire_safe(self._otf().status())
+
+    def clear_scratch(self) -> dict:
+        self._otf().forget()
+        return self.calibration_status()
+
+    def describe_calibration(self, text: str) -> list:
+        from cubevis.toolbox.visplot.calibration_recipe import describe
+        return describe(text)
+
+    def read_callib(self, path: str) -> list:
+        from cubevis.toolbox.visplot.calibration_recipe import read_text
+        return list(read_text(path))
+
+    def write_callib(self, path: str, text: str) -> str:
+        from cubevis.toolbox.visplot.calibration_recipe import write_text
+        return write_text(path, text)
 
     def close(self) -> None:
         close = getattr(self._reader, "close", None)

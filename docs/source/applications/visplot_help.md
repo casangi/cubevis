@@ -146,11 +146,14 @@ Baselines from an antenna to itself.
 
 ### Corrected (on the fly)
 
-With `callib=` (a Cal Library) or `gaintable=` (and `applycal`'s
-`gainfield=`, `interp=`, `spwmap=`, `calwt=`), the Data drawer's
-**Data column** also offers **CORRECTED (ON THE FLY)**: the data
-calibrated as given, as `applycal` would make CORRECTED_DATA, without
-writing the MS. `datacolumn="onthefly"` starts with it.
+For a measurement set (MSv2), the Data drawer's **Data column** also
+offers **CORRECTED (ON THE FLY)**: DATA calibrated by the tables in the
+**Calibration** drawer ({ref}`vp-calibration`), as `applycal` would make
+CORRECTED_DATA, without writing the MS. The tables can also be given when
+visplot starts: `callib=` (a Cal Library) or `gaintable=` (with
+`applycal`'s `gainfield=`, `interp=`, `spwmap=`, `calwt=`); they then
+show in the drawer. `datacolumn="onthefly"` starts with the column.
+Choosing it with no table in the drawer opens the drawer.
 
 * CASA's own code calibrates the plot's fields, windows and scans into
   scratch data (a folder of its own, removed when visplot closes; the
@@ -168,6 +171,42 @@ writing the MS. `datacolumn="onthefly"` starts with it.
   whose solutions are flagged show as flagged.
 * An MSv2 only, for now. With a remote kernel, the tables' paths are on
   its computer, and so are the scratch data.
+
+(vp-calibration)=
+
+### The Calibration drawer
+
+What **CORRECTED (ON THE FLY)** applies: the tables, in the order they
+are applied, and how each is applied. Changes are applied at **Plot**,
+as every other selection is; until then the drawer says the list has
+changed.
+
+* **The list**: a row a table, with its type and ✓ when it is found
+  (⚠ and a line saying why when something would stop `applycal`: no such
+  table, a `spwmap` naming a window the table has no solutions for).
+  Each row sets `applycal`'s **time** and **freq** interpolation (freq
+  only for tables with channels; default: linear), **field**
+  (`gainfield`: which of the table's fields to use: `nearest`, names or
+  numbers; default: all), **spwmap** (the table's window for each data
+  window; default: the same window) and **calwt** (calibrate the
+  weights). ▲ ▼ change the order, ✕ removes, ↗ opens the table in
+  calplot, in a new tab of this window group ([](visplot_and_calplot.md)).
+* **Add**: a table's path (Enter adds it), or **Browse…** through the
+  folders where the data are read; picking a table fills the path.
+* **Cal Library**: **Load** a callib file into the list (relative table
+  paths are taken from the file's folder), or **Save** the list as one.
+  The file works in `visplot(callib=...)` and in CASA
+  (`applycal(docallib=True, callib=...)`).
+* **Edit as text**: the list as Cal Library text, for what the rows do
+  not show (an entry for some fields, windows or intents; antenna or
+  observation maps). **Use this text** puts it in the list; **Revert**
+  goes back to what is applied.
+* **Scratch data**: the **Size limit** and the **Folder** of the
+  calibrated copies (see above), applied at once and kept by **Save my
+  defaults**; what the last copy was; **Remove calibrated copies** (the
+  next Plot makes them again).
+* The reproducing `visplot(...)` call names what is applied, as
+  `callib=` text.
 
 ## Raster panels
 

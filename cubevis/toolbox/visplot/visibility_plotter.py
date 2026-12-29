@@ -251,7 +251,9 @@ _SPW_HDR_H        = 28    # SPW table header height (px)
 _SPW_MAX_ROWS     = 10    # rows shown before the table scrolls
 _SIDEBAR_WIDTH_COL = 268    # column width including padding
 
-_DRAWER_TITLES = {"data": "Data", "view": "View", "flag": "Flag"}
+_DRAWER_TITLES = {"data": "Data", "view": "View", "flag": "Flag",
+                  # calibration on the fly (A1b, calibration_drawer)
+                  "calib": "Calibration"}
 
 # The View drawer's groups (issue #55, after visplot_layout_proposal.md
 # §3.3): what each group of views is for.  A preset in no group goes
@@ -356,7 +358,7 @@ _HOTKEYS_JS = _keys_js(_HOTKEY_CASES_JS, helpers=_HOTKEY_STEP_JS, title="visplot
 # " | " separates the points; keep each to what the control does and
 # when one would use it.
 _STATIC_HINTS = {
-    "col": "<b>Data column</b> \u2014 which visibilities are plotted  | <b>DATA</b>: as observed  | <b>CORRECTED_DATA</b>: after calibration has been applied  | <b>MODEL_DATA</b>: what the calibration model predicts  | Only the columns this dataset has are listed",
+    "col": "<b>Data column</b> \u2014 which visibilities are plotted  | <b>DATA</b>: as observed  | <b>CORRECTED_DATA</b>: after calibration has been applied  | <b>MODEL_DATA</b>: what the calibration model predicts  | <b>CORRECTED (ON THE FLY)</b> (an MSv2): DATA calibrated by the tables in the Calibration drawer, without writing the MS  | Only the columns this dataset has are listed",
     # ---- raster gear tab
     "r_axes": (
         "<b>Raster axes</b> \u2014 what runs up (Y) and across (X) the image; everything else is averaged into each cell  | <b>Baseline \u00d7 Time</b>: when and where something went wrong  | <b>Time \u00d7 Channel</b>: a waterfall  | <b>Baseline \u00d7 Channel</b>: the band on every baseline  | <b>Antenna 1 \u00d7 Antenna 2</b>: a bad antenna is a whole row and column  | Y and X must differ", "vp-r-axes"),
@@ -411,6 +413,32 @@ _STATIC_HINTS = {
     "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6), calibration tables (\u25c7, opened in calplot) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS or a table to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
     "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
+    # ---- the Calibration drawer (A1b, calibration_drawer)
+    "rail_calib": ("<b>Calibration</b> \u2014 open the Calibration drawer: the tables the column "
+                   "<b>CORRECTED (ON THE FLY)</b> applies, in order, and how each is applied  "
+                   "| Applied at <b>Plot</b>", "vp-calibration"),
+    "cal_list": ("<b>The tables</b>, in the order they are applied  | \u2713 found, \u26a0 a "
+                 "problem (hover it)  | <b>time</b>, <b>freq</b>: interpolation (default: "
+                 "linear)  | <b>field</b>: applycal's gainfield (which of the table's fields: "
+                 "'nearest', names or numbers)  | <b>spwmap</b>: the table's window for each data "
+                 "window  | <b>calwt</b>: calibrate the weights  | \u25b2 \u25bc reorder, \u2197 "
+                 "open in calplot, \u2715 remove  | Changes are applied at <b>Plot</b>",
+                 "vp-calibration"),
+    "cal_add": ("<b>Add</b> a calibration table: its path (Enter adds it), or <b>Browse\u2026</b> "
+                "the folders where the data are read (the kernel's computer, if remote); a "
+                "table picked fills the path", "vp-calibration"),
+    "cal_file": ("<b>Cal Library</b> \u2014 <b>Load</b> a callib file into the list (relative "
+                 "table paths from its folder), or <b>Save</b> the list as one  | The same file "
+                 "works in <tt>visplot(callib=...)</tt> and in CASA (<tt>docallib=True</tt>)",
+                 "vp-calibration"),
+    "cal_text": ("<b>Edit as text</b> \u2014 the list as Cal Library text, for what the rows "
+                 "do not show (entries for some fields, windows or intents, maps); <b>Use this "
+                 "text</b> puts it in the list  | <b>Revert</b>: back to what is applied",
+                 "vp-calibration"),
+    "cal_scratch": ("<b>Scratch data</b> \u2014 the calibrated copies the column reads  | "
+                    "<b>Size limit</b>: above it a copy is narrowed to the view, or refused  | "
+                    "<b>Folder</b>: where they go (empty: a new temporary folder)  | Applied at "
+                    "once; <b>Save my defaults</b> keeps them", "vp-onthefly"),
     "autocorr": (
         "<b>Autocorrelations</b> \u2014 baselines from an antenna to itself  | <b>Exclude</b> (default): cross-correlations only; autocorrelations can be far larger and flatten the plots  | <b>Include</b>: both  | <b>Only</b>: autocorrelations alone: bandpass shape and interference per station  | Applied by Plot", "vp-autocorr"),
     "time_labels": "<b>Time labels</b> \u2014 how every time axis and the cursor readout give time  | <b>UTC</b>: time of day, with the date in the axis label; when the data cross midnight the ticks read day/hh:mm:ss from the first day, as in AIPS. Matches observing logs, <tt>listobs</tt> and the Time range box  | <b>Elapsed</b>: minutes and seconds from the first sample shown  | Changes the labels only; nothing is read again",
@@ -4410,31 +4438,61 @@ class VisibilityPlotter:
         self._plot_width, self._plot_height = cell_sizes(
             self._row_height, self._column_width, lay)[0]
 
-    def _apply_calibration(self) -> None:
-        """Calibration on the fly (A1a): the reader made to answer
-        ``"CORRECTED (ON THE FLY)"`` (``onthefly_reader``) -- here, or in
-        the remote worker, where the data are.  Without ``callib=`` /
-        ``gaintable=``, nothing.  A ``datacolumn=`` of the on-the-fly
-        column without them is refused."""
-        from .onthefly_reader import ON_THE_FLY, wrap_reader
-        args = getattr(self, "_cal_args", None)
-        if not args:
-            if self._datacolumn == ON_THE_FLY:
-                raise ValueError(f"datacolumn={ON_THE_FLY.lower()!r} needs callib= or "
-                                 "gaintable= (what to apply)")
-            return
-        remote = next((o for o in (self._context, self._reader)
-                       if type(o).__name__ == "RemoteReductionContext"), None)
+    async def _handle_calib(self, msg, context=None):
+        """The Calibration drawer's pipe (``calibration_drawer``)."""
+        drawer = getattr(self, "_calib_drawer", None)
+        if drawer is None:
+            return {"message": "\u26a0 No calibration on the fly here (an MSv2 only)",
+                    "ok": False}
+        return await drawer.handle(msg, context)
+
+    def _take_calibration(self) -> None:
+        """The drawer's draft becomes what is applied (``_recipe.take``):
+        here, or in the remote worker.  Blocks."""
+        from .onthefly_reader import OnTheFlyReader
+        rec = self._recipe
+        text = rec.text("draft")
+        remote = self._remote_context()
         if remote is not None:
-            remote.set_calibration(dict(
-                args, scratch_gb=self._prefs.get("calibration", "scratch_gb"),
-                scratch_dir=self._prefs.get("calibration", "scratch_dir")))
+            remote.set_calibration(dict({"callib": text} if text.strip() else {},
+                                        **self._cal_scratch))
+        elif isinstance(self._reader, OnTheFlyReader):
+            self._reader.set_spec(text if text.strip() else None)
+        rec.take()
+
+    def _apply_calibration(self) -> None:
+        """Calibration on the fly (A1a; A1b: always offered for an MSv2):
+        the reader made to answer ``"CORRECTED (ON THE FLY)"``
+        (``onthefly_reader``) -- here, or in the remote worker, where the
+        data are -- with what ``callib=`` / ``gaintable=`` give, if
+        anything; the Calibration drawer (``calibration_drawer``) changes it
+        later.  ``self._recipe`` is what the drawer edits.  For an MSv4 or
+        a Processing Set there is no calibration on the fly: the arguments
+        and ``datacolumn=`` of the column are refused."""
+        from .calibration_recipe import Recipe
+        from .onthefly_reader import ON_THE_FLY, can_calibrate, spec_from_arguments, wrap_reader
+        args = getattr(self, "_cal_args", None)
+        remote = self._remote_context()
+        if remote is not None:
+            can = getattr(remote, "_backend_kind", None) == "msv2"
         else:
-            vis = getattr(self, "_ms_path", None)
-            if not vis:
+            can = can_calibrate(self._reader) and bool(getattr(self, "_ms_path", None))
+        self._can_calibrate = can
+        self._recipe = None
+        if not can:
+            if args or self._datacolumn == ON_THE_FLY:
                 raise ValueError("calibration on the fly needs an MSv2 (a measurement set) "
                                  "for now")
-            self._reader = wrap_reader(self._reader, vis, args, prefs=self._prefs)
+            return
+        spec = spec_from_arguments(args)
+        self._recipe = Recipe(spec)
+        # the scratch settings (the Calibration drawer changes them)
+        self._cal_scratch = {"scratch_gb": self._prefs.get("calibration", "scratch_gb"),
+                             "scratch_dir": self._prefs.get("calibration", "scratch_dir")}
+        if remote is not None:
+            remote.set_calibration(dict(args or {}, **self._cal_scratch))
+        else:
+            self._reader = wrap_reader(self._reader, self._ms_path, args, prefs=self._prefs)
         cols = list(self._meta.data_columns)
         if ON_THE_FLY not in cols:
             import dataclasses as _dc
@@ -5097,6 +5155,12 @@ class VisibilityPlotter:
             squash_queue=False,
             description="visibility plotter flag controls",
         )
+        # The Calibration drawer (A1b): its own pipe, without squashing (two
+        # quick moves are two moves); its handler is the drawer's, once built.
+        self._pipe["calib"] = self._comm_mgr.open(
+            squash_queue=False, description="visibility plotter calibration drawer")
+        self._ids["calib"] = str(uuid4())
+        self._pipe["calib"].register(self._ids["calib"], guard(self._handle_calib))
         self._ids["flag"] = str(uuid4())
         self._pipe["flag"].register(self._ids["flag"], guard(self._flags.handle_action))
 
@@ -7512,6 +7576,8 @@ for (const dt of other.tools) {
         from .prefs import assemble_save, save_prefs, baseline_for, PrefError
         flags = getattr(self, "_flags", None)
         kernel = {"theme": self._theme, "time_labels": self._time_labels}
+        if getattr(self, "_recipe", None) is not None:      # A1b: the Calibration drawer's
+            kernel["calibration"] = dict(self._cal_scratch)
         if flags is not None:
             kernel.update(flag_display=flags.display, flag_color=flags.color,
                           flag_show_flagged=flags.show_flagged,
@@ -7628,7 +7694,16 @@ for (const dt of other.tools) {
         t0 = _t.perf_counter()
         self._plot_phases = []
         try:
-            return await self._handle_plot(msg, context)
+            resp = await self._handle_plot(msg, context)
+            # the Calibration drawer's status with every Plot (A1b): the
+            # draft applied, the calibrated copy made
+            if isinstance(resp, dict) and getattr(self, "_calib_drawer", None) is not None:
+                try:
+                    resp["calib"] = await asyncio.get_running_loop().run_in_executor(
+                        None, self._calib_drawer.after_plot)
+                except Exception:                           # noqa: BLE001 -- not essential
+                    log.debug("visplot: calibration drawer status failed", exc_info=True)
+            return resp
         finally:
             m = msg if isinstance(msg, dict) else {}
             total = _t.perf_counter() - t0
@@ -7820,6 +7895,22 @@ for (const dt of other.tools) {
             self._cache_generation += 1
             log.debug("_handle_plot: reload requested — FlagDB cleared, "
                       "cache generation -> %d", self._cache_generation)
+
+        # The Calibration drawer's draft is applied by Plot, as every other
+        # selection is (A1b, calibration_drawer).  A new recipe changes what
+        # the on-the-fly column draws without changing the selection, so the
+        # panels showing it are drawn again (as a Reload, flags kept).
+        if getattr(self, "_recipe", None) is not None and self._recipe.pending:
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    None, self._take_calibration)
+            except Exception as exc:                        # noqa: BLE001 -- said on the page
+                text = f"⚠ Calibration not applied: {exc}"
+                self._notify(text)
+                return {"status": "error", "status_text": text, "notify_text": text,
+                        "notify_color": "#f38ba8"}
+            self._cache_generation += 1
+            did_reload = True
 
         if "field"       in msg: self._field_str   = msg["field"]
         if msg.get("layout") in ("one", "side", "over"):
@@ -8523,19 +8614,22 @@ for (const dt of other.tools) {
         return next((o for o in (getattr(self, "_context", None), getattr(self, "_reader", None))
                      if type(o).__name__ == "RemoteReductionContext"), None)
 
-    def _list_dir(self, path: Optional[str]) -> dict:
+    def _list_dir(self, path: Optional[str], want=None) -> dict:
         """``open_ms.list_dir`` where the data are read: here, or in this
         plotter's worker on the kernel's host.  *path* None: the folder
-        holding this plotter's data.  Blocks."""
+        holding this plotter's data.  *want*: the kinds listed (default:
+        what Open… opens; the Calibration drawer: calibration tables).
+        Blocks."""
         from .open_ms import list_dir, remote_list_code
         from ..window.open_tab import OPENABLE
+        want = tuple(want) if want else OPENABLE
         if not path:
             src = str(self._source_path or "")
             path = os.path.dirname(src.rstrip("/")) or "."
         remote = self._remote_context()
         if remote is None:
-            return list_dir(path, want=OPENABLE)
-        listing = remote.exec_code(remote_list_code(path, want=OPENABLE), timeout=120)
+            return list_dir(path, want=want)
+        listing = remote.exec_code(remote_list_code(path, want=want), timeout=120)
         if not isinstance(listing, dict) or "kind" not in listing:
             raise RuntimeError(f"the kernel did not list {path}: {listing!r}")
         return listing
@@ -9587,6 +9681,13 @@ setTimeout(function () {
         self._wire_grid()
         self._wire_save_prefs()
         self._wire_open_ms()
+        if getattr(self, "_calib_drawer", None) is not None:
+            self._calib_drawer.wire(self._pipe["calib"], self._ids["calib"],
+                                    self._notify_div, self._app_context)
+            from .calibration_drawer import COLUMN_JS
+            from .onthefly_reader import ON_THE_FLY
+            self._col_select.js_on_change("value", CustomJS(
+                args={"uid": self._hotkey_scope_id, "otf": ON_THE_FLY}, code=COLUMN_JS))
         side_container, over_container = self._build_plot_area()
 
         # Both containers always in the document; only one visible.
@@ -11202,6 +11303,14 @@ if (!r.ok) {
         _contents = {"data": data_kids, "view": view_kids}
         if flag_kids:
             _contents["flag"] = flag_kids
+        # The Calibration drawer (A1b): where calibration on the fly is
+        # possible (an MSv2), after Flag.
+        self._calib_drawer = None
+        if getattr(self, "_recipe", None) is not None:
+            from .calibration_drawer import CalibrationDrawer
+            self._calib_drawer = CalibrationDrawer(self)
+            _contents["calib"] = self._calib_drawer.build(
+                width=_SIDEBAR_WIDTH, stylesheet=dark, section=_section, hover=self._hover)
         frame = _Drawers(_contents, _DRAWER_TITLES,
                          start=self._drawer_start, pinned=self._drawer_pinned,
                          uid=self._hotkey_scope_id, width=_SIDEBAR_WIDTH,
@@ -11781,6 +11890,9 @@ function cvPlotResponse(resp, _quiet, _done, opts) {
                      'panels:', resp.panels ? JSON.parse(JSON.stringify(resp.panels)) : resp.panels);
         if (resp.status_text && status_div)
             status_div.text = resp.status_text;
+        // the Calibration drawer's status (A1b)
+        if (resp.calib && window.__cvCalFor && window.__cvCalFor[resp.calib.uid])
+            window.__cvCalFor[resp.calib.uid].apply(resp.calib);
         // No Bokeh server — resp.notify_text must be applied explicitly
         // the same way FlagTool's own comm.send() callback does, or a
         // Python-side self._notify("") clear never reaches the browser.

@@ -695,8 +695,7 @@ class MSv2Backend(XArrayReader):
         fly's scratch MS, when CASA had to write CORRECTED_DATA).  The Data
         drawer still offers one column per backend.
         """
-        # getattr: tests build backends without __init__ (object.__new__)
-        col = str(getattr(self, "_data_column", None) or "DATA").upper()
+        col = str(self._data_column or "DATA").upper()
         other = {"CORRECTED_DATA": "VISIBILITY_CORRECTED", "CORRECTED": "VISIBILITY_CORRECTED",
                  "MODEL_DATA": "VISIBILITY_MODEL", "MODEL": "VISIBILITY_MODEL"}.get(col)
         if other is not None:

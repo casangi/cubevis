@@ -607,6 +607,10 @@ def choose_panel(source: str, slot: Optional[str], gui: Mapping[str, Any]) -> Op
     return shown[0] if shown else None
 
 
+#: preferences for which null is a value, not "not sent" (assemble_save)
+_NONE_IS_A_VALUE = {("calibration", "scratch_dir")}
+
+
 def assemble_save(source: str, slot: Optional[str], gui: Mapping[str, Any],
                   kernel: Mapping[str, Any]) -> Dict[str, Any]:
     """What "Save my defaults…" (or ``vp.save_prefs()``) writes.
@@ -652,12 +656,19 @@ def assemble_save(source: str, slot: Optional[str], gui: Mapping[str, Any],
             "gear_pin": p.get("pin"),
         }
         groups.append("panel")
+    # calibration on the fly (A1b): the scratch settings as the Calibration
+    # drawer has them, when visplot can calibrate (sent as kernel["calibration"])
+    cal = kernel.get("calibration")
+    if cal and not standalone:
+        values["calibration"] = {"scratch_gb": cal.get("scratch_gb"),
+                                 "scratch_dir": cal.get("scratch_dir")}
+        groups.append("calibration")
     skipped: List[str] = []
     for g in list(values):
         for key in list(values[g]):
             value = values[g][key]
             try:
-                if value is None:
+                if value is None and (g, key) not in _NONE_IS_A_VALUE:
                     raise PrefError("not sent")
                 values[g][key] = PREFS[g][key].check(value)
             except PrefError as exc:

@@ -62,6 +62,10 @@ calplot shows each table as it is stored.
   measurement sets. Each opens in a new tab of the same window group,
   with the window's theme and preferences, and on the same kernel when
   the data are on another computer ([](remote_kernels.md)).
+- **From visplot to a table.** The ↗ on a table's row in visplot's
+  **Calibration** drawer ({ref}`vp-calibration`) opens it in calplot. The
+  drawer is where the recipe is built: tables added, ordered and set up,
+  read from or written to a Cal Library.
 - **From a solution to the data it calibrates.** With visplot's
   calibrated column showing the tables calplot flags, a Write in calplot
   is seen at visplot's next **Plot**: a changed table makes the
@@ -72,7 +76,7 @@ A typical round:
 1. In calplot, find the antenna or time with bad solutions (badges and
    worst-first order point at them: {ref}`cp-badges`), and flag them.
 2. **Write flags** in calplot.
-3. In visplot, with `gaintable=` or `callib=` naming that table, plot
+3. In visplot, with that table in the Calibration drawer, plot
    **CORRECTED (ON THE FLY)** and see what the flags did to the data;
    compare with DATA.
 4. Undo or restore in calplot if it made things worse
@@ -80,9 +84,6 @@ A typical round:
 
 ## Coming next
 
-- A **Calibration** drawer in visplot to build the recipe in the window:
-  add, order and set up tables, read and write a Cal Library, and open a
-  table in calplot.
 - Data flagged by their solutions drawn in a color of their own.
 - visplot tabs redrawing by themselves when calplot writes flags in the
   same window group.

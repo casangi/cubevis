@@ -209,7 +209,13 @@ def local_reader(backend_paths_and_kind):
 
 
 def test_metadata_matches_local(remote_ctx, local_reader):
-    assert remote_ctx.metadata() == local_reader.metadata()
+    # the worker's MSv2 reader also offers calibration on the fly (A1b,
+    # onthefly_reader: the Calibration drawer can set it); the local
+    # reader here is the plain one
+    from cubevis.toolbox.visplot.onthefly_reader import ON_THE_FLY
+    remote = dict(remote_ctx.metadata())
+    remote["data_columns"] = [c for c in remote["data_columns"] if c != ON_THE_FLY]
+    assert remote == local_reader.metadata()
 
 
 def test_baselines_with_rows_matches_local(remote_ctx, local_reader):

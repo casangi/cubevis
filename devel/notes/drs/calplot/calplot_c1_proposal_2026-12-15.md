@@ -564,6 +564,39 @@ cells do not.
   it already keeps other windows' writes (read in the code, not tested).
   It has no markers yet.
 
+**A1b built 2026-12-29** (zip `calibration-a1b_aae53666.zip`): visplot's
+**Calibration** drawer (`visplot/calibration_drawer.py`,
+`visplot/calibration_recipe.py`), with the four decisions as recommended:
+- **When changes apply:** the drawer edits a draft (`Recipe`), and Plot
+  applies it (`_take_calibration`) and redraws the column.
+- **Editing:** a row a table, with its type and a check (`describe`,
+  run where the data are), time and freq interpolation, gainfield,
+  spwmap, calwt, ▲ ▼ ✕. Add, by path or with a folder browser of
+  calibration tables. Load / Save Cal Library, and Edit as text.
+- **Scratch:** the size limit and folder apply at once, and visplot's
+  Save my defaults keeps them (the `calibration` group).
+- **Open in calplot:** ↗ on a row, through Open MS…'s path, so a table
+  already open is not opened twice.
+
+Other changes:
+- The column is offered for every MSv2, with no calibration given.
+  Choosing it with an empty list opens the drawer; plotting it with
+  nothing to apply says so.
+- `OnTheFlyReader` always wraps an MSv2 reader, its spec may be None,
+  and it gains `set_spec`, `set_scratch` and `status`. The scratch
+  session is made when first needed.
+- The remote worker changes the calibration in place, with the MS kept
+  open, and `RemoteObjectConnection.set_kwargs` keeps it for a restart.
+- The reproducing call names what is applied as `callib=`.
+- **Fix:** `OnTheFlyReader.close` now closes the MS it wraps. Without
+  that, always wrapping kept a grid's preload reserved after close; the
+  CI test `test_rows_held_count_in_the_frame_cache` caught it.
+- **Exit met on the simulated MS** (`test_calibration_drawer.py`): K, B
+  and G added in the drawer draw the same as `gaintable=`, and as
+  `callib=` from the list saved; also through a kernel's worker. The
+  page was checked live with
+  `devel/tools/visplot_headless/examples/calibration_drawer.py`.
+
 **A0 built 2026-12-26** (zip `calibration-a0_231df9a8.zip`):
 - `cubevis/calibration` contains:
   - `ApplySpec` / `ApplyEntry`: Cal Library text in and out,

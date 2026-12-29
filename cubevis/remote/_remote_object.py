@@ -694,6 +694,12 @@ class RemoteObjectConnection:
             except Exception:
                 pass
 
+    def set_kwargs(self, kwargs: Dict[str, Any]) -> None:
+        '''The arguments a new object is made with after a worker restart,
+        without making one now (visplot A1b: a calibration changed in
+        place in the worker).'''
+        self._kwargs = dict(kwargs)
+
     def recreate(self, kwargs: Dict[str, Any]) -> None:
         '''A new object in the same worker, made with *kwargs* (visplot's
         ``reopen``: other data, the kernel and worker kept).'''

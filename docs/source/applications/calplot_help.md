@@ -287,40 +287,10 @@ What to do with the pending flags; nothing happens until **Go**.
   table (`.npz`), and the table is read back to check. Then the list is
   empty.
 * **Restore flags from a commit backup**: puts back what a write
-  replaced (asks first). Pending flags are kept. Only values still as
-  that write left them go back: a later write of the same solutions
-  (from another window, say) is kept, and the message counts them.
+  replaced (asks first). Pending flags are kept.
 * **Recover autosaved flags** (a table read on a remote kernel): pending
   flags are copied to this computer after each change, in case the
   kernel is lost.
-
-(cp-flag-elsewhere)=
-
-#### The same table flagged in another window
-
-A table can be open with pending flags in two windows that are not one
-window group: two `calplot(...)` calls, two notebook cells, two
-computers. calplot keeps that safe and says so:
-
-* **A Write keeps what was written elsewhere.** Before writing, calplot
-  looks at the table; if another window wrote it since, it takes the
-  table's flags again and applies this window's operations on top. Where
-  both changed the same solution, this Write (the last) wins; its
-  message says how many flags had been written elsewhere and how many it
-  changed back.
-* **The counts are against the table as it is.** Whenever calplot counts
-  pending flags (the Flag drawer, Describe pending flags, a Write), it
-  first looks for a write elsewhere, so a solution already flagged there
-  is no longer counted as pending here.
-* **Another window with pending flags is named.** A window with pending
-  flags leaves a small file beside the table
-  (`<table>.cubevis_flagging_….json`), and removes it when its flags are
-  written or emptied, or it closes. Another window's first flag on the
-  table then says who else has pending flags on it, and the Flag drawer
-  shows "also pending in another window". The file of a window that
-  ended without removing it is ignored after three minutes. No file is
-  written where the table's folder cannot be written (where flags
-  cannot be written either).
 
 (cp-flag-report)=
 
@@ -331,10 +301,6 @@ it) describing what is pending:
 
 * what is pending and what a new flag now reaches, and that nothing is
   written yet;
-* when the table is flagged elsewhere ({ref}`cp-flag-elsewhere`): the
-  other windows with pending flags on it, how many flags were written
-  elsewhere since it was opened here, and which of them this window's
-  operations change back;
 * each operation in order: flag or unflag, its reason and reach, how it
   was made (a box or a click, on which quantity and view), how many
   solutions it took, and the solutions themselves, per antenna, window

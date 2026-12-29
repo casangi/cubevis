@@ -21,7 +21,11 @@ reads them back.  The steps are those of visplot's
 5. **read back** and compare with the plan (``verified``).
 
 ``restore_flags`` puts a backup's flags back; ``list_flag_backups`` finds
-them.
+them.  A backup (version 2, 2026-12-28) holds what the commit wrote as
+well as what it replaced, so a restore puts back only the values that
+still hold what that commit wrote: a later write of the same rows (from
+another window, say) is kept, and counted (``skipped``).  A version 1
+backup restores its rows whole, as before.
 
 Which store
 -----------
@@ -229,8 +233,9 @@ def _commit_casa(tree, path: str, *, backup: bool, backup_path: Optional[str], v
         arrays = {}
         for i, g in enumerate(groups):
             arrays[f"rows_{i}"], arrays[f"flag_{i}"] = g["rows"], g["before"]
+            arrays[f"after_{i}"] = g["after"]                        # version 2: what is written
         np.savez_compressed(backup_path, manifest=np.array(json.dumps({
-            "format": BACKUP_FORMAT, "version": 1, "table": path, "created": _time.time(),
+            "format": BACKUP_FORMAT, "version": 2, "table": path, "created": _time.time(),
             "groups": len(groups), "spw": [g["spw"] for g in groups], "rows": nrows,
             "flagged": plan["flagged"], "unflagged": plan["unflagged"],
             "nrow": info["nrow"], "subtype": info["subType"]})), **arrays)
@@ -262,17 +267,38 @@ def _restore_casa(path: str, backup_path: str) -> dict[str, Any]:
         manifest = json.loads(str(z["manifest"]))
         if manifest.get("format") != BACKUP_FORMAT:
             raise FlagCommitError(f"{backup_path}: not a caltab flag backup")
-        groups = [{"rows": z[f"rows_{i}"], "before": z[f"flag_{i}"].astype(bool)}
+        groups = [{"rows": z[f"rows_{i}"], "before": z[f"flag_{i}"].astype(bool),
+                   "after": z[f"after_{i}"].astype(bool) if f"after_{i}" in z.files else None}
                   for i in range(int(manifest["groups"]))]
     if manifest.get("nrow") != info["nrow"] or manifest.get("subtype") != info["subType"]:
         raise FlagCommitError(
             f"{backup_path} is of a {manifest.get('subtype')} table with {manifest.get('nrow')} rows; "
             f"{path} is a {info['subType']} table with {info['nrow']}.  Nothing was written")
+    # Only what still holds what that commit wrote goes back (version 2):
+    # a value written since, by another window say, stays as it is.
+    skipped = restored = 0
+    if all(g["after"] is not None for g in groups):
+        t = au.open_table(path)
+        try:
+            for g in groups:
+                now = au.as_bool(au.getcol_rows(t, "FLAG", g["rows"]))
+                ours = now == g["after"]
+                skipped += int((~ours & (now != g["before"])).sum())
+                g["before"] = np.where(ours, g["before"], now)
+                restored += int((ours & (g["after"] != g["before"])).sum())
+        finally:
+            t.close()
+    else:
+        restored = int(sum((g["before"] != g["after"]).sum() if g["after"] is not None
+                           else g["before"].size for g in groups))
     mismatched = _write_groups(path, groups, "before")
     nrows = int(sum(g["rows"].size for g in groups))
     history = _append_history(path, f"cubevis restored the flags of {nrows} row(s) from "
-                                    f"{os.path.basename(backup_path)}", params=[f"backup={backup_path}"])
+                                    f"{os.path.basename(backup_path)}"
+                                    + (f"; {skipped} value(s) written since were kept"
+                                       if skipped else ""), params=[f"backup={backup_path}"])
     return {"format": "casa-caltab", "path": path, "backup": backup_path, "restored_rows": nrows,
+            "restored_values": restored, "skipped": skipped,
             "verified": mismatched == 0, "mismatched": mismatched, "history": history}
 
 
@@ -337,7 +363,9 @@ def restore_flags(backup_path: str, path: Optional[str] = None) -> dict[str, Any
 
     *path* defaults to the store the backup was made of.  Only the rows
     that commit wrote are restored, to what they were before it; a later
-    commit's changes to other rows stay.
+    commit's changes to other rows stay, and so (a version 2 backup) do
+    its changes to those rows: only values still as that commit wrote them
+    go back, and the report's ``skipped`` counts the others.
     """
     with np.load(backup_path, allow_pickle=False) as z:
         manifest = json.loads(str(z["manifest"]))

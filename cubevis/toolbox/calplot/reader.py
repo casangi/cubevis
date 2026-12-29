@@ -34,7 +34,9 @@ No Bokeh, no CASA.  xarray is imported when a table is opened.
 """
 from __future__ import annotations
 
+import logging
 import os
+import time
 import warnings
 from dataclasses import dataclass, replace
 from typing import Any, Optional, Sequence, Union
@@ -317,6 +319,13 @@ def _in_range(values: np.ndarray, rng: Range) -> np.ndarray:
     return (values >= lo) & (values <= hi)
 
 
+log = logging.getLogger(__name__)
+
+
+def _no_elsewhere() -> dict:
+    return {"solutions": 0, "conflicts": 0, "at": None, "conflict_list": []}
+
+
 class CalTableReader:
     """A calibration table, as calplot uses one.  Make it with ``open``."""
 
@@ -338,6 +347,14 @@ class CalTableReader:
         self._stored = {s: np.array(n[S.FLAG].data, dtype=bool, copy=True)
                         for s, n in self._nodes.items()}
         self._flag_token = ""
+        # the table written elsewhere while open (sharing.py, 2026-12-28)
+        from .sharing import FlaggingMarker, store_stamp
+        self._open_kwargs: dict = {}
+        self._deltas: list = []                       # the pending list last applied
+        self._store_stamp = store_stamp(self._source_path())
+        self._checked_at = time.monotonic()
+        self._elsewhere = _no_elsewhere()
+        self._marker = FlaggingMarker(self._source_path())
 
     # ---- opening -----------------------------------------------------------------------
 
@@ -363,7 +380,9 @@ class CalTableReader:
         from ...xarray.caltab import open_caltab
         path = os.path.abspath(os.path.expanduser(str(source)))
         if au.is_table(path):
-            return cls(open_caltab(path, **kwargs), delay_unit=delay_unit)   # NotACalTable if another kind
+            reader = cls(open_caltab(path, **kwargs), delay_unit=delay_unit)  # NotACalTable if another kind
+            reader._open_kwargs = dict(kwargs)
+            return reader
         if os.path.isdir(path) and (os.path.exists(os.path.join(path, "zarr.json"))
                                     or os.path.exists(os.path.join(path, ".zgroup"))):
             tree = xr.open_datatree(path, engine="zarr").load()
@@ -855,10 +874,104 @@ class CalTableReader:
 
     def _take_as_stored(self) -> None:
         """The flags here are now the store's: nothing is pending."""
+        from .sharing import store_stamp
         for s, node in self._nodes.items():
             self._stored[s][...] = node[S.FLAG].data
         self._flag_token = ""
+        self._deltas = []
         self._info = None
+        self._store_stamp = store_stamp(self._source_path())
+        self._checked_at = time.monotonic()
+
+    # ---- the table written elsewhere (sharing.py, 2026-12-28) -------------------------------
+
+    #: seconds between looks at whether the table was written elsewhere
+    STORE_CHECK_SECONDS = 1.0
+    #: conflicts described one by one (``flag_sharing``), at most
+    CONFLICTS_LISTED = 20
+
+    def _source_path(self) -> Optional[str]:
+        src = self._tree.attrs.get("source")
+        if not src or str(src).startswith("synthetic:"):
+            return None
+        return str(src)
+
+    def check_store(self, force: bool = False) -> bool:
+        """Was the table written elsewhere since its flags were taken here?
+        If so, take them again and apply the pending list on top: the
+        pending flags are then against the table as it is, and a Write
+        keeps what was written elsewhere except where this list's own
+        operations change it.  Looked at most once a
+        ``STORE_CHECK_SECONDS`` unless *force*.  Returns whether the
+        table had changed (the pending list is then applied)."""
+        from .sharing import store_stamp
+        now = time.monotonic()
+        if not force and now - self._checked_at < self.STORE_CHECK_SECONDS:
+            return False
+        self._checked_at = now
+        path = self._source_path()
+        stamp = store_stamp(path)
+        if stamp is None or stamp == self._store_stamp:
+            return False
+        fresh = CalTableReader.open(path, delay_unit=self._delay_unit, **self._open_kwargs)
+        fresh._marker = None
+        old_stored = {s: a.copy() for s, a in self._stored.items()}
+        for s in self._nodes:
+            if s not in fresh._nodes or fresh._stored[s].shape != self._stored[s].shape:
+                raise ValueError(f"{path} has changed since it was read (not only its flags); "
+                                 "open it again")
+        for s in self._nodes:
+            self._stored[s][...] = fresh._stored[s]
+        self._replay()
+        n = conflicts = 0
+        listed = list(self._elsewhere["conflict_list"])
+        for s, node in self._nodes.items():
+            was, now_s = old_stored[s][0], self._stored[s][0]
+            changed = was != now_s
+            n += int(changed.sum())
+            here = np.asarray(node[S.FLAG].data[0], bool)
+            mine = changed & (here != now_s)
+            conflicts += int(mine.sum())
+            if mine.any() and len(listed) < self.CONFLICTS_LISTED:
+                ds = node.dataset
+                for idx in zip(*np.nonzero(mine)):
+                    if len(listed) >= self.CONFLICTS_LISTED:
+                        break
+                    item = {"spw": int(s), "antenna": str(ds[S.ANTENNA].values[idx[1]]),
+                            "time": float(ds[S.TIME].values[idx[0]]),
+                            "flag_here": bool(here[idx])}
+                    if S.RECEPTOR in ds.dims:
+                        item["receptor"] = str(ds[S.RECEPTOR].values[idx[-1]])
+                    if item not in listed:
+                        listed.append(item)
+        e = self._elsewhere
+        e["solutions"] += n
+        e["conflicts"] += conflicts
+        e["at"] = time.time()
+        e["conflict_list"] = listed
+        self._store_stamp = stamp
+        self._info = None
+        log.info("calplot: %s was written elsewhere (%d flag(s) changed there); the pending "
+                 "flags here are applied on top (%d where they differ)", path, n, conflicts)
+        return True
+
+    def flag_sharing(self) -> dict[str, Any]:
+        """The table flagged elsewhere: ``others`` (windows with pending
+        flags on it now: ``sharing.others``), ``solutions`` (flags changed
+        by writes elsewhere since they were taken here), ``conflicts`` (of
+        those, where this window's pending flags say otherwise: its Write
+        would change them back), ``conflict_list`` (the first of those:
+        spw, antenna, time, receptor, flag_here) and ``at`` (when a write
+        elsewhere was last seen, UNIX s)."""
+        self.check_store()
+        out = {k: (list(v) if isinstance(v, list) else v) for k, v in self._elsewhere.items()}
+        out["others"] = self._marker.others() if self._marker is not None else []
+        return out
+
+    def close(self) -> None:
+        """Let go of this window's marker (``sharing``)."""
+        if self._marker is not None:
+            self._marker.release()
 
     # ---- pending flags (C2) ----------------------------------------------------------------
 
@@ -869,14 +982,24 @@ class CalTableReader:
         *token* names this list (``flag_token``).  Returns
         ``pending_counts()``."""
         from .flags import CalFlagDelta
+        self._deltas = [d if isinstance(d, CalFlagDelta) else CalFlagDelta.from_dict(d)
+                        for d in deltas]
+        if not self.check_store():                     # it applies the list when it changed
+            self._replay()
+        self._flag_token = str(token or "")
+        if self._deltas:
+            self._marker.hold()
+        else:
+            self._marker.release()
+        return self.pending_counts()
+
+    def _replay(self) -> None:
+        """The flags here: the store's with the pending list applied."""
         for s, node in self._nodes.items():
             node[S.FLAG].data[...] = self._stored[s]
-        for d in deltas:
-            d = d if isinstance(d, CalFlagDelta) else CalFlagDelta.from_dict(d)
+        for d in self._deltas:
             self._apply_points(d.points, d.flag)
-        self._flag_token = str(token or "")
         self._info = None
-        return self.pending_counts()
 
     @property
     def flag_token(self) -> str:
@@ -888,6 +1011,7 @@ class CalTableReader:
     def pending_counts(self) -> dict[str, int]:
         """Solutions whose flag here differs from the store's:
         ``{"flagged", "unflagged"}``."""
+        self.check_store()
         flagged = unflagged = 0
         for s, node in self._nodes.items():
             now, was = np.asarray(node[S.FLAG].data[0], bool), self._stored[s][0]
@@ -992,8 +1116,20 @@ class CalTableReader:
     def commit_pending_flags(self, deltas: Sequence[Any], **options) -> dict[str, Any]:
         """``FlagCommitter``: the store's flags with *deltas* applied, then
         written (``commit_flags``: backup, read back).  *options* go to
-        ``commit_flags`` (``backup=``, ``verify=``, ``dry_run=``)."""
-        self.apply_flag_deltas(deltas)
+        ``commit_flags`` (``backup=``, ``verify=``, ``dry_run=``).
+
+        The table is looked at first: written elsewhere since its flags
+        were taken here, they are taken again and *deltas* applied on top
+        (``check_store``), so the write keeps what was written there.  The
+        report then says so: ``changed_elsewhere`` (flags changed there
+        since they were taken here) and ``conflicts`` (of those, where
+        *deltas* change them back)."""
+        from .flags import CalFlagDelta
+        self._deltas = [d if isinstance(d, CalFlagDelta) else CalFlagDelta.from_dict(d)
+                        for d in deltas]
+        if not self.check_store(force=True):
+            self._replay()
+        elsewhere = dict(self._elsewhere)
         rep = dict(self.commit_flags(**options))
         changes = int(rep.get("flagged", 0)) + int(rep.get("unflagged", 0))
         rep["values_written"] = rep.get("written", 0)
@@ -1001,6 +1137,11 @@ class CalTableReader:
         rep["expected_changes"] = changes
         if "verified" not in rep and not rep.get("dry_run"):
             rep["verified"] = changes == 0           # nothing to write: the store already says it
+        rep["changed_elsewhere"] = int(elsewhere["solutions"])
+        rep["conflicts"] = int(elsewhere["conflicts"])
+        if not rep.get("dry_run"):
+            self._marker.release()
+            self._elsewhere = _no_elsewhere()
         return rep
 
     def list_flag_backups(self) -> list[dict[str, Any]]:

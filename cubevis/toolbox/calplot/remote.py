@@ -52,6 +52,7 @@ REGISTER_FUNCTION = "cubevis.toolbox.calplot.remote:register"
 _CLASS = "CalplotRemoteBackend"
 #: reads, safe to send again after the connection dropped and came back
 REPEATABLE = frozenset({"info", "read", "where", "apply_flag_deltas", "pending_counts",
+                        "flag_sharing",
                         "flag_commit_capabilities", "list_flag_backups"})
 #: what a dead worker means for calplot
 RESTART_HINT = "the next request starts a new one and opens the table again"
@@ -160,6 +161,9 @@ class CalplotRemoteBackend:
 
     def pending_counts(self) -> dict:
         return self._reader.pending_counts()
+
+    def flag_sharing(self) -> dict:
+        return _json_safe(self._reader.flag_sharing())
 
     def flag_commit_capabilities(self) -> dict:
         return self._reader.flag_commit_capabilities()
@@ -300,6 +304,9 @@ class RemoteCalTableReader:
 
     def pending_counts(self) -> dict:
         return self._call("pending_counts")
+
+    def flag_sharing(self) -> dict:
+        return self._call("flag_sharing")
 
     def flag_commit_capabilities(self) -> dict:
         return self._call("flag_commit_capabilities")

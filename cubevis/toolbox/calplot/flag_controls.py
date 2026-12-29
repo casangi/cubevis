@@ -202,13 +202,51 @@ class CalFlagController(FlagFileMenu):
         except Exception:
             return {"flagged": 0, "unflagged": 0}
 
+    def sharing(self) -> dict:
+        """The table flagged elsewhere (``CalTableReader.flag_sharing``);
+        empty when it cannot be asked."""
+        try:
+            return self.reader.flag_sharing() or {}
+        except Exception:
+            log.debug("calplot: flag_sharing failed", exc_info=True)
+            return {}
+
     def info_text(self) -> str:
         n = len(self.db)
         c = self.counts()
         parts = [f"<b>Pending:</b> {n} operation{'s' if n != 1 else ''}"]
         if c["flagged"] or c["unflagged"]:
             parts.append(f"{c['flagged']:,} flagged, {c['unflagged']:,} unflagged")
+        if n:
+            sh = self.sharing()
+            if sh.get("others"):
+                parts.append("also pending in another window")
+            if sh.get("conflicts"):
+                parts.append(f"{sh['conflicts']:,} written elsewhere and changed back here")
         return " \u2022 ".join(parts)
+
+    def _others_notice(self) -> str:
+        """Said once, at a pending list's first operation, when another
+        window has pending flags on the table too (``sharing``)."""
+        if len(self.db) != 1:
+            return ""
+        others = self.sharing().get("others") or []
+        if not others:
+            return ""
+        from .sharing import describe
+        who = "; ".join(describe(m) for m in others[:3])
+        return (f" This table also has pending flags in another window ({html.escape(who)}). "
+                "Flags written from either are kept; where both change the same solution, "
+                "the last Write wins.")
+
+    def _commit_details(self, rep: dict) -> str:
+        """The table written elsewhere before this Write (``reader.commit_pending_flags``)."""
+        n = int(rep.get("changed_elsewhere") or 0)
+        if not n:
+            return ""
+        k = int(rep.get("conflicts") or 0)
+        return (f"; the table had been written elsewhere ({n:,} solution flag(s)), and these "
+                "were applied on top" + (f", changing {k:,} of those back" if k else ""))
 
     # ---- a box or a click ------------------------------------------------------------------
 
@@ -221,7 +259,9 @@ class CalFlagController(FlagFileMenu):
         text = f"{'Flagged' if d.flag else 'Unflagged'} {n:,} solution{'s' if n != 1 else ''}"
         if self.reach:
             text += ", reaching " + "; ".join(reach_words(self.reach))
-        return self.response(text + " (not yet written; U undoes).", NOTIFY_OK)
+        text += " (not yet written; U undoes)."
+        notice = self._others_notice()
+        return self.response(text + notice, NOTIFY_WARN if notice else NOTIFY_OK)
 
     def _panel(self, msg: dict):
         if not self._plotter.in_panel():

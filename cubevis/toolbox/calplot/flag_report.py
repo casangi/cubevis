@@ -126,6 +126,36 @@ def repeat_script(source: str, deltas) -> str:
     return "\n".join(lines) + "\n"
 
 
+def _sharing_rows(sh: dict, row, esc) -> list:
+    """The table flagged elsewhere (``CalTableReader.flag_sharing``)."""
+    out = []
+    if sh.get("others"):
+        from .sharing import describe
+        out.append(row("Pending elsewhere", esc("; ".join(describe(m) for m in sh["others"]))
+                       + " <span class='cv-muted'>(other windows with pending flags on this "
+                         "table: flags written from either are kept; where both change one "
+                         "solution, the last Write wins)</span>"))
+    if sh.get("solutions"):
+        when = time.strftime("%H:%M", time.localtime(float(sh.get("at") or 0)))
+        text = (f"{int(sh['solutions']):,} solution flag(s), last at {esc(when)}; the counts "
+                "above are against the table as it is now")
+        if sh.get("conflicts"):
+            text += (f". <b>{int(sh['conflicts']):,}</b> of them are changed back by the "
+                     "pending operations here (writing them changes those back)")
+        out.append(row("Written elsewhere since opened", text))
+        listed = sh.get("conflict_list") or []
+        if listed:
+            items = ", ".join(
+                f"{esc(c['antenna'])} spw {c['spw']}"
+                + (f" {esc(c['receptor'])}" if c.get("receptor") else "")
+                + f" {esc(_utc(c['time']))} \u2192 {'flagged' if c['flag_here'] else 'unflagged'}"
+                for c in listed)
+            more = int(sh["conflicts"]) - len(listed)
+            out.append(row("Changed back here", items + (f" \u2026 and {more:,} more"
+                                                         if more > 0 else "")))
+    return out
+
+
 def report_html(ctl) -> str:
     """The page for the ``CalFlagController`` *ctl*."""
     esc = html.escape
@@ -134,6 +164,7 @@ def report_html(ctl) -> str:
     source = str(getattr(p, "_path", "") or info.source or "")
     deltas = ctl.db.deltas()
     counts = ctl.counts()
+    sharing = ctl.sharing() if hasattr(ctl, "sharing") else {}
 
     def row(k, v):
         return f"<tr><td class='cv-k'>{esc(k)}</td><td class='cv-v'>{v}</td></tr>"
@@ -144,6 +175,7 @@ def report_html(ctl) -> str:
         row("Pending operations", f"{len(deltas)} ({n_flag} flag, {len(deltas) - n_flag} unflag)"),
         row("Solutions changed", f"{counts['flagged']:,} flagged, {counts['unflagged']:,} "
                                  "unflagged (from the table's flags, all operations applied)"),
+        *_sharing_rows(sharing, row, esc),
         row("Undo / redo available", f"{'yes' if ctl.db.can_undo() else 'no'} / "
                                      f"{'yes' if ctl.db.can_redo() else 'no'}"),
         row("Flag reaches (now set)", esc("; ".join(reach_words(ctl.reach)) or "as drawn")),

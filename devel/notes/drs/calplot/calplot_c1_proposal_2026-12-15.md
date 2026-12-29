@@ -544,10 +544,25 @@ one's Write undoes the first one's flags. This was checked on a copy of
 sim.G: reader A flags W04 and writes, then reader B flags W06 and writes.
 W04 was unflagged again. A window group already avoids it, because Open…
 does not open a file twice, but two `calplot()` calls or two notebook
-cells do not. The fix to propose: at Write, read the stored flags again;
-if they changed, take them as stored and apply the pending list on top,
-then say so. The pending list is a list of operations, so that is a
-rebase. The user page warns about it until then.
+cells do not.
+
+**Fixed 2026-12-28** (zip `calplot-flag-sharing_24cd6185.zip`):
+- `CalTableReader.check_store` looks at the table's files (sizes and
+  modification times) whenever flags are counted, applied or written. If
+  another window wrote the table, it takes the table's flags again and
+  applies the pending list on top. Where both changed one solution, the
+  last Write wins, and it is counted as a conflict.
+- Commit backups are now version 2: they hold what was written as well as
+  what it replaced. A restore puts back only values still as that write
+  left them, and reports the rest as `skipped`.
+- A window with pending flags leaves a marker beside the table
+  (`calplot/sharing.py`): `<table>.cubevis_flagging_<host>-<pid>-<id>.json`.
+  It is refreshed every 60 s and ignored after 180 s.
+- calplot shows it in the notice at the first flag, the Flag drawer line,
+  Describe pending flags and the Write message. Docs: `cp-flag-elsewhere`.
+- visplot's MS commit writes only the cells its own operations change, so
+  it already keeps other windows' writes (read in the code, not tested).
+  It has no markers yet.
 
 **A0 built 2026-12-26** (zip `calibration-a0_231df9a8.zip`):
 - `cubevis/calibration` contains:

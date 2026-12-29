@@ -1430,8 +1430,8 @@ pipe.send(ids.theme, {theme: light ? 'light' : 'dark'}, (resp) => {
         """Let the table go: with a remote kernel, its worker and (when no
         other window uses it) the kernel.  The window's end does this."""
         self._closed = True
-        close = getattr(self.reader, "close", None)
-        if close is not None and self.kernel_name:
+        close = getattr(self.reader, "close", None)    # local: lets its flagging marker go
+        if close is not None:
             close()
 
     # ------------------------------------------------------------------ #

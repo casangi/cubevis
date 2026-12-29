@@ -264,8 +264,12 @@ name = "calplot-flags"
 # a box or click from the panel, drawn again, undo, reaches, refused in the
 # grid, the Export / commit menu writing, saving, loading and restoring,
 # and remotely.  The browser half: calplot_browser_check.py (step "flag")
+# 2026-12-28: one table flagged from two places (test_calplot_flag_sharing):
+# a Write keeps what was written elsewhere, counts against the table now,
+# a restore keeps a later write, the markers and the window's notices
 pytest = ["tests/manual/calplot/test_calplot_flags.py",
-          "tests/manual/calplot/test_calplot_flag_window.py"]
+          "tests/manual/calplot/test_calplot_flag_window.py",
+          "tests/manual/calplot/test_calplot_flag_sharing.py"]
 args = ["-q"]
 requires = ["xarray", "arcae", "bokeh"]
 

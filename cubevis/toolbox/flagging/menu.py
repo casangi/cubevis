@@ -508,7 +508,11 @@ class FlagFileMenu:
             self._after_disk_change()
             what = (f"{rep['restored']:,} {self.CHANGE_NOUN} flag(s)" if "restored" in rep
                     else f"the flags of {rep.get('restored_rows', 0):,} row(s)")
-            return self.response(f"Restored {what} from {html.escape(path)}", NOTIFY_OK)
+            kept = ""
+            if rep.get("skipped"):          # written again since that commit (calplot, 2026-12-28)
+                kept = (f"; {rep['skipped']:,} value(s) written since that commit were kept "
+                        "as they are")
+            return self.response(f"Restored {what} from {html.escape(path)}{kept}", NOTIFY_OK)
         if kind in self.COMMIT_KINDS:
             method, cap, reason = self.COMMIT_KINDS[kind]
             if not caps.get(cap):

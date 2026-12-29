@@ -45,15 +45,15 @@ calplot shows each table as it is stored.
   measurement set from a window (calplot's **Open…**, visplot's
   **Open MS…**) that is already open in one of the group's tabs does not
   open it again ({ref}`cp-open`).
-
-:::{warning}
-Nothing yet stops one table being open in two places that are not one
-window group: two `calplot(...)` calls, two notebook cells, or two
-computers. Writing flags from both loses work: each Write puts the whole
-column as *that* window read it, so the second Write undoes the flags
-the first one wrote. Write a table's flags from one window, or reopen
-the table in the other before flagging there.
-:::
+- **A table flagged in two places stays consistent.** Two windows that
+  are not one group (two `calplot(...)` calls, two notebook cells, two
+  computers) can both have pending flags on one table. A Write keeps what
+  the other wrote, except where both changed the same solution (the last
+  Write wins), and each window says when the other has pending flags too
+  ({ref}`cp-flag-elsewhere`). visplot writes only the samples its own
+  operations change, so writes from another window to other samples are
+  kept too; it does not yet say when another window has pending flags on
+  the same measurement set.
 
 ## Moving between them
 

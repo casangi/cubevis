@@ -166,6 +166,19 @@ def block_coords(backend, ds) -> BlockCoords:
     )
 
 
+def user_flag_mask(backend, ds):
+    """The user's flags of *ds* with pending ones applied: what a Flag or
+    Unflag box counts and changes.  Samples flagged only by their
+    calibration solutions (calibration on the fly, A1c) are not the user's:
+    an Unflag box cannot unflag them, and a Flag box flags them in the
+    user's MS."""
+    if getattr(backend, "_solution_flag_mask", None) is None:
+        return backend._flag_mask(ds)
+    from .data.reader import _FlagViewContext
+    with _FlagViewContext("user"):
+        return backend._flag_mask(ds)
+
+
 def valid_mask(backend, ds) -> Optional[np.ndarray]:
     """``(time, baseline)`` mask of real (non-padding) samples, or ``None``.
 
@@ -1096,7 +1109,7 @@ def region_counts_everywhere(backend, delta: FlagDelta, flag: bool) -> FlagCount
                 for ax in range(4)]
         sub = _isel_canon(backend, raw, *keep)
         mm = m[np.ix_(*keep)]
-        eff = np.asarray(backend._flag_mask(sub).transpose(*_canon(backend)).values, bool)
+        eff = np.asarray(user_flag_mask(backend, sub).transpose(*_canon(backend)).values, bool)
         valid = valid_mask(backend, sub)
         v4 = np.ones(eff.shape, bool) if valid is None else np.broadcast_to(
             valid[:, :, None, None], eff.shape)
@@ -1239,7 +1252,7 @@ def _region_counts(backend, ds, bc, axes, flag) -> FlagCounts:
     mt, mb, mf, mp = axes
     keep = [np.flatnonzero(a) for a in axes]
     sub = _isel_canon(backend, ds, *keep)
-    eff = np.asarray(backend._flag_mask(sub).transpose(*_canon(backend)).values, bool)
+    eff = np.asarray(user_flag_mask(backend, sub).transpose(*_canon(backend)).values, bool)
     valid = valid_mask(backend, sub)
     v4 = np.ones(eff.shape, bool) if valid is None else np.broadcast_to(
         valid[:, :, None, None], eff.shape)
@@ -1379,7 +1392,7 @@ def probe_region(backend, req: dict) -> dict:
         lm = _scatter_layer_masks(backend, ds, bc, req, x_axis, (x0, x1), (y0, y1))
         if not any(m.any() for _li, _ip, m in lm):
             continue
-        eff = np.asarray(backend._flag_mask(ds).transpose(*_canon(backend)).values, bool)
+        eff = np.asarray(user_flag_mask(backend, ds).transpose(*_canon(backend)).values, bool)
         valid = valid_mask(backend, ds)
         v3 = np.ones(bc.shape[:3], bool) if valid is None else np.broadcast_to(
             valid[:, :, None], bc.shape[:3])
@@ -1487,7 +1500,7 @@ def _prepare_reference(backend, fobj: FlagFilter, params, parts, sel):
 # again.  ``frame_keep_mask`` is the row-wise twin of ``apply_pending``
 # and must agree with it exactly (test_flagdb_v2 pins this).
 
-RAW_HELPER_COLUMNS = ("__disk_flag", "__spw", "__chan")
+RAW_HELPER_COLUMNS = ("__disk_flag", "__sol_flag", "__spw", "__chan")
 
 
 def spw_code(backend, key) -> int:
@@ -1508,6 +1521,11 @@ def annotate_raw_frames(backend, ds, frames: dict) -> dict:
         backend._cv_raw_unsupported = True
         return frames
     disk = np.asarray(backend._disk_flag_mask(ds).transpose(*_canon(backend)).values, bool)
+    # flagged by their solutions (calibration on the fly, A1c): a column of
+    # its own, never the user's flag
+    sol_da = backend._solution_flag_mask(ds) if hasattr(backend, "_solution_flag_mask") else None
+    sol = (np.asarray(sol_da.transpose(*_canon(backend)).values, bool)
+           if sol_da is not None else None)
     times = np.asarray(ds.coords["time"].values, dtype=np.float64)
     bids = np.asarray(ds.coords[bd].values)
     freqs = np.asarray(ds.coords["frequency"].values, dtype=np.float64)
@@ -1525,6 +1543,8 @@ def annotate_raw_frames(backend, ds, frames: dict) -> dict:
         n = len(df)
         if n == 0 or pol not in pols:
             df["__disk_flag"] = np.zeros(n, bool)
+            if sol is not None:
+                df["__sol_flag"] = np.zeros(n, bool)
             df["__spw"] = np.full(n, code, np.int16)
             df["__chan"] = np.full(n, -1, np.int32)
             continue
@@ -1532,6 +1552,8 @@ def annotate_raw_frames(backend, ds, frames: dict) -> dict:
         bi = ob[np.clip(np.searchsorted(bids[ob], df["baseline_id"].to_numpy()), 0, len(ob) - 1)]
         fi = of[np.clip(np.searchsorted(freqs[of], df["frequency"].to_numpy()), 0, len(of) - 1)]
         df["__disk_flag"] = disk[ti, bi, fi, pols.index(pol)]
+        if sol is not None:
+            df["__sol_flag"] = sol[ti, bi, fi, pols.index(pol)]
         df["__spw"] = np.full(n, code, np.int16)
         df["__chan"] = chans[fi].astype(np.int32)
     return frames
@@ -1780,15 +1802,20 @@ def _effective_rows(df, pol, disk, pend, R) -> np.ndarray:
 def frame_keep_mask(backend, df, pol, view: str) -> np.ndarray:
     """Rows of a raw frame drawn in flag *view* (see SelectionSpec.flag_view)."""
     disk = df["__disk_flag"].to_numpy(dtype=bool)
+    sol = df["__sol_flag"].to_numpy(dtype=bool) if "__sol_flag" in df.columns else None
     if view == "none":
         return np.ones(len(df), dtype=bool)
     if view == "disk":
-        return ~disk
+        return ~disk if sol is None else ~(disk | sol)
     pend = backend._pending_deltas()
     R = _rows_for(backend, df, pol) if (pend or view == "proposal") else None
     eff = _effective_rows(df, pol, disk, pend, R)
     if view == "effective":
+        return ~eff if sol is None else ~(eff | sol)
+    if view == "user":                   # the user's flags only (A1c)
         return ~eff
+    if view == "calflag":                # flagged by their solutions only (A1c)
+        return np.zeros(len(df), dtype=bool) if sol is None else (sol & ~eff)
     if view == "pending":
         return eff != disk
     if view == "flagged":            # raw frames hold valid samples only

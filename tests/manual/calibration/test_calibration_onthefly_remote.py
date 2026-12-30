@@ -126,6 +126,33 @@ def test_worker_equals_applycal(tmp_path):
         ctx.close()
 
 
+def test_solution_flags_through_the_worker(tmp_path):
+    """A1c: the samples flagged by their solutions are told apart in the
+    worker too (drawn in the "calflag" view, counted in the status)."""
+    if FAR:
+        pytest.skip("needs a calibration table the kernel's computer can read")
+    sys.path.insert(0, os.path.dirname(__file__))
+    from test_calibration_onthefly import _flag_antenna
+    from cubevis.toolbox.visplot.remote_reduction_context import RemoteReductionContext
+    from cubevis.toolbox.visplot.selection import SelectionSpec
+    tab = str(tmp_path / "sim.G")
+    shutil.copytree(os.path.join(SIM, "sim.G"), tab)
+    _flag_antenna(tab, 3)
+    ctx = RemoteReductionContext(os.path.join(K_SIM, "sim.ms"), KERNEL, backend_kind="msv2")
+    try:
+        ctx.set_calibration({"gaintable": [tab], "scratch_dir": str(tmp_path / "scratch"),
+                             "scratch_gb": 2.0})
+        eff = _raster(ctx, SelectionSpec(data_column=O.ON_THE_FLY))
+        cal = _raster(ctx, SelectionSpec(data_column=O.ON_THE_FLY, flag_view="calflag"))
+        usr = _raster(ctx, SelectionSpec(data_column=O.ON_THE_FLY, flag_view="flagged"))
+        assert np.isfinite(cal).sum() == 9 * 80
+        assert np.array_equal(np.isfinite(cal), np.isnan(eff))
+        assert not np.isfinite(usr).any()
+        assert ctx.calibration_status()["solution_flagged"] == 9 * 80 * 64 * 4
+    finally:
+        ctx.close()
+
+
 def test_too_large_is_a_message(tmp_path):
     from cubevis.toolbox.visplot.data.reader import SelectionTooLargeError
     from cubevis.toolbox.visplot.remote_reduction_context import RemoteReductionContext

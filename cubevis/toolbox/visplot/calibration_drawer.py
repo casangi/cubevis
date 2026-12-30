@@ -299,6 +299,10 @@ class CalibrationDrawer:
         if st.get("scratch"):
             bits.append(f"{st['scratch']} calibrated cop{'y' if st['scratch'] == 1 else 'ies'} "
                         f"kept ({_gb(st.get('bytes') or 0)} of visibilities)")
+        if st.get("solution_flagged"):
+            bits.append("Samples flagged by their solutions are drawn in light blue with "
+                        "Show flagged data (Flag drawer); they are not unflagged or written "
+                        "here: unflag the solutions in calplot")
         folder = st.get("folder") or sc.get("scratch_dir")
         if folder:
             bits.append(f"in {folder}")

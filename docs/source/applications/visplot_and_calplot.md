@@ -36,9 +36,11 @@ calplot shows each table as it is stored.
   {ref}`cp-flagging`); visplot writes a measurement set's flags
   ({ref}`cap-flagging`). visplot never writes a calibration table, and calplot
   never writes a measurement set.
-- **Data flagged because a solution is flagged** show as flagged in
-  visplot's calibrated column, as `applycal` would flag them. They are
-  not visplot's flags: to change them, unflag the solution in calplot.
+- **Data flagged because a solution is flagged** are hidden in visplot's
+  calibrated column, as `applycal` would flag them, and drawn in light
+  blue with **Show flagged data**. They are not visplot's flags: visplot
+  neither unflags nor writes them; to change them, unflag the solution in
+  calplot ({ref}`vp-onthefly`).
 - **Calibrating on the fly never writes the measurement set.** It works
   on a scratch copy of the selection ({ref}`vp-onthefly`).
 - **A file is open once in a window group.** Opening a table or a
@@ -84,6 +86,5 @@ A typical round:
 
 ## Coming next
 
-- Data flagged by their solutions drawn in a color of their own.
 - visplot tabs redrawing by themselves when calplot writes flags in the
   same window group.

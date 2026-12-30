@@ -2752,7 +2752,10 @@ window.__cvSetBusy(false);
         correlations and would tint cells for flags on another one.
         """
         out = []
+        from .flag_controls import overlay_applies
         for view, rgba in getattr(self, "_flag_overlays", ()) or ():
+            if not overlay_applies(view, selection):
+                continue
             try:
                 sel = dataclasses.replace(selection, flag_view=view)
                 if self._polarization is not None:

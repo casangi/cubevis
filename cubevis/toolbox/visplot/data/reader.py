@@ -1276,7 +1276,8 @@ class _FlagViewContext:
     graph-construction time, in the calling thread."""
 
     def __init__(self, view: str) -> None:
-        if view not in ("effective", "disk", "pending", "proposal", "none", "flagged"):
+        if view not in ("effective", "disk", "pending", "proposal", "none", "flagged",
+                        "calflag", "user"):
             raise ValueError(f"unknown flag view {view!r}")
         self._view = view
         self._token = None
@@ -3140,6 +3141,12 @@ class XArrayReader(abc.ABC):
     def _disk_flag_mask(self, ds: "xr.Dataset") -> "xr.DataArray":
         return ds["FLAG"].astype(bool)
 
+    def _solution_flag_mask(self, ds: "xr.Dataset"):
+        """Samples of *ds* flagged only by their calibration solutions
+        (True), or None: the scratch data of calibration on the fly know
+        them (A1c, ``calibration_flags``); every other reader has none."""
+        return None
+
     def _flag_mask(self, ds: "xr.Dataset") -> "xr.DataArray":
         """Flags as the current view sees them (True = not drawn).
 
@@ -3153,11 +3160,25 @@ class XArrayReader(abc.ABC):
             # Raw scatter frames: every valid sample; the on-disk flag is
             # carried as a column instead (flag_engine.annotate_raw_frames).
             return xr.zeros_like(base, dtype=bool)
+        # Samples flagged by their solutions (calibration on the fly, A1c):
+        # never data, never the user's flags (``base`` is the user's).
+        sol = self._solution_flag_mask(ds)
         if view == "disk":
-            return base
+            return base if sol is None else (base | sol)
         pend = self._pending_deltas()
         from ..flag_engine import apply_pending
         eff = apply_pending(self, ds, base, pend) if pend else base
+        if view == "user":
+            # the user's flags with pending ones applied, without the
+            # solutions' (what a Flag or Unflag box counts and changes)
+            return eff
+        if view == "calflag":
+            # "Show flagged data": the samples flagged by their solutions
+            # only, in their own color (the user's flagged ones are drawn
+            # by "flagged", the Unflag target)
+            if sol is None:
+                return xr.ones_like(base, dtype=bool)
+            return ~(sol & ~eff)
         if view == "pending":
             return eff == base
         if view == "flagged":
@@ -3176,7 +3197,7 @@ class XArrayReader(abc.ABC):
             if prop is None:
                 return xr.ones_like(base, dtype=bool)
             return apply_pending(self, ds, eff, (prop,)) == eff
-        return eff
+        return eff if sol is None else (eff | sol)
 
     def pending_flag_mask(self, ds: "xr.Dataset") -> "xr.DataArray":
         """Samples of *ds* whose state the pending deltas change."""

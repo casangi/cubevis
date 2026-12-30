@@ -3583,7 +3583,10 @@ window.__cvSetBusy(false);
         if not specs:
             return img32
         h, w = img32.shape
+        from .flag_controls import overlay_applies
         for view, rgba in overlays:
+            if not overlay_applies(view, sel):
+                continue
             try:
                 res = self._backend.query_columns(
                     self._x_dim, specs, dataclasses.replace(sel, flag_view=view),

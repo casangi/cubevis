@@ -36,6 +36,7 @@ worker's reader: the scratch data are made on the data's host.
 from __future__ import annotations
 
 import dataclasses
+import functools
 import logging
 import os
 import shutil
@@ -167,6 +168,7 @@ class _Scratch:
     reader: Any                   # LocalVisibilityReader
     column: str                   # its selections' data_column
     nbytes: int
+    solution_flagged: int = 0     # samples flagged by their solutions (A1c)
 
 
 class OnTheFlyReader:
@@ -394,16 +396,19 @@ class OnTheFlyReader:
 
     def status(self) -> dict:
         """For the Calibration drawer: the last scratch MS made, the limit,
-        the folder, how many scratch MSs are kept and their size."""
+        the folder, how many scratch MSs are kept and their size, and how
+        many samples of the newest are flagged by their solutions."""
         with self._lock:
             n = len(self._scratch)
             nbytes = sum(sc.nbytes for sc in self._scratch)
+            solflag = getattr(self._scratch[-1], "solution_flagged", 0) if n else 0
         folder = self.workdir
         if self._session is not None:
             folder = getattr(self._session, "workdir", None) or folder
         return {"note": self.last_note, "limit_gb": self.limit_bytes / 1e9,
                 "workdir": self.workdir, "folder": folder, "scratch": n, "bytes": nbytes,
-                "tables": len(self.spec) if self.spec else 0}
+                "tables": len(self.spec) if self.spec else 0,
+                "solution_flagged": int(solflag)}
 
     def _close_session(self) -> None:
         made = getattr(self, "_made_dir", None)
@@ -425,9 +430,6 @@ class OnTheFlyReader:
             self._session = LocalCalibrationSession(self._engine, workdir=workdir,
                                                      keep=self._keep)
         return self._session
-        close = getattr(self._base, "close", None)
-        if close is not None:
-            close()
 
     def _check_stamp(self) -> None:
         now = time.monotonic()
@@ -506,13 +508,15 @@ class OnTheFlyReader:
         return n * SAMPLE_BYTES
 
     def _make(self, cov: Coverage, nbytes: int) -> _Scratch:
-        from .data.msv2_backend import MSv2Backend
         from .local_visibility_reader import LocalVisibilityReader
+        from .calibration_flags import solution_flags
         sel = self.casa_selection(cov)
         t0 = time.perf_counter()
         made = self._session_now().corrected(self._vis, self.spec, sel)
         corrected = str(made.datacolumn).upper().startswith("CORRECTED")
-        backend = MSv2Backend(made.path, data_column="CORRECTED_DATA" if corrected else "DATA")
+        sol = solution_flags(self._vis, made.path)
+        backend = ScratchBackend(made.path, solution=sol,
+                                 data_column="CORRECTED_DATA" if corrected else "DATA")
         # xarray-ms's warnings about the MS's metadata (an empty PROCESSOR
         # table, the UVW frame, ...) were given for the user's MS already;
         # the scratch MS is a copy of it, so they would only repeat.
@@ -526,10 +530,13 @@ class OnTheFlyReader:
         if self._pending is not None:
             reader.set_pending_flags(*self._pending)
         sc = _Scratch(cov, made, reader, "CORRECTED" if corrected else "DATA", nbytes)
+        sc.solution_flagged = sol.nsamples
         self._scratch.append(sc)
         self.last_note = (f"calibrated {_gb(nbytes)} ({sel.describe()}) in "
                           f"{time.perf_counter() - t0:.1f} s"
-                          + (" (made before)" if made.from_cache else ""))
+                          + (" (made before)" if made.from_cache else "")
+                          + (f"; {sol.nsamples:,} sample(s) flagged by their solutions"
+                             if sol.nsamples else ""))
         log.info("visplot on the fly: %s", self.last_note)
         return sc
 
@@ -707,3 +714,38 @@ def wrap_reader(reader, vis: str, args: Optional[dict], *, prefs=None, engine=No
         limit = prefs.get("calibration", "scratch_gb")
         workdir = prefs.get("calibration", "scratch_dir")
     return OnTheFlyReader(reader, vis, spec, limit_gb=limit, workdir=workdir, engine=engine)
+
+
+@functools.lru_cache(maxsize=None)
+def _scratch_backend_class():
+    from .data.msv2_backend import MSv2Backend
+
+    class _ScratchBackend(MSv2Backend):
+        """The scratch MS of calibration on the fly (A1c).  Its FLAG is the
+        user's flags *or* the solutions' (applycal's calflag); this backend
+        gives them apart: ``_disk_flag_mask`` is the user's, and
+        ``_solution_flag_mask`` the samples flagged by their solutions only
+        (``calibration_flags``)."""
+
+        def __init__(self, path, solution=None, **kw):
+            super().__init__(path, **kw)
+            self._cv_solution = solution
+
+        def _solution_flag_mask(self, ds):
+            sol = self._cv_solution
+            if not sol:
+                return None
+            from .flag_engine import _bdim
+            return sol.mask_for(ds, _bdim(self))
+
+        def _disk_flag_mask(self, ds):
+            flag = super()._disk_flag_mask(ds)
+            sol = self._solution_flag_mask(ds)
+            return flag if sol is None else (flag & ~sol)
+
+    return _ScratchBackend
+
+
+def ScratchBackend(path, solution=None, **kw):
+    """A backend on a scratch MS that keeps its solution flags apart."""
+    return _scratch_backend_class()(path, solution=solution, **kw)

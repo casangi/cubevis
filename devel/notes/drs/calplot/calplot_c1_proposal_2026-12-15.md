@@ -564,6 +564,46 @@ cells do not.
   it already keeps other windows' writes (read in the code, not tested).
   It has no markers yet.
 
+**A1c built 2026-12-29** (zip `calibration-a1c_4942d076.zip`): data
+flagged by their solutions, kept apart from the user's flags.
+- `visplot/calibration_flags.py`: when a scratch MS is made,
+  `solution_flags` reads the FLAG of its flagged rows and of the same
+  rows of the user's MS (arcae; rows matched by time, antenna names and
+  window by frequency, since the scratch copy may renumber). The
+  difference is kept a row at a time, only where there is any
+  (`SolutionFlags`; none costs nothing).
+- The scratch MS's backend (`ScratchBackend` in `onthefly_reader.py`)
+  gives them apart: `_disk_flag_mask` is the user's flags,
+  `_solution_flag_mask` the solutions' only. Every other reader's
+  `_solution_flag_mask` is None.
+- Flag views (`XArrayReader._flag_mask`, `flag_engine.frame_keep_mask`,
+  with a `__sol_flag` column in raw frames): `effective` and `disk`
+  hide them; `flagged` (the Unflag target) leaves them out; new
+  `calflag` draws only them; new `user` is the user's flags with pending
+  ones, used by the flag engine to count a box. So an Unflag box cannot
+  reach them, and a Flag box over them counts them (it flags them in the
+  MS too). A commit writes only the user's deltas, as before.
+- Show flagged data adds a `calflag` overlay in light blue (`#74c7ec`;
+  peach is the proposal's), drawn only on panels showing the on-the-fly
+  column (`overlay_applies`).
+- The Calibration drawer's status counts them and says how to show them.
+- **Exit met on the simulated MS** (`test_calibration_solution_flags.py`,
+  and through a kernel in `_remote.py`): with every W08 solution of sim.G
+  flagged, the 184,320 samples applycal flags are found; `effective`
+  equals applycal; `calflag` draws exactly them; `flagged` none; an
+  Unflag box over them changes nothing. Checked live with
+  `devel/tools/visplot_headless/examples/solution_flags.py`.
+- **Note:** in a raster whose cells hold many samples (mean of baselines),
+  a cell is painted when any of its samples is flagged by its solution,
+  as the grey flagged overlay does. A fraction-shaded overlay could come
+  later if that hides too much.
+- **Interactive check** (`tests/manual/calibration/interactive.py`): the
+  manual steps of A1a, A1b and A1c in one walk through, with
+  `--prepare` (a copy of the simulated set, plus `sim-w08.G`), results to
+  a Markdown file, and `--check` (the MS untouched since prepare; its
+  flags by baseline). Each stage adds its steps there.
+- Removed dead lines left after `return` in `OnTheFlyReader._session_now`.
+
 **A1b built 2026-12-29** (zip `calibration-a1b_aae53666.zip`): visplot's
 **Calibration** drawer (`visplot/calibration_drawer.py`,
 `visplot/calibration_recipe.py`), with the four decisions as recommended:

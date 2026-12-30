@@ -199,7 +199,8 @@ pytest = ["tests/manual/calibration/test_calibration_spec.py",
           "tests/manual/calibration/test_calibration_onthefly.py",
           "tests/manual/calibration/test_calibration_onthefly_remote.py",
           # A1b (2026-12-29): the Calibration drawer
-          "tests/manual/calibration/test_calibration_drawer.py"]
+          "tests/manual/calibration/test_calibration_drawer.py",
+          "tests/manual/calibration/test_calibration_solution_flags.py"]
 args = ["-q"]
 requires = ["xarray", "arcae"]
 

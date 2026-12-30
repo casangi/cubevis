@@ -167,8 +167,16 @@ Choosing it with no table in the drawer opens the drawer.
   refused and says how large it would be.
 * A change to the MS or to a table (flags written in calplot, say) makes
   it again.
-* Flags drawn on it are flags of the MS, shown in every column. Data
-  whose solutions are flagged show as flagged.
+* Flags drawn on it are flags of the MS, shown in every column.
+* Data whose solutions are flagged (or missing) are flagged in it, as
+  `applycal` flags them, and hidden like flagged data. They are not the
+  MS's flags: with **Show flagged data** (Flag drawer) they are drawn in
+  light blue, not in the flagged-data color; an **Unflag** box leaves
+  them; Write never writes them. A **Flag** box over them flags them in
+  the MS as well. To get them back, unflag their solutions in calplot and
+  press **Plot**. The Calibration drawer says how many there are. In a
+  raster whose cells hold many samples (averaged over baselines, say), a
+  cell is drawn light blue when any of its samples is.
 * An MSv2 only, for now. With a remote kernel, the tables' paths are on
   its computer, and so are the scratch data.
 

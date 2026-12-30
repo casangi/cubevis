@@ -32,7 +32,10 @@ still works for layout only; it has no kernel, so Plot does nothing.
 `examples/`: `shot.py` (screenshot and notification text),
 `busy_timeline.py` (busy indicator against image updates after Plot),
 `raster_flag_drag.py` (toolbar button click, drags, pixel reads),
-`open_ms.py` (issue #49: Open MS..., a second tab, the server ending with the last tab).
+`open_ms.py` (issue #49: Open MS..., a second tab, the server ending with the last tab),
+`calibration_drawer.py` (A1b: the Calibration drawer), `solution_flags.py`
+(A1c: data flagged by their solutions drawn in light blue with Show flagged
+data; run on a folder made by `tests/manual/calibration/interactive.py --prepare`).
 
 ## Useful handles inside a steps file
 

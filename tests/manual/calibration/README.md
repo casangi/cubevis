@@ -15,6 +15,24 @@ uses them.
 | `test_calibration_onthefly_remote.py` | The same through a kernel's worker (`CUBEVIS_TEST_KERNEL`, default `python3`; `CUBEVIS_TEST_KERNEL_CALTABLES` for a kernel on another computer); the refusal as a message; `visplot(kernel_name=..., gaintable=...)` |
 | `test_calibration_drawer.py` | A1b, visplot's Calibration drawer. No CASA: the recipe (add, move, set, text, revert). With casatasks, xarray-ms, Bokeh and `CALTABLES`: the drawer's changes and messages, the column offered with no calibration given and refused with nothing to apply, the draft applied by Plot only, the reproducing call, the scratch settings and Save my defaults; K, B, G added in the drawer draw the same as `gaintable=` and as `callib=` from the list saved; the same through a kernel's worker (`CUBEVIS_TEST_KERNEL`) |
 
+| `test_calibration_solution_flags.py` | A1c, data flagged by their solutions. With casatasks, xarray-ms and `CALTABLES`, every W08 solution of a sim.G copy flagged: the samples found and counted; hidden as `applycal` hides them; drawn alone in the `calflag` view, raster and scatter; not in `flagged` (the Unflag target); an Unflag box leaves them and a Flag box counts them; none in DATA or with no flagged solution |
+
+## By hand: `interactive.py`
+
+What the tests cannot see (the plots, the drawers, the messages), walked
+through step by step in a browser. Each stage adds its steps; the earlier
+ones stay.
+
+```
+python interactive.py --prepare ~/try/otf     # copy CALTABLES/sim there, plus sim-w08.G (W08's solutions flagged)
+python interactive.py ~/try/otf               # walk the steps: p(assed) f(ailed) s(kip) n(ote) b(ack) q(uit)
+python interactive.py ~/try/otf --stage A1c   # one stage
+python interactive.py ~/try/otf --check       # the MS untouched since --prepare? its flags by baseline
+python interactive.py --markdown              # the steps, to read
+```
+
+The results go to `~/try/otf/checks/<stamp>.md`.
+
 ## Running them: `run_suite.py`
 
 As visplot's and calplot's runners: the setup (the interpreter, the
@@ -41,5 +59,5 @@ CALTABLES=~/data/caltables pytest -q tests/manual/calibration
 TL016B_MS=~/data/tl016b.ms CALTABLES=~/data/caltables pytest -q tests/manual/calibration
 ```
 
-All four also run in the CI suite `calibration` (`tests/ci/run.py`); without
+All of them also run in the CI suite `calibration` (`tests/ci/run.py`); without
 casatasks (and xarray-ms) the tests against `applycal` skip.

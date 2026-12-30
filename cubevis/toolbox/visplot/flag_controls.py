@@ -72,6 +72,9 @@ PROPOSAL_COLOR = "#fab387"       # orange: proposal under review
 DEFAULT_PENDING_COLOR = "#ff00ff"
 DISPLAY_MODES = ("hide", "color")
 DEFAULT_FLAGGED_COLOR = "#7f849c"   # grey: flagged data shown for unflagging
+#: data flagged by their calibration solutions (calibration on the fly, A1c):
+#: shown with "Show flagged data", never unflagged here
+SOLUTION_FLAGGED_COLOR = "#74c7ec"  # light blue
 
 
 # "Flag reaches" > Baselines: value -> label (HRS H5, 2026-10-07).
@@ -147,6 +150,16 @@ class Proposal:
     reach: tuple = ()       # what the box was widened to, in words (H5)
     proposal_id: str = dc_field(default_factory=lambda: uuid.uuid4().hex)
     created: float = dc_field(default_factory=time.time)
+
+
+def overlay_applies(view: str, selection) -> bool:
+    """Whether a panel showing *selection* draws the overlay of *view*: the
+    samples flagged by their solutions are only in calibrated data on the
+    fly."""
+    if view != "calflag":
+        return True
+    from .onthefly_reader import is_on_the_fly
+    return is_on_the_fly(getattr(selection, "data_column", None))
 
 
 def _hex_to_rgba(color: str, alpha: float = 0.85) -> tuple:
@@ -237,6 +250,8 @@ class FlagController(FlagFileMenu):
         if self.show_flagged:
             # First, so pending / proposal colors are drawn on top of it.
             out.append(("flagged", _hex_to_rgba(self.flagged_color, 0.8)))
+            # Panels on calibrated data on the fly only (``overlay_applies``)
+            out.append(("calflag", _hex_to_rgba(SOLUTION_FLAGGED_COLOR, 0.8)))
         if self.display == "color" and len(self.db):
             out.append(("pending", _hex_to_rgba(self.color)))
         if self.proposal is not None:
@@ -952,7 +967,9 @@ class FlagController(FlagFileMenu):
             row("Display", esc(self.display) + (f" (color {esc(self.color)})"
                                                if self.display == "color" else "")),
             row("Preview", "on" if self.preview else "off"),
-            row("Show flagged data", ("on (color " + esc(self.flagged_color) + ")")
+            row("Show flagged data", ("on (color " + esc(self.flagged_color)
+                                       + "; flagged by their solutions: "
+                                       + SOLUTION_FLAGGED_COLOR + ")")
                 if self.show_flagged else "off"),
             row("Current filter", esc(f.label) + (" " + esc(str(self.filter_params.get(f.name)))
                                                   if self.filter_params.get(f.name) else "")),

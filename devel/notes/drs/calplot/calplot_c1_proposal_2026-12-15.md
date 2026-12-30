@@ -564,6 +564,47 @@ cells do not.
   it already keeps other windows' writes (read in the code, not tested).
   It has no markers yet.
 
+**A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
+Write redraws visplot tabs of the same window group.
+- `WindowGroup.notify(sender, event, **details)` (`window/open_tab.py`)
+  tells the group's other open plotters through their `_group_event`.
+- calplot's flag controller sends `"caltable_written"` (path, remote)
+  from `_after_disk_change`, so after a Write and after a restore.
+- visplot's `_group_event`: only when its *applied* calibration uses the
+  table (path compared after normalizing; a kernel's path matches only a
+  remote tab). It marks `_cal_changed` and pushes a message to the page
+  (`ids["calib_push"]` on the calib pipe; `me.changed` in `DRAWER_JS`).
+- The page: idle (no request in flight, Plot not orange) and showing the
+  calibrated column, with no flag proposal open → it plots at once.
+  Otherwise the notice says to press Plot, and Plot turns orange. With
+  another column shown, the calibrated column is remade at its next Plot.
+- The Plot handler, seeing `_cal_changed`: drops the calibrated copies
+  (here, or `clear_scratch` in the worker), bumps the cache generation,
+  redraws, and its notice starts "↻ Drawn again with sim.G as written in
+  calplot."
+- Agreed (Darrell, 2026-12-29): automatic redraw when possible.
+- **Exit met on the simulated MS** (`test_calibration_group.py`, with a
+  real CalPlotter and through a kernel): flagging W08 in the table and
+  the controller telling the group makes visplot's next Plot draw W08's
+  nine baselines flagged from a new copy. The page side was checked live
+  with `devel/tools/visplot_headless/examples/calibration_group.py`
+  (`serve.py`'s `GROUP_EVENT_FILE` standing in for the calplot tab):
+  idle, the page plots by itself; with edits pending, a notice.
+- `interactive.py` gains the A2 steps.
+
+**Journal, stage J (agreed 2026-12-29, not built):** a small log of
+actions, not a way to reproduce them.
+- Kept per user (`~/.cubevis/journal/`, a preference to move it) and
+  small, because NRAO `$HOME` is on NetApp with tight space: one short
+  line per write (when, which application, which file, how many
+  flags/solutions, the backup's path), no operation lists, rolled over
+  at a size limit.
+- It does not repeat what is already kept: visplot's JSON Lines export of
+  pending flags, calplot's commit backups (v2, before and after values),
+  the HISTORY rows calplot writes.
+- A log to *reproduce* edits, if wanted later, belongs with the data (a
+  sidecar beside the MS or table), not in `$HOME`.
+
 **A1c built 2026-12-29** (zip `calibration-a1c_4942d076.zip`): data
 flagged by their solutions, kept apart from the user's flags.
 - `visplot/calibration_flags.py`: when a scratch MS is made,

@@ -16,6 +16,7 @@ uses them.
 | `test_calibration_drawer.py` | A1b, visplot's Calibration drawer. No CASA: the recipe (add, move, set, text, revert). With casatasks, xarray-ms, Bokeh and `CALTABLES`: the drawer's changes and messages, the column offered with no calibration given and refused with nothing to apply, the draft applied by Plot only, the reproducing call, the scratch settings and Save my defaults; K, B, G added in the drawer draw the same as `gaintable=` and as `callib=` from the list saved; the same through a kernel's worker (`CUBEVIS_TEST_KERNEL`) |
 
 | `test_calibration_solution_flags.py` | A1c, data flagged by their solutions. With casatasks, xarray-ms and `CALTABLES`, every W08 solution of a sim.G copy flagged: the samples found and counted; hidden as `applycal` hides them; drawn alone in the `calflag` view, raster and scatter; not in `flagged` (the Unflag target); an Unflag box leaves them and a Flag box counts them; none in DATA or with no flagged solution |
+| `test_calibration_group.py` | A2, calplot's Write redrawing visplot. With casatasks, xarray-ms, Bokeh and `CALTABLES`: a visplot tab and a calplot tab on a sim.G copy in one window group; the copy flagged and calplot's controller telling the group; visplot marks it and its next Plot draws W08's baselines flagged from a new calibrated copy; only tables applied (not another table, not the draft, not a kernel's path for a local table); a closed tab not told; the same through a kernel's worker |
 
 ## By hand: `interactive.py`
 

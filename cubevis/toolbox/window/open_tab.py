@@ -264,6 +264,27 @@ class WindowGroup:
         self._tasks.append(task)
         return task
 
+    def notify(self, sender, event: str, **details) -> int:
+        """Tell the group's other tabs that *event* happened in *sender*
+        (A2, 2026-12-29: calplot's ``"caltable_written"``, with ``path`` and
+        ``remote``).  Each open plotter with a ``_group_event(event,
+        **details)`` method decides what it means for it.  Returns how many
+        were told.  Never raises: a tab that fails is logged."""
+        told = 0
+        for p in list(self.plotters):
+            if p is sender or getattr(p, "_closed", False):
+                continue
+            handler = getattr(p, "_group_event", None)
+            if handler is None:
+                continue
+            try:
+                handler(event, **details)
+                told += 1
+            except Exception:                               # noqa: BLE001
+                log.exception("telling the tab for %s about %s failed",
+                              getattr(p, "_source_path", "?"), event)
+        return told
+
     async def wait_for_others(self) -> None:
         """Wait until every tab opened from this group is done (one opened
         while waiting included)."""

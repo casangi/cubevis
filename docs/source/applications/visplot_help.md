@@ -166,7 +166,9 @@ Choosing it with no table in the drawer opens the drawer.
   often as the view moves. If even that is over the limit, the plot is
   refused and says how large it would be.
 * A change to the MS or to a table (flags written in calplot, say) makes
-  it again.
+  it again. When calplot writes a table this tab applies, from the same
+  window group, the plot is drawn again by itself, or, when there are
+  changes not yet plotted, the notice says to press **Plot**.
 * Flags drawn on it are flags of the MS, shown in every column.
 * Data whose solutions are flagged (or missing) are flagged in it, as
   `applycal` flags them, and hidden like flagged data. They are not the

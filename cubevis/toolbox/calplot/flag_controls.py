@@ -171,6 +171,12 @@ class CalFlagController(FlagFileMenu):
     def _after_disk_change(self) -> None:
         # a restore dropped the reader's pending flags: put the list back
         self.push()
+        # A2: the table's flags changed on disk (a Write, a restore); the
+        # visplot tabs of this window group that apply it redraw
+        group = getattr(self._plotter, "_window_group", None)
+        if group is not None:
+            group.notify(self._plotter, "caltable_written", path=self.flag_source(),
+                         remote=self.is_remote)
 
     # ---- the pending list -----------------------------------------------------------------
 

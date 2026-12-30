@@ -68,23 +68,28 @@ calplot shows each table as it is stored.
   **Calibration** drawer ({ref}`vp-calibration`) opens it in calplot. The
   drawer is where the recipe is built: tables added, ordered and set up,
   read from or written to a Cal Library.
-- **From a solution to the data it calibrates.** With visplot's
-  calibrated column showing the tables calplot flags, a Write in calplot
-  is seen at visplot's next **Plot**: a changed table makes the
-  calibrated copy again.
+- **From a solution to the data it calibrates.** A **Write flags** (or
+  a restore) in calplot is seen in every visplot tab of the same window
+  group whose applied calibration uses that table: one showing
+  **CORRECTED (ON THE FLY)** draws it again by itself, and says so. If
+  that tab is busy, has changes not yet plotted, or has a flag proposal
+  open, it says to press **Plot** instead. A table only in the
+  Calibration drawer's draft does not count until **Plot** applies it.
+  Tabs outside the group (another `visplot(...)` call or notebook cell)
+  see the change at their next **Plot**.
 
 A typical round:
 
 1. In calplot, find the antenna or time with bad solutions (badges and
    worst-first order point at them: {ref}`cp-badges`), and flag them.
 2. **Write flags** in calplot.
-3. In visplot, with that table in the Calibration drawer, plot
-   **CORRECTED (ON THE FLY)** and see what the flags did to the data;
-   compare with DATA.
+3. In visplot, with that table applied and **CORRECTED (ON THE FLY)**
+   shown, see what the flags did to the data (drawn again by itself in
+   the same window group); compare with DATA.
 4. Undo or restore in calplot if it made things worse
    ({ref}`cp-flag-undo`).
 
 ## Coming next
 
-- visplot tabs redrawing by themselves when calplot writes flags in the
-  same window group.
+- A small journal of what was written (which data, when, how many
+  flags), kept per user.

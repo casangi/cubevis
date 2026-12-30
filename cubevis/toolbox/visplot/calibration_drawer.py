@@ -166,7 +166,8 @@ def rows_html(uid: str, rows: list, checks: list) -> str:
 #: Args: uid, ctrl, id, list_div, status_div, notify_div, text_area,
 #: limit_in, folder_in, scratch_div, path_in, browse_list, browse_dir,
 #: browse_row, file_in, count0 (the tables at start: given ones are checked
-#: once the page is up).
+#: once the page is up), push_id (A2: what Python sends when calplot wrote
+#: a table applied here; ``me.changed``).
 DRAWER_JS = """
 window.__cvCalFor = window.__cvCalFor || {};
 const busy = (on) => { if (window.__cvSetBusy) window.__cvSetBusy(on); };
@@ -218,6 +219,47 @@ me.show = function (ls) {
     browse_list.value = [];
     browse_list.options = opts;
 };
+// A2: a table applied here was written in calplot (Python pushes this).
+// Idle and showing the calibrated column: plot now; busy, with edits not
+// yet plotted, or a flag proposal open: say so and mark Plot.
+const plotButton = function () {
+    if (window.__cvPlotBtn) return window.__cvPlotBtn;
+    try {
+        return [...Bokeh.documents[0]._all_models.values()].find(b =>
+            typeof b.label === 'string' && b.label.startsWith('Plot ') &&
+            b.js_event_callbacks && b.js_event_callbacks['button_click']) || null;
+    } catch (e) { return null; }
+};
+me.changed = function (m) {
+    m = m || {};
+    const btn = plotButton();
+    const idle = !((window.__cvBusyN || 0) > 0) && !(btn && btn.button_type === 'warning');
+    const name = esc(m.table || 'a calibration table');
+    let text, auto = false;
+    if (m.shown && idle && !m.hold) {
+        auto = true;
+        text = '\u21bb ' + name + ' was written in calplot: drawing the calibrated data again';
+        setTimeout(function () {
+            if (window.__cvDoPlot) { window.__cvDoPlot(false); return; }
+            if (btn) for (const cb of (btn.js_event_callbacks['button_click'] || [])) cb.execute(btn);
+        }, 0);
+    } else if (m.shown) {
+        text = '\u26a0 ' + name + ' was written in calplot' +
+               (m.hold ? ' (a flag proposal is open)' : '') +
+               ': press Plot to draw the calibrated data again';
+        if (window.__cvPlotPending) window.__cvPlotPending(true);
+        else if (btn) btn.button_type = 'warning';
+    } else {
+        text = name + ' was written in calplot: CORRECTED (ON THE FLY) is made again at its next Plot';
+    }
+    if (notify_div) {
+        notify_div.text = text;
+        notify_div.styles = {...notify_div.styles, color: auto ? '#a6e3a1' : '#f9e2af'};
+    }
+    window.__cvCalChanged = {table: m.table, auto: auto, n: ((window.__cvCalChanged || {}).n || 0) + 1};
+    return {ok: true, auto: auto};
+};
+if (push_id) ctrl.register(push_id, function (m) { return me.changed(m); });
 window.__cvCalFor[uid] = me;
 if (count0 > 0) setTimeout(function () { me.op({op: 'status'}); }, 500);
 """
@@ -553,7 +595,7 @@ class CalibrationDrawer:
             self.clear_scratch_btn,
         ]
 
-    def wire(self, ctrl, pipe_id: str, notify_div, app_context) -> None:
+    def wire(self, ctrl, pipe_id: str, notify_div, app_context, push_id: str = "") -> None:
         """The page side, once the status bar exists."""
         from bokeh.events import ValueSubmit
         from bokeh.models import CustomJS
@@ -565,7 +607,8 @@ class CalibrationDrawer:
                   "folder_in": self.folder_in, "scratch_div": self.scratch_div,
                   "path_in": self.path_in, "browse_list": self.browse_list,
                   "browse_dir": self.browse_dir, "browse_row": self.browse_row,
-                  "file_in": self.file_in, "count0": len(self.recipe.draft.entries)},
+                  "file_in": self.file_in, "count0": len(self.recipe.draft.entries),
+                  "push_id": push_id},
             description="calibration drawer")
         me = f"const me = (window.__cvCalFor || {{}})['{self.uid}']; if (!me) return;\n"
         add = CustomJS(args={"path_in": self.path_in},

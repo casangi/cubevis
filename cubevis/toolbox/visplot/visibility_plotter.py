@@ -4446,6 +4446,60 @@ class VisibilityPlotter:
                     "ok": False}
         return await drawer.handle(msg, context)
 
+    def _applies_table(self, path: str, remote: bool) -> bool:
+        """Whether the applied calibration (not the drawer's draft) uses the
+        table at *path* (``remote``: a path on the kernel's computer)."""
+        rec = getattr(self, "_recipe", None)
+        if rec is None or not path or bool(remote) != (self._remote_context() is not None):
+            return False
+
+        def norm(p):
+            p = os.path.normpath(str(p).rstrip("/"))
+            return p if remote else os.path.realpath(os.path.expanduser(p))
+        want = norm(path)
+        return any(norm(e.caltable) == want for e in rec.applied.entries)
+
+    def _group_event(self, event: str, **details) -> None:
+        """A tab of this window group tells of a change (A2,
+        ``open_tab.WindowGroup.notify``).  ``"caltable_written"``: calplot
+        wrote the flags of a table (``path``, ``remote``).  When the applied
+        calibration uses it, the calibrated data are made again at the next
+        Plot, and the page is told: idle and showing the calibrated column,
+        it plots at once; otherwise it says to press Plot."""
+        if event != "caltable_written" or getattr(self, "_closed", False):
+            return
+        path = details.get("path") or ""
+        if not self._applies_table(path, details.get("remote", False)):
+            return
+        changed = getattr(self, "_cal_changed", None) or set()
+        changed.add(os.path.basename(str(path).rstrip("/")))
+        self._cal_changed = changed
+        from .onthefly_reader import is_on_the_fly
+        flags = getattr(self, "_flags", None)
+        msg = {"table": os.path.basename(str(path).rstrip("/")),
+               "shown": is_on_the_fly(getattr(self, "_datacolumn", None)),
+               "hold": getattr(flags, "proposal", None) is not None}
+        log.info("visplot: %s was written in calplot%s", msg["table"],
+                 "" if msg["shown"] else "; the calibrated column is remade at its next Plot")
+        pipe = (getattr(self, "_pipe", None) or {}).get("calib")
+        pid = (getattr(self, "_ids", None) or {}).get("calib_push")
+        if getattr(self, "_headless", False) or pipe is None or not pid:
+            return
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._cal_push_task = loop.create_task(pipe.send(pid, msg))
+
+    def _forget_calibration(self) -> None:
+        """Drop every calibrated copy (here, or in the remote worker).  Blocks."""
+        from .onthefly_reader import OnTheFlyReader
+        remote = self._remote_context()
+        if remote is not None:
+            remote.clear_scratch()
+        elif isinstance(self._reader, OnTheFlyReader):
+            self._reader.forget()
+
     def _take_calibration(self) -> None:
         """The drawer's draft becomes what is applied (``_recipe.take``):
         here, or in the remote worker.  Blocks."""
@@ -5161,6 +5215,8 @@ class VisibilityPlotter:
             squash_queue=False, description="visibility plotter calibration drawer")
         self._ids["calib"] = str(uuid4())
         self._pipe["calib"].register(self._ids["calib"], guard(self._handle_calib))
+        # A2: Python tells the page a table it applies was written in calplot
+        self._ids["calib_push"] = str(uuid4())
         self._ids["flag"] = str(uuid4())
         self._pipe["flag"].register(self._ids["flag"], guard(self._flags.handle_action))
 
@@ -7695,6 +7751,13 @@ for (const dt of other.tools) {
         self._plot_phases = []
         try:
             resp = await self._handle_plot(msg, context)
+            # A2: say why the calibrated data were drawn again
+            redrawn = self.__dict__.pop("_cal_redrawn", None)
+            if redrawn and isinstance(resp, dict) and resp.get("status") != "error":
+                note = (f"\u21bb Drawn again with {', '.join(sorted(redrawn))} as written "
+                        "in calplot.")
+                rest = resp.get("notify_text") or ""
+                resp["notify_text"] = note + (" " + rest if rest else "")
             # the Calibration drawer's status with every Plot (A1b): the
             # draft applied, the calibrated copy made
             if isinstance(resp, dict) and getattr(self, "_calib_drawer", None) is not None:
@@ -7909,6 +7972,21 @@ for (const dt of other.tools) {
                 self._notify(text)
                 return {"status": "error", "status_text": text, "notify_text": text,
                         "notify_color": "#f38ba8"}
+            self._cache_generation += 1
+            did_reload = True
+
+        # A table applied was written in calplot (A2, ``_group_event``):
+        # the calibrated data are made again and the panels drawn again.
+        if getattr(self, "_cal_changed", None):
+            changed, self._cal_changed = self._cal_changed, None
+            try:
+                await asyncio.get_running_loop().run_in_executor(
+                    None, self._forget_calibration)
+            except Exception:                               # noqa: BLE001 -- the stamp check remakes it
+                log.debug("visplot: dropping the calibrated copies failed", exc_info=True)
+            log.info("visplot: %s written in calplot; the calibrated data are made again",
+                     ", ".join(sorted(changed)))
+            self._cal_redrawn = changed
             self._cache_generation += 1
             did_reload = True
 
@@ -9683,7 +9761,8 @@ setTimeout(function () {
         self._wire_open_ms()
         if getattr(self, "_calib_drawer", None) is not None:
             self._calib_drawer.wire(self._pipe["calib"], self._ids["calib"],
-                                    self._notify_div, self._app_context)
+                                    self._notify_div, self._app_context,
+                                    push_id=self._ids["calib_push"])
             from .calibration_drawer import COLUMN_JS
             from .onthefly_reader import ON_THE_FLY
             self._col_select.js_on_change("value", CustomJS(

@@ -35,7 +35,10 @@ still works for layout only; it has no kernel, so Plot does nothing.
 `open_ms.py` (issue #49: Open MS..., a second tab, the server ending with the last tab),
 `calibration_drawer.py` (A1b: the Calibration drawer), `solution_flags.py`
 (A1c: data flagged by their solutions drawn in light blue with Show flagged
-data; run on a folder made by `tests/manual/calibration/interactive.py --prepare`).
+data; run on a folder made by `tests/manual/calibration/interactive.py --prepare`),
+`calibration_group.py` (A2: a table written "in calplot" redraws the page, or a
+notice when edits are not yet plotted; needs `GROUP_EVENT_FILE`, see
+`serve.py`).
 
 ## Useful handles inside a steps file
 
@@ -63,6 +66,11 @@ data; run on a folder made by `tests/manual/calibration/interactive.py --prepare
 - `BLOCK_PLOT=<seconds>` does the same while holding Python's event loop
   (`time.sleep`), as a handler that works on the loop does: Python answers
   nothing meanwhile, not even pings (transport review HB-1).
+
+- `GROUP_EVENT_FILE=<path>`: when that file appears, `serve.py` reads a
+  calibration table's path from it, removes it, and tells the plotter, as a
+  calplot tab of its window group does after a Write (A2,
+  `examples/calibration_group.py`).
 
 - `CHROME=<path>` runs `drive.py` with that browser executable, and
   `CVDEBUG=<logger>[,...]` sets those loggers to DEBUG in `serve.log` (e.g.

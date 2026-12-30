@@ -152,6 +152,35 @@ STEPS = [
     Step("A1c", "Through a kernel",
          'As "Flagged solutions hide their data" with kernel_name="python3".',
          'The same light blue with Show flagged data; the drawer\'s count is the same.'),
+    # ---- A2: calplot's Write redraws visplot ---------------------------------------------
+    Step("A2", "A Write in calplot redraws visplot",
+         'visplot(vis="{MS}", gaintable=["{G}"], datacolumn="onthefly", flag_show_flagged=True)\n'
+         'Amplitude, Baseline vs Time, all baselines, RR; Plot.  Open {G} with the Open row '
+         '(it opens calplot in a new tab of the same group).  In calplot select every solution '
+         'of W08, Flag, Write flags.  Go back to the visplot tab.',
+         'visplot drew again by itself: W08\'s nine baselines are light blue, and the notice '
+         'says "Drawn again with sim.G as written in calplot".'),
+    Step("A2", "With edits not yet plotted: a notice instead",
+         'In visplot change the selection (untick a scan) without pressing Plot (Plot turns '
+         'orange).  In calplot unflag W08\'s solutions and Write flags.',
+         'visplot does not redraw; its notice says sim.G was written in calplot and to press '
+         'Plot.  After Plot: W08 drawn as data, no light blue, the scan left out.'),
+    Step("A2", "A restore counts as a write",
+         'In calplot, flag W08 again and Write; then Export / commit > Restore from a commit '
+         'backup, the newest, and confirm.',
+         'visplot redraws after the Write (light blue) and again after the restore (none).'),
+    Step("A2", "A table not applied, or only in the draft, is left alone",
+         'In visplot\'s Calibration drawer add {B} without Plot.  Open {B} in calplot from the '
+         'Open row, flag a solution, Write.',
+         'visplot does not redraw and says nothing (sim.B is not applied until Plot).'),
+    Step("A2", "Another calplot() is not the group",
+         'In another notebook cell (or Python), calplot("{G}"); flag a solution of W06, Write.',
+         'visplot does not redraw by itself.  Its next Plot draws W06\'s data as calibrated '
+         'with the new flags (the reader sees the table changed).'),
+    Step("A2", "Through a kernel",
+         'As "A Write in calplot redraws visplot" with kernel_name="python3" (calplot opened '
+         'from visplot\'s Open row uses the same kernel).',
+         'The same redraw by itself, and the same notice.'),
 ]
 
 
@@ -356,7 +385,7 @@ def main(argv=None) -> int:
     ap.add_argument("folder", nargs="?", help="the prepared folder")
     ap.add_argument("--prepare", metavar="FOLDER", help="copy the simulated set into FOLDER")
     ap.add_argument("--check", action="store_true", help="the MS untouched? its flags")
-    ap.add_argument("--stage", help="only this stage's steps (A1a, A1b, A1c)")
+    ap.add_argument("--stage", help="only this stage's steps (A1a, A1b, A1c, A2)")
     ap.add_argument("--from", dest="start", type=int, default=1, help="start at this step")
     ap.add_argument("--markdown", action="store_true", help="print the steps as Markdown")
     a = ap.parse_args(argv)

@@ -47,6 +47,7 @@ import uuid
 import weakref
 from typing import Optional, Union
 
+from matplotlib.pyplot import axis
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -3314,15 +3315,18 @@ class XArrayReader(abc.ABC):
             The result is cached independently of antenna/baseline selections.
         """
         import dataclasses
-        if axis not in ("field", "scan"):
+        if axis not in ("field", "scan", "spw"):
             raise ValueError(f"Unsupported iteration axis: {axis!r}")
         sel = selection if selection is not None else SelectionSpec()
-        coord_name = "field_name" if axis == "field" else "scan_name"
+        coord_name = {
+            "field": "field_name",
+            "scan": "scan_name",
+        }.get(axis)
         cache_key = repr((
             axis,
             sel.field_names if axis != "field" else None,
             sel.scan if axis != "scan" else None,
-            sel.spw,
+            sel.spw if axis != "spw" else None,
             sel.time_range,
             getattr(sel, "uv_range", None),
             getattr(sel, "autocorr", None),
@@ -3332,20 +3336,14 @@ class XArrayReader(abc.ABC):
             return cache[cache_key]
         # Clear the queried axis and antenna/baseline filters so that
         # availability can be reused for different baseline selections.
-        if axis == "field":
-            base_sel = dataclasses.replace(
-                sel,
-                field_names=None,
-                antenna_names=None,
-                baselines=None,
-            )
-        else:
-            base_sel = dataclasses.replace(
-                sel,
-                scan=None,
-                antenna_names=None,
-                baselines=None,
-            )
+        base_sel = dataclasses.replace(
+            sel,
+            field_names=None if axis == "field" else sel.field_names,
+            scan=None if axis == "scan" else sel.scan,
+            spw=None if axis == "spw" else sel.spw,
+            antenna_names=None,
+            baselines=None,
+        )
         found = {}
         n_parts = 0
         seen_valid = False
@@ -3353,11 +3351,20 @@ class XArrayReader(abc.ABC):
         malformed = False
         for raw_ds in self._iter_visibility_partitions(base_sel):
             n_parts += 1
-            if coord_name not in raw_ds.coords or "UVW" not in raw_ds.data_vars:
+            if "UVW" not in raw_ds.data_vars:
                 unavailable = True
                 continue
+            if axis == "spw":
+                ident, _kind = self._partition_spw_ident(raw_ds)
+                if ident is None:
+                    unavailable = True
+                    continue
+            else:
+                if coord_name not in raw_ds.coords:
+                    unavailable = True
+                    continue
             sub = self._apply_selection(raw_ds, base_sel)
-            if coord_name not in sub.coords:
+            if axis != "spw" and coord_name not in sub.coords:
                 unavailable = True
                 continue
             seen_valid = True
@@ -3399,9 +3406,16 @@ class XArrayReader(abc.ABC):
             a2 = np.asarray(
                 sub.coords["baseline_antenna2_name"].values
             ).astype(str)
-            names = np.asarray(
-                sub.coords[coord_name].values
-            ).astype(str)
+            if axis == "spw":
+                names = np.full(
+                    present.shape[1],
+                    ident,
+                    dtype=object,
+                )
+            else:
+                names = np.asarray(
+                    sub.coords[coord_name].values
+                ).astype(str)
             if (
                 present.shape[0] != len(a1)
                 or len(a1) != len(a2)
@@ -3520,50 +3534,38 @@ class XArrayReader(abc.ABC):
         # Cache the answer for the same selection.
         # --------------------------------------------------------------
         if axis == "spw":
-            cache_key = repr((
-                axis,
-                sel.field_names,
-                sel.scan,
-                sel.time_range,
-                getattr(sel, "uv_range", None),
-                getattr(sel, "autocorr", None),
-            ))
-            cache = self.__dict__.setdefault(
-                "_values_with_rows_cache", {}
+            (
+                result,
+                _,
+                seen_valid,
+                unavailable,
+                malformed,
+            ) = XArrayReader._values_by_baseline_with_rows(self, axis, selection)
+            if unavailable or malformed or not seen_valid:
+                return None
+            selected_baselines = (
+                set(tuple(pair) for pair in sel.baselines)
+                if sel.baselines is not None
+                else None
             )
-            if cache_key in cache:
-                return cache[cache_key]
-            spw_sel = dataclasses.replace(sel, spw=None)
-            found = []
-            seen_partition = False
-            seen_uvw = False
-            for raw_ds in self._iter_visibility_partitions(spw_sel):
-                seen_partition = True
-                if "UVW" not in raw_ds.data_vars:
-                    cache[cache_key] = None
-                    return None
-                ident, _kind = self._partition_spw_ident(raw_ds)
-                if ident is None:
-                    cache[cache_key] = None
-                    return None
-                sub = self._apply_selection(raw_ds, spw_sel)
-                seen_uvw = True
-                if sub.sizes.get("time", 0) == 0:
-                    continue
-                uvw = sub["UVW"]
-                first = (
-                    uvw.isel(uvw_label=0)
-                    if "uvw_label" in uvw.dims
-                    else uvw
-                )
-                if bool(np.isfinite(first).any().compute().item()):
-                    found.append(ident)
-            if not seen_partition or not seen_uvw:
-                out = None
-            else:
-                out = list(dict.fromkeys(found))
-            cache[cache_key] = out
-            return out
+            selected_antennas = (
+                set(str(name) for name in sel.antenna_names)
+                if sel.antenna_names is not None
+                else None
+            )
+            values = set()
+            for (ant1, ant2), available in result.items():
+                if selected_baselines is not None:
+                    if (ant1, ant2) not in selected_baselines:
+                        continue
+                elif selected_antennas is not None:
+                    if (
+                        ant1 not in selected_antennas
+                        and ant2 not in selected_antennas
+                    ):
+                        continue
+                values.update(available)
+            return list(values)
         raise ValueError(f"Unsupported iteration axis: {axis!r}")
 
     def scatter_time_step(self, selection=None) -> Optional[float]:

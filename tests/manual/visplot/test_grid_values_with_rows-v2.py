@@ -1,5 +1,5 @@
 """
-test_grid_values_with_rows.py
+test_grid_values_with_rows-v2.py
 =============================
 PR #59: Grid cells for Field / SPW / Scan only where there are rows.
 
@@ -32,10 +32,10 @@ iterated axis's own filter is kept in the reader or re-applied in the
 grid is the author's choice.
 
 Location in repository:
-    cubevis/tests/manual/visplot/test_grid_values_with_rows.py
+    cubevis/tests/manual/visplot/test_grid_values_with_rows-v2.py
 
 Run:
-    pytest cubevis/tests/manual/visplot/test_grid_values_with_rows.py -v
+    pytest cubevis/tests/manual/visplot/test_grid_values_with_rows-v2.py -v
 
 Data: a small simulated MSv2 (and its MSv4 zarr twin): 4 antennas (6
 baselines), FIELD-0 with scans 1-2, FIELD-1 with scans 11-12, and holes
@@ -352,3 +352,64 @@ class TestRemote:
             values_with_rows=lambda axis, sel: ["7", "3"] if axis == "scan" else None)
         assert obj.values_with_rows("scan", None) == ["7", "3"]
         assert obj.values_with_rows("field", None) is None
+
+
+# ---------------------------------------------------------------------------
+# SPW presence must follow the baseline (Baseline x SPW grid)
+# ---------------------------------------------------------------------------
+
+def _spw_part(spw, good):
+    """One SPW's partition: two baselines, rows (finite UVW) only on *good*."""
+    pairs = [("A", "B"), ("C", "D")]
+    u = np.full((2, 2, 3), np.nan)
+    for i, p in enumerate(pairs):
+        if p == good:
+            u[:, i, :] = 1.0
+    ds = xr.Dataset(
+        {"UVW": (("time", "baseline_id", "uvw_label"), u)},
+        coords={"time": [0.0, 1.0],
+                "baseline_antenna1_name": ("baseline_id", [p[0] for p in pairs]),
+                "baseline_antenna2_name": ("baseline_id", [p[1] for p in pairs])})
+    ds.attrs["spw"] = spw
+    return ds
+
+
+class _SpwBackend:
+    """Just what ``XArrayReader.values_with_rows("spw", ...)`` reads: SPW 0
+    has rows only on A-B, SPW 1 only on C-D."""
+
+    def __init__(self):
+        self.parts = [_spw_part(0, ("A", "B")), _spw_part(1, ("C", "D"))]
+
+    def _iter_visibility_partitions(self, sel):
+        return iter(self.parts)
+
+    def _partition_spw_ident(self, ds):
+        return ds.attrs["spw"], "id"
+
+    def _apply_selection(self, ds, sel):
+        if sel.baselines:
+            want = {tuple(p) for p in sel.baselines}
+            keep = [i for i in range(ds.sizes["baseline_id"])
+                    if (str(ds.baseline_antenna1_name.values[i]),
+                        str(ds.baseline_antenna2_name.values[i])) in want]
+            ds = ds.isel(baseline_id=keep)
+        return ds
+
+
+class TestSpwFollowsBaseline:
+
+    def _values(self, backend, sel):
+        from cubevis.toolbox.visplot.data.reader import XArrayReader
+        return XArrayReader.values_with_rows(backend, "spw", sel)
+
+    def test_each_baseline_its_own_answer(self):
+        b = _SpwBackend()
+        assert self._values(b, SelectionSpec(baselines=[("A", "B")])) == [0]
+        assert self._values(b, SelectionSpec(baselines=[("C", "D")])) == [1]
+
+    def test_order_of_asking_does_not_matter(self):
+        b = _SpwBackend()
+        assert self._values(b, SelectionSpec(baselines=[("C", "D")])) == [1]
+        assert self._values(b, SelectionSpec(baselines=[("A", "B")])) == [0]
+        assert self._values(b, SelectionSpec()) == [0, 1]

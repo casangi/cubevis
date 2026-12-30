@@ -593,6 +593,10 @@ real data from CASA guides, one interactive script per dataset.
   sim.ms standing in (`--field 0 --refant W02`): all four rounds agree.
 - `test_interactive_compare.py` (CI `calibration`): the comparison and
   the TW Hya prepare on the simulated set.
+- Found by the first real run (TW Hya, 2026-12-30): Darrell's xarray-ms
+  keeps the MS's name `CORRECTED_DATA` where ours renames it to
+  `VISIBILITY_CORRECTED`; `MSv2Backend._resolve_vis` now takes either
+  (also visplot's calibrated copies when CASA writes CORRECTED_DATA).
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

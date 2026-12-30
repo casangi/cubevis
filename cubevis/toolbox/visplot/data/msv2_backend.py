@@ -700,8 +700,13 @@ class MSv2Backend(XArrayReader):
         other = {"CORRECTED_DATA": "VISIBILITY_CORRECTED", "CORRECTED": "VISIBILITY_CORRECTED",
                  "MODEL_DATA": "VISIBILITY_MODEL", "MODEL": "VISIBILITY_MODEL"}.get(col)
         if other is not None:
-            if other in ds.data_vars:
-                return ds[other]
+            # xarray-ms renames CORRECTED_DATA to VISIBILITY_CORRECTED in
+            # some versions and keeps the MSv2 name in others (2026-12-30:
+            # twhya_calibrated.ms read as CORRECTED_DATA): either will do
+            raw = {"CORRECTED": "CORRECTED_DATA", "MODEL": "MODEL_DATA"}.get(col, col)
+            for name in (other, raw):
+                if name in ds.data_vars:
+                    return ds[name]
             raise KeyError(f"No {other} variable ({col}) in partition with "
                            f"dims={dict(ds.sizes)}.  Available: {list(ds.data_vars)}")
         for name in ("VISIBILITY", "DATA"):

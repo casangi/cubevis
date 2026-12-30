@@ -31,7 +31,13 @@ import time
 from pathlib import Path
 from typing import Callable, Optional
 
+import warnings
+
 import numpy as np
+
+# xarray-ms's notes on padded baselines, imputed SOURCE rows and UVW frames
+# are about reading, not the comparison
+warnings.filterwarnings("ignore", module=r"xarray_ms(\..*)?")
 
 
 @dataclasses.dataclass

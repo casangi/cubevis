@@ -343,3 +343,21 @@ def test_never_writes_the_ms(tmp_path):
         otf.close()
     assert _newest(ms) == before
     assert not os.path.exists(scratch)
+
+
+def test_the_corrected_column_by_either_name():
+    """xarray-ms names the MS's CORRECTED_DATA VISIBILITY_CORRECTED in some
+    versions and keeps CORRECTED_DATA in others (twhya_calibrated.ms,
+    2026-12-30): the backend reads either."""
+    import xarray as xr
+    from cubevis.toolbox.visplot.data.msv2_backend import MSv2Backend
+    b = object.__new__(MSv2Backend)
+    b._data_column = "CORRECTED_DATA"
+    v = xr.DataArray(np.ones((2, 3), complex), dims=("time", "frequency"))
+    for name in ("VISIBILITY_CORRECTED", "CORRECTED_DATA"):
+        ds = xr.Dataset({"VISIBILITY": v * 0, name: v})
+        assert b._resolve_vis(ds).equals(v)
+    with pytest.raises(KeyError):
+        b._resolve_vis(xr.Dataset({"VISIBILITY": v}))
+    b._data_column = "DATA"
+    assert b._resolve_vis(xr.Dataset({"VISIBILITY": v, "CORRECTED_DATA": v * 0})).equals(v)

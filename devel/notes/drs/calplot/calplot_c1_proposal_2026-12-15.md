@@ -564,6 +564,36 @@ cells do not.
   it already keeps other windows' writes (read in the code, not tested).
   It has no markers yet.
 
+**Stage T started 2026-12-30** (zip `calibration-t1_73cf9cef.zip`): checks on
+real data from CASA guides, one interactive script per dataset.
+- Agreed (Darrell, 2026-12-30): `twhya_calibrated.ms` is already
+  calibrated (no pipeline Cal Library to replay), so the ALMA check is
+  the guide's self-calibration; the whole calibration chain comes from
+  the VLA 3C391 continuum tutorial (3.1 GB, Darrell downloading); a VLBA
+  check (TL016B guide, FITS-IDI 3.8 GB plus the EOP file, made from
+  scratch so tables and MS match) after these. Order: T, then J, then A3.
+- `tests/manual/calibration/_interactive.py`: the shared command line
+  and walker (moved out of `interactive.py`), and the numeric comparison:
+  applycal on the MS itself with its flags saved before
+  (`cubevis_before_applycal`) and after (`cubevis_after_applycal`) and
+  put back, the reference rasters read with the after flags
+  (`snapshot_reference`, an `.npz`), visplot's calibrated column compared
+  with them (`compare`: same NaN pattern, amplitude within 1e-4
+  relative, phase within 0.01°).
+- `interactive_3c391.py`: the tutorial's steps (flags, antpos with the
+  guide's printed offsets if the lookup fails, setjy, G0, K0, B0, G1 on
+  both calibrators, fluxscale); its three applycal calls as one Cal
+  Library (fluxscale1 a line per group of fields with its fldmap and
+  tinterp; antpos, K0, B0 on fields 0~8); `--selfcal` adds the guide's
+  first self-calibration on the split targets (non-interactive tclean).
+  **Not yet run on the real data.**
+- `interactive_twhya.py`: the guide's four rounds (phase inf, 170 s,
+  30 s T, then amp+phase after phase_3), each round's MS split from the
+  one before; non-interactive tclean (`--niter`). Run start to end on
+  sim.ms standing in (`--field 0 --refant W02`): all four rounds agree.
+- `test_interactive_compare.py` (CI `calibration`): the comparison and
+  the TW Hya prepare on the simulated set.
+
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.
 - `WindowGroup.notify(sender, event, **details)` (`window/open_tab.py`)

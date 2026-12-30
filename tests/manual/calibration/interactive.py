@@ -13,6 +13,9 @@ everything built so far::
     python interactive.py ~/try/otf --check        # what the script can check itself (MS untouched, its flags)
     python interactive.py --markdown > steps.md    # the steps to read, without running anything
 
+The real datasets have scripts of their own (``interactive_3c391.py``,
+``interactive_twhya.py``), sharing this command line (``_interactive.py``).
+
 ``--prepare`` copies ``$CALTABLES/sim`` (``run_suite.py --fetch`` makes it)
 into the folder and adds ``sim-w08.G``: ``sim.G`` with every solution of
 antenna W08 flagged, as calplot's Write flags would leave it.  The steps
@@ -28,27 +31,17 @@ arcae (or casatools) for ``--prepare`` and ``--check``.
 """
 from __future__ import annotations
 
-import argparse
-import dataclasses
-import json
 import os
 import shutil
 import sys
-import textwrap
-import time
 from pathlib import Path
 
+sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
+import _interactive as W                                   # noqa: E402
+from _interactive import Step                              # noqa: E402,F401
 
-@dataclasses.dataclass
-class Step:
-    stage: str
-    title: str
-    do: str
-    expect: str
+TITLE = "Calibration on the fly: the interactive check"
 
-
-# Paths in the text: {D} the prepared folder; {MS}, {K}, {B}, {G}, {GW} its
-# MS and tables.  Commands are for the Python visplot runs in.
 STEPS = [
     # ---- A1a: the column, against DATA -------------------------------------------------
     Step("A1a", "Start with the calibrated column",
@@ -185,23 +178,15 @@ STEPS = [
 
 
 # ---------------------------------------------------------------------- #
-# Preparing and checking                                                    #
+
+
+# ---------------------------------------------------------------------- #
+# Preparing                                                                 #
 # ---------------------------------------------------------------------- #
 
 def _paths(d: Path) -> dict:
     return {"D": str(d), "MS": str(d / "sim.ms"), "K": str(d / "sim.K"),
             "B": str(d / "sim.B"), "G": str(d / "sim.G"), "GW": str(d / "sim-w08.G")}
-
-
-def _stamp(path: Path) -> dict:
-    """Size and mtime of every file under *path*."""
-    out = {}
-    for root, _dirs, files in os.walk(path):
-        for f in files:
-            p = Path(root) / f
-            st = p.stat()
-            out[str(p.relative_to(path))] = [st.st_size, st.st_mtime_ns]
-    return out
 
 
 def _flag_solutions(tab: str, antenna: str) -> int:
@@ -236,7 +221,7 @@ def _flag_solutions(tab: str, antenna: str) -> int:
             tb.close()
 
 
-def prepare(d: Path) -> int:
+def prepare(d: Path, _args=None) -> int:
     src = os.environ.get("CALTABLES")
     sim = Path(os.path.expanduser(src)) / "sim" if src else None
     if sim is None or not (sim / "sim.ms").is_dir():
@@ -252,154 +237,15 @@ def prepare(d: Path) -> int:
         shutil.rmtree(gw)
     shutil.copytree(sim / "sim.G", gw)
     n = _flag_solutions(str(gw), "W08")
-    (d / "checks").mkdir(exist_ok=True)
-    (d / "checks" / "ms-stamp.json").write_text(json.dumps(_stamp(d / "sim.ms")))
+    W.stamp_ms(d, str(d / "sim.ms"))
     print(f"Prepared {d}: sim.ms, sim.K, sim.B, sim.G, and sim-w08.G ({n} solutions of W08 "
           f"flagged).\nNext:  python {Path(__file__).name} {d}")
     return 0
 
 
-def check(d: Path) -> int:
-    """What the script sees itself: whether the MS was written since
-    --prepare, and its flags by baseline."""
-    p = _paths(d)
-    saved = d / "checks" / "ms-stamp.json"
-    if saved.is_file():
-        before = json.loads(saved.read_text())
-        now = _stamp(Path(p["MS"]))
-        changed = sorted(k for k in set(before) | set(now) if before.get(k) != now.get(k))
-        print("The MS is as prepared." if not changed else
-              f"The MS changed since --prepare ({len(changed)} file(s)): "
-              + ", ".join(changed[:8]) + (" ..." if len(changed) > 8 else ""))
-    try:
-        import numpy as np
-        from cubevis.xarray import _arcae_util as au
-        names = [str(x) for x in au.open_subtable(p["MS"], "ANTENNA").getcol("NAME")]
-        t = au.open_table(p["MS"])
-        try:
-            f = au.as_bool(t.getcol("FLAG"))
-            a1 = np.asarray(t.getcol("ANTENNA1"))
-            a2 = np.asarray(t.getcol("ANTENNA2"))
-        finally:
-            t.close()
-    except Exception as exc:                                   # noqa: BLE001
-        print(f"(cannot read the MS's flags here: {exc})")
-        return 0
-    n = f.reshape(len(f), -1).sum(axis=1)
-    per = {}
-    for i in np.nonzero(n)[0]:
-        key = f"{names[a1[i]]}&{names[a2[i]]}"
-        per[key] = per.get(key, 0) + int(n[i])
-    if not per:
-        print("No flags in the MS.")
-    else:
-        print(f"Flagged samples in the MS: {int(n.sum()):,}")
-        for k in sorted(per):
-            print(f"  {k:12s} {per[k]:,}")
-    return 0
-
-
-# ---------------------------------------------------------------------- #
-# Walking the steps                                                         #
-# ---------------------------------------------------------------------- #
-
-def _text(s: str, p: dict) -> str:
-    return s.format(**p)
-
-
-def markdown(p: dict | None = None) -> str:
-    p = p or {k: f"<{k}>" for k in ("D", "MS", "K", "B", "G", "GW")}
-    out = ["# Calibration on the fly: the interactive check", ""]
-    stage = None
-    for i, s in enumerate(STEPS, 1):
-        if s.stage != stage:
-            stage = s.stage
-            out += [f"## {stage}", ""]
-        out += [f"**{i}. {s.title}**", "", "Do:", "", "```", _text(s.do, p), "```", "",
-                f"Expect: {_text(s.expect, p)}", ""]
-    return "\n".join(out)
-
-
-def walk(d: Path, stage: str | None, start: int) -> int:
-    p = _paths(d)
-    if not Path(p["MS"]).is_dir():
-        print(f"{d} is not prepared:  python {Path(__file__).name} --prepare {d}")
-        return 1
-    todo = [(i, s) for i, s in enumerate(STEPS, 1)
-            if i >= start and (stage is None or s.stage.lower() == stage.lower())]
-    out_dir = d / "checks"
-    out_dir.mkdir(exist_ok=True)
-    out = out_dir / (time.strftime("%Y%m%d-%H%M%S") + ".md")
-    results: dict = {}
-    notes: dict = {}
-
-    def save():
-        lines = [f"# Interactive check, {time.strftime('%Y-%m-%d %H:%M')}", "",
-                 f"Folder: {d}", "", "| # | Stage | Step | Result | Note |", "|---|---|---|---|---|"]
-        for i, s in todo:
-            r = results.get(i, "")
-            lines.append(f"| {i} | {s.stage} | {s.title} | {r} | "
-                         f"{' / '.join(notes.get(i, [])).replace('|', '/')} |")
-        tally = {k: sum(1 for v in results.values() if v == k)
-                 for k in ("passed", "failed", "skipped")}
-        lines += ["", ", ".join(f"{v} {k}" for k, v in tally.items())]
-        out.write_text("\n".join(lines) + "\n")
-
-    k = 0
-    width = min(shutil.get_terminal_size((100, 20)).columns, 100)
-    while 0 <= k < len(todo):
-        i, s = todo[k]
-        print("\n" + "=" * width)
-        print(f"{i}/{len(STEPS)}  [{s.stage}]  {s.title}")
-        print("-" * width + "\nDo:\n" + textwrap.indent(_text(s.do, p), "    "))
-        print("Expect:\n" + textwrap.indent(textwrap.fill(_text(s.expect, p), width - 4), "    "))
-        ans = input("[p]assed [f]ailed [s]kip [n]ote [b]ack [q]uit > ").strip().lower()
-        if ans.startswith("q"):
-            break
-        if ans.startswith("b"):
-            k = max(0, k - 1)
-            continue
-        if ans.startswith("n"):
-            notes.setdefault(i, []).append(input("note > ").strip())
-            save()
-            continue
-        if ans.startswith("p"):
-            results[i] = "passed"
-        elif ans.startswith("f"):
-            results[i] = "failed"
-            notes.setdefault(i, []).append(input("what did you see? > ").strip())
-        elif ans.startswith("s"):
-            results[i] = "skipped"
-        else:
-            continue
-        save()
-        k += 1
-    save()
-    failed = [i for i, r in results.items() if r == "failed"]
-    print(f"\nResults: {out}" + (f"  (failed: {', '.join(map(str, failed))})" if failed else ""))
-    return 1 if failed else 0
-
-
 def main(argv=None) -> int:
-    ap = argparse.ArgumentParser(description=__doc__.split("\n\n")[0])
-    ap.add_argument("folder", nargs="?", help="the prepared folder")
-    ap.add_argument("--prepare", metavar="FOLDER", help="copy the simulated set into FOLDER")
-    ap.add_argument("--check", action="store_true", help="the MS untouched? its flags")
-    ap.add_argument("--stage", help="only this stage's steps (A1a, A1b, A1c, A2)")
-    ap.add_argument("--from", dest="start", type=int, default=1, help="start at this step")
-    ap.add_argument("--markdown", action="store_true", help="print the steps as Markdown")
-    a = ap.parse_args(argv)
-    if a.prepare:
-        return prepare(Path(os.path.expanduser(a.prepare)).resolve())
-    if a.markdown:
-        print(markdown(_paths(Path(a.folder).resolve()) if a.folder else None))
-        return 0
-    if not a.folder:
-        ap.error("name the prepared folder (or --prepare FOLDER, or --markdown)")
-    d = Path(os.path.expanduser(a.folder)).resolve()
-    if a.check:
-        return check(d)
-    return walk(d, a.stage, a.start)
+    return W.main(argv, title=TITLE, steps=STEPS, paths=_paths, prepare=prepare,
+                  doc=__doc__)
 
 
 if __name__ == "__main__":

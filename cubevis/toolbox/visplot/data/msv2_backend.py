@@ -192,6 +192,66 @@ def _open_datatree_quietly(*args, **kwargs):
         return xr.open_datatree(*args, **kwargs)
 
 
+#: Columns tried, in this order, to tell apart rows that share a time and
+#: baseline (``schema_that_grids``): the fewest that do it win.
+_FINER_COLUMNS = (("FIELD_ID",), ("SCAN_NUMBER",),
+                  ("FIELD_ID", "SCAN_NUMBER"), ("STATE_ID",),
+                  ("SCAN_NUMBER", "STATE_ID"),
+                  ("FIELD_ID", "SCAN_NUMBER", "STATE_ID"))
+#: Main-table columns xarray-ms always partitions by.
+_ALWAYS_PARTITIONED = ("DATA_DESC_ID", "OBSERVATION_ID", "PROCESSOR_ID")
+
+
+class GridError(RuntimeError):
+    """Rows of an MS share a time and baseline and no partitioning column
+    tells them apart, so xarray-ms can't open it."""
+
+
+def schema_that_grids(path: str, schema: list[str]) -> list[str]:
+    """*schema* with the fewest of FIELD_ID, SCAN_NUMBER, STATE_ID added
+    that make (TIME, ANTENNA1, ANTENNA2) unique within every partition.
+
+    Reads those columns of the whole main table (only after xarray-ms has
+    refused the MS).  Raises GridError, saying how many rows repeat and
+    where the first is, when nothing does."""
+    from arcae.lib.arrow_tables import Table
+    t = Table.from_filename(path)
+    try:
+        def col(name):
+            return np.asarray(t.getcol(name))
+        key = [col("TIME").view(np.int64), col("ANTENNA1"), col("ANTENNA2")]
+        key += [col(c) for c in _ALWAYS_PARTITIONED if c not in schema]
+        key += [col(c) for c in schema if c in
+                ("DATA_DESC_ID", "OBSERVATION_ID", "PROCESSOR_ID",
+                 "FIELD_ID", "SCAN_NUMBER", "STATE_ID")]
+        extra = {c: col(c) for c in ("FIELD_ID", "SCAN_NUMBER", "STATE_ID")}
+        time = col("TIME")
+    finally:
+        close = getattr(t, "close", None)
+        if close is not None:
+            close()
+
+    def repeats(cols):
+        k = np.stack([np.asarray(c, np.int64) for c in cols], axis=1)
+        _, first, n = np.unique(k, axis=0, return_index=True,
+                                return_counts=True)
+        return first[n > 1], int((n - 1).sum())
+
+    for add in _FINER_COLUMNS:
+        if all(c in schema for c in add):
+            continue
+        _, n = repeats(key + [extra[c] for c in add if c not in schema])
+        if n == 0:
+            return [*schema, *[c for c in add if c not in schema]]
+    rows, n = repeats(key + list(extra.values()))
+    r = int(rows[0]) if len(rows) else 0
+    raise GridError(
+        f"{n} row(s) repeat a time and baseline with the same field, scan "
+        f"and state (first: TIME={time[r]!r}, baseline "
+        f"{int(key[1][r])}-{int(key[2][r])}, row {r}); xarray-ms can't put "
+        "them on one (time, baseline) grid")
+
+
 class MSv2Backend(XArrayReader):
     """``XArrayReader`` backed by ``xarray-ms`` + ``arcae`` (MSv2 files).
 
@@ -281,29 +341,27 @@ class MSv2Backend(XArrayReader):
             self._after_open()
 
     def _open_tree(self):
-        """Open the DataTree, adding FIELD_ID to a default schema when
-        xarray-ms can't place every row on one (time, baseline) grid.
+        """Open the DataTree, partitioning more finely when xarray-ms can't
+        place every row of a partition on one (time, baseline) grid.
 
-        An MS averaged in time (mstransform timebin) can hold two rows
-        with the same TIME and baseline but different fields: an
-        averaging bin that straddled a field change gets one row per
-        field, both stamped with the bin's centre (the CASA guide's
-        3C391 mosaic at 10 s, 2026-12-31).  xarray-ms then raises
-        PartitioningError for a partition of several fields.  Splitting
-        partitions by field as well is what it suggests; the rest of the
-        backend already takes several partitions per spectral window.
+        An MS averaged in time can hold two rows with the same TIME and
+        baseline: an averaging bin that straddled a scan (or field) change
+        gets one row for each, both stamped with the bin's centre.  The
+        CASA guide's 3C391 mosaic at 10 s has such rows within one field
+        (2026-12-31: FIELD_ID alone was not enough).  xarray-ms then raises
+        PartitioningError.  The columns that tell the rows apart are found
+        from the MS itself (``schema_that_grids``) and added; the rest of
+        the backend already takes several partitions per spectral window.
         A schema the caller chose is left as it is."""
         try:
             return self._open_tree_with(self._partition_schema)
         except Exception as exc:                            # noqa: BLE001
             if (type(exc).__name__ != "PartitioningError"
-                    or self._schema_chosen
-                    or "FIELD_ID" in self._partition_schema):
+                    or self._schema_chosen):
                 raise
-            finer = [*self._partition_schema, "FIELD_ID"]
-            log.info("MSv2Backend: %s has rows of several fields at one "
-                     "time and baseline; partitioning by %s", self._path,
-                     finer)
+            finer = schema_that_grids(self._path, self._partition_schema)
+            log.info("MSv2Backend: %s has several rows at one time and "
+                     "baseline; partitioning by %s", self._path, finer)
             tree = self._open_tree_with(finer)
             self._partition_schema = finer
             return tree

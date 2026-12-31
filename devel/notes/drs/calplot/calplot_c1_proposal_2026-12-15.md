@@ -648,23 +648,31 @@ real data from CASA guides, one interactive script per dataset.
   the script's lookup runs in `catch_warnings`. Test
   `test_opens_after_gencal_made_warnings_errors`.
 - Second 3C391 run: the reference read then failed with xarray-ms's
-  PartitioningError: rows of two fields at one TIME and baseline (the MS
-  was averaged to 10 s; a bin straddling a field change gets one row per
-  field, both at the bin's centre), so a partition of several fields has
-  no single (time, baseline) grid. visplot's default schema
-  (`DATA_DESC_ID`, `OBSERVATION_ID`) couldn't open the MS at all.
-  `MSv2Backend` now retries once with `FIELD_ID` added when the caller
-  left the schema to it (logged at INFO); the rest of the backend already
-  takes several partitions per spectral window. Tests (CI `calibration`)
-  on sim.ms with a second field repeating one time:
-  `test_two_fields_at_one_time_open_by_field`,
-  `test_compare_with_two_fields_at_one_time`.
+  PartitioningError: rows with the same TIME and baseline in one
+  partition, so it has no single (time, baseline) grid; visplot's default
+  schema (`DATA_DESC_ID`, `OBSERVATION_ID`) couldn't open the MS at all.
+  A first fix added FIELD_ID; the third run showed the repeats are within
+  one field (G0's log names 08:02:25 twice for field 0): most likely the
+  10 s averaging, a bin straddling a scan change getting a row per scan,
+  both at the bin's centre. Now `MSv2Backend`, when the caller left the
+  schema to it, reads TIME, the antennas and FIELD_ID / SCAN_NUMBER /
+  STATE_ID from the MS (`schema_that_grids`, only after the refusal; zip
+  `calibration-t3_e11bfe34.zip`) and
+  adds the fewest of those that make every row unique (logged at INFO);
+  when none does, `GridError` says how many rows repeat and where the
+  first is. Tests (CI `calibration`) on sim.ms with one time repeated:
+  in a second field, in a second scan of the same field (opened and the
+  whole comparison), and with nothing to tell the rows apart.
 - Raised by Darrell (2026-12-31): calibration in visplot/calplot should
   catch these failures and report them in the GUI rather than as
   tracebacks and CASA's log, bearing in mind CASA and AstroVIPER/RADPS
   fail differently. Proposed: an error contract at the calibration-engine
-  boundary (to settle with A3, which adds the second engine). Not yet
-  agreed.
+  boundary (to settle with A3, which adds the second engine).
+  Order agreed (Darrell left it to me, 2026-12-31): finish T (3C391,
+  the TW Hya walk-through), then E1 (the page shows a one-line summary
+  with the details folded, for opening an MS and calibration on the fly;
+  CASA's log lines from a failed call kept in the details), then J, then
+  A3 starting with the engine-neutral error contract.
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

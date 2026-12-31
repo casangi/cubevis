@@ -174,3 +174,69 @@ def test_compare_with_two_fields_at_one_time(tmp_path):
     report = tmp_path / "compare.md"
     assert W.compare(ms, spec, cases, ref, workdir=str(tmp_path / "scratch"),
                      report=report), report.read_text()
+
+
+def _repeat_one_time(ms, scan_offset):
+    """sim.ms with the rows of one time copied, same field; their
+    SCAN_NUMBER raised by *scan_offset* (0: rows nothing tells apart).
+    A bin straddling a scan change of one field, as 3C391's 10 s MS has."""
+    from casatools import table
+    tb = table()
+    tb.open(ms, nomodify=False)
+    t = tb.getcol("TIME")
+    when = np.unique(t)[len(np.unique(t)) // 2]
+    rows = np.flatnonzero(t == when)
+    n = tb.nrows()
+    tb.copyrows(ms, startrowin=int(rows[0]), nrow=len(rows))
+    scan = tb.getcol("SCAN_NUMBER")
+    scan[n:] += scan_offset
+    tb.putcol("SCAN_NUMBER", scan)
+    tb.close()
+    return ms
+
+
+def test_one_field_two_scans_at_one_time_open_by_scan(tmp_path):
+    """FIELD_ID can't separate such rows (the 3C391 failure after the first
+    fix); the backend finds SCAN_NUMBER does."""
+    T._need()
+    from cubevis.toolbox.visplot.data.msv2_backend import (
+        MSv2Backend, schema_that_grids)
+    ms = _repeat_one_time(W.copy_ms(os.path.join(T.SIM, "sim.ms"),
+                                    tmp_path / "scan.ms"), 100)
+    base = ["DATA_DESC_ID", "OBSERVATION_ID"]
+    assert schema_that_grids(ms, base) == [*base, "SCAN_NUMBER"]
+    b = MSv2Backend(ms)
+    b.open()
+    assert b._partition_schema == [*base, "SCAN_NUMBER"]
+    from cubevis.toolbox.visplot.local_visibility_reader import LocalVisibilityReader
+    v = W._raster(LocalVisibilityReader(b), W.Case("x", spw=["spw0"]),
+                  "BASELINE", "TIME", "AMPLITUDE", "RR", {}, "DATA")
+    assert np.isfinite(v).any()
+
+
+def test_rows_nothing_tells_apart_say_so(tmp_path):
+    """True duplicates: a clear message naming the first repeated row."""
+    T._need()
+    import pytest
+    from cubevis.toolbox.visplot.data.msv2_backend import MSv2Backend
+    ms = _repeat_one_time(W.copy_ms(os.path.join(T.SIM, "sim.ms"),
+                                    tmp_path / "dup.ms"), 0)
+    with pytest.raises(RuntimeError, match="repeat a time and baseline"):
+        MSv2Backend(ms).open()
+
+
+def test_compare_with_one_field_two_scans_at_one_time(tmp_path):
+    """The whole comparison on such an MS, as interactive_3c391.py runs it."""
+    T._need()
+    from cubevis.calibration import ApplySpec
+    ms = _repeat_one_time(W.copy_ms(os.path.join(T.SIM, "sim.ms"),
+                                    tmp_path / "scan.ms"), 100)
+    tab = os.path.join(T.SIM, "sim.G")
+    W.applycal_keeping_flags(ms, [dict(gaintable=[tab], applymode="calflag")])
+    W.restore_before(ms)
+    cases = [W.Case("all", pols=("RR",))]
+    ref = W.snapshot_reference(ms, cases, str(tmp_path / "ref.npz"))
+    report = tmp_path / "compare.md"
+    assert W.compare(ms, ApplySpec.from_applycal([tab]), cases, ref,
+                     workdir=str(tmp_path / "scratch"), report=report), \
+        report.read_text()

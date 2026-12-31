@@ -229,7 +229,10 @@ class MSv2Backend(XArrayReader):
         chunks: Optional[dict] = None,
     ) -> None:
         self._path = path
-        self._partition_schema = (
+        # Only a schema the caller left to us may be refined on open
+        # (_open_tree: FIELD_ID added when the default can't grid the MS).
+        self._schema_chosen = partition_schema is not None
+        self._partition_schema = list(
             partition_schema
             if partition_schema is not None
             else self._DEFAULT_PARTITION_SCHEMA
@@ -266,10 +269,50 @@ class MSv2Backend(XArrayReader):
                       self._path, self._data_column)
             try:
                 self._has_autos = has_autocorrelations(self._path)
-                self._datatree = _open_datatree_quietly(
+                self._datatree = self._open_tree()
+            except NotImplementedError as exc:
+                raise RuntimeError(
+                    f"{self._path!r} not supported: {exc}"
+                ) from exc
+            except Exception as exc:
+                raise RuntimeError(
+                    f"xarray-ms failed to open {self._path!r}: {exc} <{type(exc)}>"
+                ) from exc
+            self._after_open()
+
+    def _open_tree(self):
+        """Open the DataTree, adding FIELD_ID to a default schema when
+        xarray-ms can't place every row on one (time, baseline) grid.
+
+        An MS averaged in time (mstransform timebin) can hold two rows
+        with the same TIME and baseline but different fields: an
+        averaging bin that straddled a field change gets one row per
+        field, both stamped with the bin's centre (the CASA guide's
+        3C391 mosaic at 10 s, 2026-12-31).  xarray-ms then raises
+        PartitioningError for a partition of several fields.  Splitting
+        partitions by field as well is what it suggests; the rest of the
+        backend already takes several partitions per spectral window.
+        A schema the caller chose is left as it is."""
+        try:
+            return self._open_tree_with(self._partition_schema)
+        except Exception as exc:                            # noqa: BLE001
+            if (type(exc).__name__ != "PartitioningError"
+                    or self._schema_chosen
+                    or "FIELD_ID" in self._partition_schema):
+                raise
+            finer = [*self._partition_schema, "FIELD_ID"]
+            log.info("MSv2Backend: %s has rows of several fields at one "
+                     "time and baseline; partitioning by %s", self._path,
+                     finer)
+            tree = self._open_tree_with(finer)
+            self._partition_schema = finer
+            return tree
+
+    def _open_tree_with(self, schema):
+        return _open_datatree_quietly(
                     self._path,
                     engine=_XARRAY_MS_ENGINE,
-                    partition_schema=self._partition_schema,
+                    partition_schema=schema,
                     chunks=self._chunks,
                     # Autocorrelations are left out by xarray-ms unless
                     # asked for; ask when the MS has them (see
@@ -282,23 +325,17 @@ class MSv2Backend(XArrayReader):
                     # available variable names in each partition Dataset.
                     # self._data_column is kept for metadata() reporting.
                 )
-            except NotImplementedError as exc:
-                raise RuntimeError(
-                    f"{self._path!r} not supported: {exc}"
-                ) from exc
-            except Exception as exc:
-                raise RuntimeError(
-                    f"xarray-ms failed to open {self._path!r}: {exc} <{type(exc)}>"
-                ) from exc
-            # Same-named spectral windows (EVLA: Subband:0..7 in every
-            # baseband pair) would otherwise collapse to one identity --
-            # see _spw_identity's docstring.  Installed on the instance,
-            # shadowing the pure static method, which stays as is: every
-            # caller reaches it through the instance.
-            self._partition_spw_ident = make_disambiguating_ident(
-                type(self)._partition_spw_ident,
-                build_ambiguous_spw_map(self._path),
-            )
+
+    def _after_open(self) -> None:
+        # Same-named spectral windows (EVLA: Subband:0..7 in every
+        # baseband pair) would otherwise collapse to one identity --
+        # see _spw_identity's docstring.  Installed on the instance,
+        # shadowing the pure static method, which stays as is: every
+        # caller reaches it through the instance.
+        self._partition_spw_ident = make_disambiguating_ident(
+            type(self)._partition_spw_ident,
+            build_ambiguous_spw_map(self._path),
+        )
 
         n = sum(1 for _ in self._iter_visibility_partitions())
         log.debug("MSv2Backend: opened — %d visibility partition(s)", n)

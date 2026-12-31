@@ -647,6 +647,24 @@ real data from CASA guides, one interactive script per dataset.
   (any CASA session that ran such a gencal before visplot hit this);
   the script's lookup runs in `catch_warnings`. Test
   `test_opens_after_gencal_made_warnings_errors`.
+- Second 3C391 run: the reference read then failed with xarray-ms's
+  PartitioningError: rows of two fields at one TIME and baseline (the MS
+  was averaged to 10 s; a bin straddling a field change gets one row per
+  field, both at the bin's centre), so a partition of several fields has
+  no single (time, baseline) grid. visplot's default schema
+  (`DATA_DESC_ID`, `OBSERVATION_ID`) couldn't open the MS at all.
+  `MSv2Backend` now retries once with `FIELD_ID` added when the caller
+  left the schema to it (logged at INFO); the rest of the backend already
+  takes several partitions per spectral window. Tests (CI `calibration`)
+  on sim.ms with a second field repeating one time:
+  `test_two_fields_at_one_time_open_by_field`,
+  `test_compare_with_two_fields_at_one_time`.
+- Raised by Darrell (2026-12-31): calibration in visplot/calplot should
+  catch these failures and report them in the GUI rather than as
+  tracebacks and CASA's log, bearing in mind CASA and AstroVIPER/RADPS
+  fail differently. Proposed: an error contract at the calibration-engine
+  boundary (to settle with A3, which adds the second engine). Not yet
+  agreed.
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

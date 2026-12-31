@@ -104,3 +104,73 @@ def test_field_selections_and_field_maps_as_3c391_uses_them(tmp_path):
         dict(caltable=B, field="0~0", calwt=False)])
     spec = ApplySpec.from_file(str(tmp_path / "x.callib"))
     assert W.compare(ms, spec, cases, ref, workdir=str(tmp_path / "scratch"))
+
+
+def _two_fields_at_one_time(ms):
+    """sim.ms with a second field whose rows repeat one time of the first
+    (same TIME and baselines): what time averaging leaves where a bin
+    straddles a field change, as in the 3C391 guide's 10 s mosaic."""
+    from casatools import table
+    tb = table()
+    tb.open(os.path.join(ms, "FIELD"), nomodify=False)
+    tb.copyrows(os.path.join(ms, "FIELD"), startrowin=0, nrow=1)
+    tb.putcell("NAME", 1, "J1200+3400B")
+    tb.close()
+    tb.open(ms, nomodify=False)
+    t = tb.getcol("TIME")
+    when = np.unique(t)[len(np.unique(t)) // 2]
+    rows = np.flatnonzero(t == when)
+    n = tb.nrows()
+    tb.copyrows(ms, startrowin=int(rows[0]), nrow=len(rows))
+    tb.close()
+    tb.open(ms, nomodify=False)
+    fid = tb.getcol("FIELD_ID")
+    fid[n:] = 1
+    tb.putcol("FIELD_ID", fid)
+    tb.close()
+    return ms
+
+
+def test_two_fields_at_one_time_open_by_field(tmp_path):
+    """The default schema can't grid such an MS (xarray-ms
+    PartitioningError); the backend partitions by FIELD_ID as well,
+    unless the caller chose the schema (2026-12-31, 3C391)."""
+    T._need()
+    import pytest
+    from cubevis.toolbox.visplot.data.msv2_backend import MSv2Backend
+    from cubevis.toolbox.visplot.local_visibility_reader import LocalVisibilityReader
+    ms = _two_fields_at_one_time(W.copy_ms(os.path.join(T.SIM, "sim.ms"),
+                                           tmp_path / "two.ms"))
+    b = MSv2Backend(ms)
+    b.open()
+    assert b._partition_schema[-1] == "FIELD_ID"
+    r = LocalVisibilityReader(b)
+    got = {}
+    for names in (None, ["J1200+3400"], ["J1200+3400B"]):
+        v = W._raster(r, W.Case("x", field_names=names, spw=["spw0"]),
+                      "BASELINE", "TIME", "AMPLITUDE", "RR", {}, "DATA")
+        got[None if names is None else names[0]] = v
+    assert got[None].shape == got["J1200+3400"].shape
+    assert np.isfinite(got["J1200+3400B"]).any()
+    chosen = MSv2Backend(ms, partition_schema=["DATA_DESC_ID", "OBSERVATION_ID"])
+    with pytest.raises(RuntimeError, match="Multiple occurences"):
+        chosen.open()
+
+
+def test_compare_with_two_fields_at_one_time(tmp_path):
+    """The whole comparison (reference, calibration on the fly) on such an
+    MS, as interactive_3c391.py runs it."""
+    T._need()
+    from cubevis.calibration import ApplySpec
+    ms = _two_fields_at_one_time(W.copy_ms(os.path.join(T.SIM, "sim.ms"),
+                                           tmp_path / "two.ms"))
+    tab = os.path.join(T.SIM, "sim.G")
+    W.applycal_keeping_flags(ms, [dict(gaintable=[tab], applymode="calflag")])
+    W.restore_before(ms)
+    cases = [W.Case("all", pols=("RR",)),
+             W.Case("B", field_names=["J1200+3400B"], pols=("RR",))]
+    ref = W.snapshot_reference(ms, cases, str(tmp_path / "ref.npz"))
+    spec = ApplySpec.from_applycal([tab])
+    report = tmp_path / "compare.md"
+    assert W.compare(ms, spec, cases, ref, workdir=str(tmp_path / "scratch"),
+                     report=report), report.read_text()

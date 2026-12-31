@@ -176,6 +176,22 @@ def _raw_view() -> str:
     return _rd._FLAG_VIEW.get()
 
 
+def _open_datatree_quietly(*args, **kwargs):
+    """``xr.open_datatree`` with xarray-ms's notes kept as notes.
+
+    xarray-ms warns, with UserWarning subclasses, when it fills in metadata
+    an MS lacks (an empty STATE or PROCESSOR table, a SOURCE row, a UVW
+    frame).  CASA's ``gencal(caltype='antpos')``, when it finds no offsets,
+    calls ``warnings.simplefilter('error', UserWarning)`` and leaves it so
+    for the rest of the session (casatasks task_gencal.py); every MS opened
+    after that failed (2026-12-31, the 3C391 prepare).  Within the open,
+    xarray-ms's warnings are shown once, never raised."""
+    with warnings.catch_warnings():
+        warnings.filterwarnings("default", category=UserWarning,
+                                module=r"xarray_ms(\..*)?")
+        return xr.open_datatree(*args, **kwargs)
+
+
 class MSv2Backend(XArrayReader):
     """``XArrayReader`` backed by ``xarray-ms`` + ``arcae`` (MSv2 files).
 
@@ -250,7 +266,7 @@ class MSv2Backend(XArrayReader):
                       self._path, self._data_column)
             try:
                 self._has_autos = has_autocorrelations(self._path)
-                self._datatree = xr.open_datatree(
+                self._datatree = _open_datatree_quietly(
                     self._path,
                     engine=_XARRAY_MS_ENGINE,
                     partition_schema=self._partition_schema,

@@ -361,3 +361,17 @@ def test_the_corrected_column_by_either_name():
         b._resolve_vis(xr.Dataset({"VISIBILITY": v}))
     b._data_column = "DATA"
     assert b._resolve_vis(xr.Dataset({"VISIBILITY": v, "CORRECTED_DATA": v * 0})).equals(v)
+
+
+def test_opens_after_gencal_made_warnings_errors():
+    """gencal(caltype='antpos'), finding no offsets, leaves
+    warnings.simplefilter('error', UserWarning) set for the session; the
+    MS must still open, xarray-ms's metadata notes staying notes (the 3C391
+    prepare, 2026-12-31)."""
+    _need()
+    from cubevis.toolbox.visplot.data.msv2_backend import MSv2Backend
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", UserWarning)
+        b = MSv2Backend(os.path.join(SIM, "sim.ms"))
+        b.open()
+        assert b._datatree is not None

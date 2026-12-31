@@ -37,6 +37,7 @@ from __future__ import annotations
 
 import os
 import sys
+import warnings
 from pathlib import Path
 
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
@@ -131,7 +132,12 @@ def _antpos(ms: str, table: str) -> str:
     from casatasks import gencal
     import shutil
     try:
-        gencal(vis=ms, caltable=table, caltype="antpos")
+        # When the lookup finds nothing, gencal turns every UserWarning into
+        # an error for the rest of the session (simplefilter('error') in
+        # task_gencal.py); the reference read then failed on xarray-ms's
+        # metadata notes.  catch_warnings puts the filters back.
+        with warnings.catch_warnings():
+            gencal(vis=ms, caltable=table, caltype="antpos")
         if os.path.isdir(table):
             return "looked up"
     except Exception as exc:                               # noqa: BLE001

@@ -635,6 +635,18 @@ real data from CASA guides, one interactive script per dataset.
   wrong until averaged (one channel of one integration is noise for TW
   Hya); the steps now say to average and to use a DV22 baseline. Round
   1's corrections on DV22&DV23 are a few degrees.
+- First 3C391 run (2026-12-31): every CASA step ran (gencal's lookup
+  found no offsets, so the guide's were used; selfcal1 flagged 1–6 of
+  40–46 solutions per interval at SNR < 3), then the reference read
+  failed: xarray-ms warns (ImputedMetadataWarning, a UserWarning) about
+  the empty STATE table, and gencal, when it finds no offsets, sets
+  `warnings.simplefilter('error', UserWarning)` for the rest of the
+  session (casatasks `task_gencal.py`). Two fixes (zip
+  `calibration-t2_733e46f0.zip`): `MSv2Backend.open` opens inside
+  `catch_warnings` with xarray-ms's UserWarnings shown, never raised
+  (any CASA session that ran such a gencal before visplot hit this);
+  the script's lookup runs in `catch_warnings`. Test
+  `test_opens_after_gencal_made_warnings_errors`.
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

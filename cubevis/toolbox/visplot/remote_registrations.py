@@ -345,6 +345,10 @@ class VisplotRemoteBackend:
         out = self._reader.scans_with_rows(selection)
         return None if out is None else [str(n) for n in out]
 
+    def values_with_rows(self, axis, selection=None):
+        out = self._reader.values_with_rows(axis, selection)
+        return None if out is None else list(out)
+
     def axis_runs(self, selection=None, dim="time"):
         out = self._reader.axis_runs(selection, dim)
         return None if out is None else [[float(a), float(b)] for a, b in out]

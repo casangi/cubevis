@@ -235,9 +235,10 @@ def solution_flags(base_ms: str, scratch_ms: str, chunk: int = CHUNK) -> Solutio
                 if not anyf.any():
                     continue
                 r = rows[anyf]
+                fr = f[anyf]                     # once: not a copy a row
                 tm, a1, a2, _dd = _keys(st, r)
                 for k in range(len(r)):
-                    cand.append((tm[k], s_names[a1[k]], s_names[a2[k]], int(d), f[anyf][k]))
+                    cand.append((tm[k], s_names[a1[k]], s_names[a2[k]], int(d), fr[k]))
     finally:
         st.close()
     if not cand:

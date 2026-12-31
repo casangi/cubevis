@@ -597,6 +597,14 @@ real data from CASA guides, one interactive script per dataset.
   keeps the MS's name `CORRECTED_DATA` where ours renames it to
   `VISIBILITY_CORRECTED`; `MSv2Backend._resolve_vis` now takes either
   (also visplot's calibrated copies when CASA writes CORRECTED_DATA).
+- The second run: round 1 agreed on real data (345,600 samples flagged
+  by their solutions, as applycal flags them); the process was then
+  killed (macOS, likely memory) at round 2's comparison. Each round's
+  comparison now runs in a Python of its own and reports its peak
+  memory; `solution_flags` no longer copies the flagged rows' FLAG once
+  per row (quadratic in the rows with flags); the per-sample view's
+  baseline is the one with the most unflagged rows on the target
+  (round 1's DV22 baseline was flagged throughout).
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

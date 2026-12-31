@@ -472,6 +472,52 @@ def field_names(ms: str) -> list:
         tb.close()
 
 
+def best_baseline(ms: str, field_id: int, antenna: Optional[str] = None) -> Optional[list]:
+    """The baseline (names) with the most unflagged rows on *field_id*,
+    among those with *antenna* when given: a per-sample view worth
+    comparing (not one flagged throughout)."""
+    from casatools import table
+    names = antenna_names(ms)
+    tb = table()
+    tb.open(ms)
+    try:
+        sub = tb.query(f"FIELD_ID=={int(field_id)} && !all(FLAG)",
+                       columns="ANTENNA1,ANTENNA2")
+        try:
+            a1 = np.asarray(sub.getcol("ANTENNA1")) if sub.nrows() else np.zeros(0, int)
+            a2 = np.asarray(sub.getcol("ANTENNA2")) if sub.nrows() else np.zeros(0, int)
+        finally:
+            sub.close()
+    finally:
+        tb.close()
+    keep = a1 != a2
+    if antenna in names:
+        i = names.index(antenna)
+        keep &= (a1 == i) | (a2 == i)
+    if not keep.any():
+        return None
+    pairs, counts = np.unique(np.stack([a1[keep], a2[keep]], axis=1), axis=0,
+                              return_counts=True)
+    a, b = pairs[int(np.argmax(counts))]
+    return [names[int(a)], names[int(b)]]
+
+
+def peak_memory_gb() -> float:
+    """This process's peak resident memory so far (GB)."""
+    import resource
+    r = resource.getrusage(resource.RUSAGE_SELF).ru_maxrss
+    return r / 1e9 if sys.platform == "darwin" else r * 1024 / 1e9
+
+
+def compare_in_subprocess(script: str, d: Path, args: list) -> bool:
+    """Run ``script d --compare args`` in a new Python: a comparison's
+    readers and caches leave with it (2026-12-30: several in one process,
+    after tclean and the rest, ran out of memory on a laptop)."""
+    import subprocess
+    rc = subprocess.run([sys.executable, script, str(d), "--compare", *args]).returncode
+    return rc == 0
+
+
 def save_state(d: Path, **state) -> None:
     (d / "checks").mkdir(parents=True, exist_ok=True)
     (d / "checks" / "prepared.json").write_text(json.dumps(state, indent=1, default=str))

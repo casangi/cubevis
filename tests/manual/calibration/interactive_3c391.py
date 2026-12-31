@@ -276,7 +276,8 @@ def prepare(d: Path, a) -> int:
                                     p["SMS"], W.cases_from(SELFCAL_CASES),
                                     str(d / "checks" / "reference-selfcal.npz")))
     W.save_state(d, **state)
-    ok = compare(d, a)
+    parts = [["--part", "main"]] + ([["--part", "selfcal"]] if a.selfcal else [])
+    ok = all([W.compare_in_subprocess(__file__, d, x) for x in parts])
     print(f"\nPrepared {d}.  Next:  python {Path(__file__).name} {d}")
     return 0 if ok else 1
 
@@ -288,15 +289,24 @@ def compare(d: Path, a=None) -> bool:
         print("Not prepared (no checks/prepared.json).")
         return False
     limit = getattr(a, "scratch_gb", None) or 4.0
-    ok = W.compare(st["ms"], ApplySpec.from_file(st["callib"]), W.cases_from(st["cases"]),
-                   st["reference"], workdir=str(d / "scratch"), limit_gb=limit,
-                   report=d / "checks" / "compare.md")
-    if st.get("selfcal"):
+    part = getattr(a, "part", None)
+    if part is None and st.get("selfcal"):
+        return all([W.compare_in_subprocess(__file__, d, ["--part", x])
+                    for x in ("main", "selfcal")])
+    ok = True
+    if part in (None, "main"):
+        ok = W.compare(st["ms"], ApplySpec.from_file(st["callib"]),
+                       W.cases_from(st["cases"]), st["reference"],
+                       workdir=str(d / "scratch"), limit_gb=limit,
+                       report=d / "checks" / "compare.md")
+        print(f"(peak memory {W.peak_memory_gb():.1f} GB)")
+    if st.get("selfcal") and part in (None, "selfcal"):
         s = st["selfcal"]
         print()
         ok &= W.compare(s["ms"], ApplySpec.from_file(s["callib"]), W.cases_from(s["cases"]),
                         s["reference"], workdir=str(d / "scratch-selfcal"), limit_gb=limit,
                         report=d / "checks" / "compare-selfcal.md")
+        print(f"(peak memory {W.peak_memory_gb():.1f} GB)")
     return ok
 
 
@@ -307,6 +317,8 @@ def _args(ap) -> None:
     ap.add_argument("--niter", type=int, default=500, help="tclean's niter for --selfcal")
     ap.add_argument("--scratch-gb", type=float, default=4.0,
                     help="visplot's limit for a calibrated copy in the comparison")
+    ap.add_argument("--part", choices=("main", "selfcal"),
+                    help="with --compare: only the guide's calibration or its self-calibration")
 
 
 def main(argv=None) -> int:

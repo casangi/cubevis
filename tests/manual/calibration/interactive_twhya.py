@@ -146,14 +146,13 @@ def prepare(d: Path, a) -> int:
         if os.path.exists(p[k]):
             shutil.rmtree(p[k])
     target = W.field_names(p["MS"])[int(FIELD)]
-    ants = W.antenna_names(p["MS"])
-    other = next(x for x in ants if x != REF)
     pols = W.corr_names(p["MS"])
     par = [c for c in pols if c[0] == c[1]] or pols[:1]
 
     def cases_for(ms):
+        # a baseline with REF that has data on the target in this MS
         return [dict(name=f"{target}", field_names=[target], pols=par,
-                     baseline=[REF, other] if REF in ants else None)]
+                     baseline=W.best_baseline(ms, int(FIELD), REF))]
 
     rounds = []
     # round 1
@@ -191,7 +190,9 @@ def prepare(d: Path, a) -> int:
                          dict(field=FIELD, gaintable=[p["P3"], p["AP"]], interp="linear"),
                          None, d, 4, cases_for))
     W.save_state(d, rounds=rounds)
-    ok = compare(d, a)
+    # each round's comparison in a Python of its own (memory)
+    ok = all([W.compare_in_subprocess(__file__, d, ["--round", str(i)])
+              for i in range(1, len(rounds) + 1)])
     print(f"\nPrepared {d}.  Next:  python {Path(__file__).name} {d}")
     return 0 if ok else 1
 
@@ -202,19 +203,27 @@ def compare(d: Path, a=None) -> bool:
     if not st:
         print("Not prepared (no checks/prepared.json).")
         return False
+    only = getattr(a, "round", None)
+    if only is None and len(st["rounds"]) > 1:
+        return all([W.compare_in_subprocess(__file__, d, ["--round", str(i)])
+                    for i in range(1, len(st["rounds"]) + 1)])
     ok = True
     for i, r in enumerate(st["rounds"], 1):
+        if only is not None and i != only:
+            continue
         print(f"\nRound {i}: {os.path.basename(r['ms'])}")
         ok &= W.compare(r["ms"], ApplySpec.from_file(r["callib"]), W.cases_from(r["cases"]),
                         r["reference"], workdir=str(d / f"scratch-{i}"),
                         limit_gb=getattr(a, "scratch_gb", None) or 4.0,
                         report=d / "checks" / f"compare-{i}.md")
+        print(f"(peak memory {W.peak_memory_gb():.1f} GB)")
     return ok
 
 
 def _args(ap) -> None:
     ap.add_argument("--ms", help="the guide's twhya_calibrated.ms (copied)")
     ap.add_argument("--niter", type=int, default=1000, help="tclean's niter in each round")
+    ap.add_argument("--round", type=int, help="with --compare: only this round")
     ap.add_argument("--field", default=FIELD, help="the target's field (the guide's: 5)")
     ap.add_argument("--refant", default=REF, help="the reference antenna (the guide's: DV22)")
     ap.add_argument("--scratch-gb", type=float, default=4.0,

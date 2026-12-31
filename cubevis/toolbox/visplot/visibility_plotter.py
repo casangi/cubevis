@@ -11219,72 +11219,59 @@ if (!r.ok) {
             self._hover(_time_labels_col, "time_labels"),
             self._hover(self._save_prefs_btn, "save_prefs_app"),
             self._save_prefs_row,
-            width       = _SIDEBAR_WIDTH_COL,
-            visible     = True,
-            sizing_mode = "stretch_height",
-            css_classes = ["cv-sidebar"],
-            styles      = {
-                "background":    "#1e1e2e",
-                "padding":       "8px",
-                "border-right":  "1px solid #45475a",
-                "overflow-y":    "auto",
-                # sizing_mode="stretch_height" above (2026-09, third
-                # attempt at this, verified in an actual headless
-                # browser this time -- see _build_layout()'s matching
-                # comment on plot_area/body/root for the full story,
-                # including why the previous attempt -- forcing height
-                # via an add_init_script setting inline styles directly
-                # -- was a real, reported regression: Bokeh's own layout
-                # engine continuously reasserts its own computed inline
-                # styles on any layout pass, silently undoing a one-time
-                # external override on the very next resize or DOM
-                # change). Matches plot_area's own sizing_mode="stretch_
-                # both" so both fill body's real height and their
-                # bottoms align, each still scrolling independently via
-                # its own overflow-y here.
-            },
         ]
-        # Every section keeps its own height (2026-10-08).  Bokeh's
-        # layout stylesheet caps each child of a column at
-        # ``max-height: 100%``; in a sidebar that scrolls, a section
-        # taller than the window (the Flagging panel, or an open gear
-        # tab) was cut to the window's height and the next section drawn
-        # over the rest of it -- seen on a laptop as the gear tabs on top
-        # of the export controls.  The sidebar scrolls instead.
-        for child in self._sidebar_col.children:
-            child.styles = {**dict(child.styles or {}), "max-height": "none"}
+        flag_kids = ([self._flags.build_widgets(self._pipe["flag"], self._ids["flag"],
+                                                section=None,
+                                                width=_SIDEBAR_WIDTH,
+                                                stylesheet=self._dark,
+                                                hover=self._hover, strip=True)]
+                     if self._enable_flagging else [])
+        # What a flag box reaches, the reason and Undo: under the plots
+        # (_build_layout), seen while flagging whether or not the Flag
+        # drawer is open.
+        self._flag_strip = self._flags.strip if self._enable_flagging else None
+        # Revision 2 (Darrell, 2026-12-10): the strip shows only while
+        # flagging (a Flag / Unflag tool chosen, or the Flag drawer open) or
+        # while pinned with its 📌 (flagging.strip), recovering the room
+        # under the plots the rest of the time.
+        self._flag_strip_pin = None
+        if self._flag_strip is not None:
+            self._flag_strip_pin = _add_strip_pin(
+                self._flag_strip, uid=self._hotkey_scope_id, stylesheets=[dark],
+                hover=lambda w: self._hover(w, "flag_strip_pin"))
+            _watch_flag_tools([pn.figure.toolbar for pn in self._all_panels],
+                              self._hotkey_scope_id)
 
+        # Whether a drawer is open at startup: the app preference
+        # sidebar_open (issue 6) opens the Data drawer, pinned, so the
+        # window starts as the sidebar used to.
+        _start_open = bool(self._prefs.get("app", "sidebar_open"))
+        self._drawer_start = "data" if _start_open else None
+        self._drawer_pinned = _start_open
 
-        # ---- Collapse toggle button --------------------------------------- #
-        toggle_btn = Button(
-            label       = "⟨",
-            button_type = "default",
-            width       = 36,
-            styles      = {"font-size": "14px", "padding": "0 4px"},
-        )
-        # Store on self so _build_plot_area can patch side_container /
-        # over_container into the args after they are created.
-        self._sidebar_toggle_js = CustomJS(
-            args={
-                "sidebar": self._sidebar_col,
-                "btn":     toggle_btn,
-                "side_container": None,   # patched in _build_plot_area
-                "over_container": None,   # patched in _build_plot_area
-            },
-            code="""
-const collapsing = sidebar.visible;
-sidebar.visible  = !collapsing;
-btn.label        = collapsing ? '⟩' : '⟨';
-// sizing_mode="stretch_width" on figures and containers handles the
-// reflow automatically — no explicit width manipulation needed.
-""",
-        )
-        toggle_btn.js_on_click(self._sidebar_toggle_js)
-        # Whether the sidebar starts open: the app preference sidebar_open
-        # (issue 6).  Closed, it is as the toggle leaves it.
-        if not self._prefs.get("app", "sidebar_open"):
-            self._sidebar_col.visible = False
-            toggle_btn.label = "⟩"
+        # The drawers, their header and the rail are the window's (M0b2,
+        # 2026-12-16; cubevis.toolbox.window.drawers.Drawers); what each
+        # drawer holds, the titles and the drawer open at start are
+        # visplot's.
+        _contents = {"data": data_kids, "view": view_kids}
+        if flag_kids:
+            _contents["flag"] = flag_kids
+        frame = _Drawers(_contents, _DRAWER_TITLES,
+                         start=self._drawer_start, pinned=self._drawer_pinned,
+                         uid=self._hotkey_scope_id, width=_SIDEBAR_WIDTH,
+                         column_width=_SIDEBAR_WIDTH_COL, stylesheet=dark,
+                         title_color=_SECTION_DARK, hover=self._hover)
+        self._drawer_frame = frame
+        self._drawers = frame.drawers
+        self._drawer_title = frame.title
+        self._section_divs.append(self._drawer_title)
+        self._drawer_pin = frame.pin
+        self._drawer_close = frame.close
+        self._sidebar_col = frame.column
+        self._rail_btns = frame.rail_buttons
+        self._rail = frame.rail
+        toggle_btn = self._rail
+        self._sidebar_toggle_js = None
 
         # ---- Each panel's gear column (issue #50, 2026-12-07) ---------------
         #

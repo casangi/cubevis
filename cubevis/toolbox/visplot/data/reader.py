@@ -40,11 +40,14 @@ from dataclasses import dataclass
 import collections
 import dataclasses
 import os
+import sys
 import threading
+import time
 import uuid
 import weakref
 from typing import Optional, Union
 
+from matplotlib.pyplot import axis
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -1206,6 +1209,12 @@ def _compute_axis_values(
             return (uvdist_m / wavelength).assign_attrs(
                 {"long_name": "UV Distance", "units": "λ"}
             )
+        case Axis.U_LAMBDA | Axis.V_LAMBDA:
+            i = 0 if axis == Axis.U_LAMBDA else 1
+            comp = ds["UVW"].sel(uvw_index=i).drop_vars("uvw_index")
+            return (comp * ds["frequency"] / 299_792_458.0).assign_attrs(
+                {"long_name": axis.label, "units": "λ"}
+            )
         case Axis.AZIMUTH | Axis.ELEVATION | Axis.HOUR_ANGLE | Axis.PARALLACTIC_ANGLE:
             # Observational geometry: requires POINTING subtable.
             # Stub — implementation deferred until POINTING integration.
@@ -1507,21 +1516,61 @@ cache entirely (every call re-reads, exactly as before this feature)."""
 #   0.44 GB frame) and the cache keeps OTHER frames alive during it; a quarter
 #   of RAM on a 4 GB machine made a combined test run swap and fail a timing
 #   test that passes alone.
-# * otherwise: a quarter of memory, but no more than half of what is free
-#   when the cache is made (what else the machine is doing), up to 16 GiB.
+# * otherwise: 40 % of memory (a quarter until 2026-12-13), but no more than
+#   half of what is free when the cache is made (what else the machine is
+#   doing), up to 32 GiB (16 until 2026-12-13).
 # * a large host with much free -- a compute node, the usual remote kernel's
 #   host, not a shared interactive one: 40 % of what is free, up to 64 GiB.
 #   What is free tells the two apart better than any setting would.
+#
+# With the floor below (2026-12-13) -- free memory can be measured and the
+# floor is not turned off -- the default is half of memory, up to 48 GiB,
+# with no cap from what is free at start-up.  That cap read macOS badly:
+# on Darrell's 24 GB Mac it saw 7.9 GiB "free", gave the cache 4.0 GiB, and
+# the two 2.2 GiB frames of the ngVLA-shaped benchmark MS evicted each
+# other (a 25 % zoom took 8.8 s instead of 3.2 s), while the server then
+# grew to 9 GiB without free memory ever reaching the floor.  The floor
+# watches the whole session, not one moment at start-up; the budget is
+# the most the cache may hold, not what it holds whatever happens.  Without
+# the floor the rules above stand.
+_FRAME_CACHE_FRACTION_FLOOR = 0.50     # of physical memory, with the floor on
+_FRAME_CACHE_MAX_FLOOR = 48 << 30
 _FRAME_CACHE_FRACTION = 0.10           # small machines
 _FRAME_CACHE_SMALL_HOST = 12 << 30
-_FRAME_CACHE_FRACTION_LARGE = 0.25     # of physical memory
+_FRAME_CACHE_FRACTION_LARGE = 0.40     # of physical memory
 _FRAME_CACHE_FREE_SHARE = 0.5          # at most this share of what is free
-_FRAME_CACHE_MAX_DEFAULT = 16 << 30
+_FRAME_CACHE_MAX_DEFAULT = 32 << 30
 _FRAME_CACHE_NODE_FREE = 48 << 30      # this much free: a compute node
 _FRAME_CACHE_NODE_SHARE = 0.4
 _FRAME_CACHE_NODE_MAX = 64 << 30
 _FRAME_CACHE_MIN_BYTES = 256 << 20
 _FRAME_CACHE_FALLBACK = 512 << 20
+
+# A budget set with $CUBEVIS_VISPLOT_FRAME_CACHE_MB (or frame_cache_mb=) is
+# held to this share of physical memory, with a warning (2026-12-13).  A
+# cache past physical memory can only live in swap or compressed memory:
+# on macOS, once both are full, the whole system stops (all but Finder,
+# Darrell's run of the suite in one process); on Linux without swap the
+# kernel kills the process.  A value ending in "!" is taken as given.
+_FRAME_CACHE_SET_MAX_FRACTION = 0.85
+
+MEMORY_FLOOR_ENV = "CUBEVIS_VISPLOT_MEMORY_FLOOR_MB"
+"""Free memory (MiB) the frame cache leaves to everything else.  Below it
+the cache gives back frames, least recently used first, and caches no new
+ones until memory is free again.  ``0`` turns this off.  Default: 15 % of
+physical memory, at least 2 GiB, at most a quarter of memory."""
+
+# The floor (2026-12-13).  The budget alone does not protect the machine:
+# a read peaks at ~4x its frame, a grid may take the cache 25 % past its
+# size, and in a local session the browser, Jupyter and CASA share the
+# memory.  So the cache yields: whenever a frame is about to be read or
+# cached it looks at what is free now and, below the floor, gives back
+# frames (which frees memory only for frames no panel still holds) and
+# stores no new one.
+_MEMORY_FLOOR_FRACTION = 0.15
+_MEMORY_FLOOR_MIN = 2 << 30
+_MEMORY_FLOOR_MAX_FRACTION = 0.25
+_FREE_MEMORY_TTL = 1.0                 # seconds a reading of free memory is reused
 
 GRID_OVERFLOW_ENV = "CUBEVIS_VISPLOT_GRID_OVERFLOW"
 """How far, in percent of the frame cache's size, the rows a grid holds in
@@ -1569,39 +1618,131 @@ def _physical_memory_bytes() -> Optional[int]:
 
 
 def _default_frame_cache_bytes() -> int:
-    """The cache budget: ``$CUBEVIS_VISPLOT_FRAME_CACHE_MB`` if set, else by
-    the host (see the constants above): a tenth of memory under 12 GiB; a
-    quarter, at most half of what is free and 16 GiB, above; 40 % of what is
-    free, up to 64 GiB, on a host with 48 GiB or more free.  Never under
-    256 MiB; 512 MiB when the memory size is unknown."""
+    """The cache budget: ``$CUBEVIS_VISPLOT_FRAME_CACHE_MB`` if set (held to
+    85 % of physical memory unless it ends in ``!``), else by the host (see
+    the constants above): a tenth of memory under 12 GiB; above, half of
+    memory up to 48 GiB when the memory floor is on, else 40 %, at most
+    half of what is free and 32 GiB; on a host with 48 GiB or more free,
+    at least 40 % of what is free, up to 64 GiB.  Never under 256 MiB;
+    512 MiB when the memory size is unknown."""
     env = os.environ.get(FRAME_CACHE_ENV)
     if env is not None and env.strip():
-        try:
-            return max(0, int(float(env) * (1 << 20)))
-        except ValueError:
-            log.warning("%s=%r is not a number; using the default budget",
-                        FRAME_CACHE_ENV, env)
-    b, why = _frame_cache_budget(_physical_memory_bytes(), _available_memory_bytes())
+        b = _set_frame_cache_bytes(env, FRAME_CACHE_ENV)
+        if b is not None:
+            return b
+    b, why = _frame_cache_budget(_physical_memory_bytes(), _available_memory_bytes(),
+                                 floor_on=_floor_active())
     log.info("visplot frame cache: %.1f GiB (%s; %s=<MiB> to set it)",
              b / 2 ** 30, why, FRAME_CACHE_ENV)
     return b
 
 
-def _frame_cache_budget(phys: Optional[int], avail: Optional[int]) -> tuple:
+def _floor_active() -> bool:
+    """Whether the memory floor will protect this process: a floor is set
+    (not 0) and free memory can be measured here."""
+    return _memory_floor_bytes() > 0 and _free_memory_now() is not None
+
+
+def _set_frame_cache_bytes(value, source: str, phys: Optional[int] = None) -> Optional[int]:
+    """A budget the user set (MiB, a number or a string; ``"N!"`` is taken
+    as given), in bytes and held to ``_FRAME_CACHE_SET_MAX_FRACTION`` of
+    physical memory; ``None`` if it is not a number.  *source* names where
+    it came from, for the messages."""
+    text = str(value).strip()
+    forced = text.endswith("!")
+    if forced:
+        text = text[:-1].strip()
+    try:
+        b = max(0, int(float(text) * (1 << 20)))
+    except ValueError:
+        log.warning("%s=%r is not a number; using the default budget", source, value)
+        return None
+    if forced or b == 0:
+        return b
+    phys = _physical_memory_bytes() if phys is None else phys
+    if phys:
+        cap = int(_FRAME_CACHE_SET_MAX_FRACTION * phys)
+        if b > cap:
+            log.warning("visplot frame cache: %s=%s MiB is more than %.0f %% of the %.0f GiB "
+                        "of memory; using %.0f MiB (a cache past memory lives in swap: the "
+                        "system may stop).  End the value with '!' to use it anyway.",
+                        source, text, 100 * _FRAME_CACHE_SET_MAX_FRACTION, phys / 2 ** 30,
+                        cap / 2 ** 20)
+            return cap
+    return b
+
+
+def _memory_floor_bytes(phys: Optional[int] = None) -> int:
+    """Free memory the cache leaves alone (``MEMORY_FLOOR_ENV`` if set; 0
+    turns the floor off), in bytes; 0 when the memory size is unknown."""
+    env = (os.environ.get(MEMORY_FLOOR_ENV) or "").strip()
+    if env:
+        try:
+            return max(0, int(float(env) * (1 << 20)))
+        except ValueError:
+            log.warning("%s=%r is not a number of MiB; using the default", MEMORY_FLOOR_ENV, env)
+    phys = _physical_memory_bytes() if phys is None else phys
+    if not phys:
+        return 0
+    return int(min(max(_MEMORY_FLOOR_FRACTION * phys, _MEMORY_FLOOR_MIN),
+                   _MEMORY_FLOOR_MAX_FRACTION * phys))
+
+
+def _free_memory_now() -> Optional[int]:
+    """What the system could give a process now, or ``None`` if it cannot
+    be told (unlike ``_available_memory_bytes``, no guess from the memory
+    size: the floor needs a measurement or nothing).  Linux
+    ``MemAvailable``; else psutil; else, on macOS, ``kern.memorystatus_level``
+    (the percentage of memory available, as ``memory_pressure`` reports it)."""
+    try:
+        with open("/proc/meminfo") as f:
+            for line in f:
+                if line.startswith("MemAvailable:"):
+                    return int(line.split()[1]) * 1024
+    except OSError:
+        pass
+    try:
+        import psutil
+        return int(psutil.virtual_memory().available)
+    except Exception:
+        pass
+    if sys.platform == "darwin":
+        try:
+            import subprocess
+            pct = int(subprocess.check_output(["sysctl", "-n", "kern.memorystatus_level"],
+                                              timeout=2))
+            phys = _physical_memory_bytes()
+            if phys and 0 <= pct <= 100:
+                return phys * pct // 100
+        except Exception:
+            pass
+    return None
+
+
+def _frame_cache_budget(phys: Optional[int], avail: Optional[int],
+                        floor_on: bool = False) -> tuple:
     """``(bytes, reason)`` for a host with *phys* bytes of memory, *avail*
-    of them free now (either may be ``None``: unknown)."""
+    of them free now (either may be ``None``: unknown); *floor_on*: the
+    memory floor will protect the process (``_floor_active``)."""
     g = 2 ** 30
     if not phys:
         return _FRAME_CACHE_FALLBACK, "memory size unknown"
+    node = avail is not None and avail >= _FRAME_CACHE_NODE_FREE
+    node_b = min(_FRAME_CACHE_NODE_MAX, _FRAME_CACHE_NODE_SHARE * avail) if node else 0
     if phys < _FRAME_CACHE_SMALL_HOST:
         b = _FRAME_CACHE_FRACTION * phys
         why = f"a tenth of {phys / g:.0f} GiB"
-    elif avail is not None and avail >= _FRAME_CACHE_NODE_FREE:
-        b = min(_FRAME_CACHE_NODE_MAX, _FRAME_CACHE_NODE_SHARE * avail)
+    elif floor_on:
+        b = min(_FRAME_CACHE_MAX_FLOOR, _FRAME_CACHE_FRACTION_FLOOR * phys)
+        why = f"half of {phys / g:.0f} GiB; frames are given back if free memory runs low"
+        if node_b > b:
+            b, why = node_b, f"40 % of the {avail / g:.0f} GiB free on a large host"
+    elif node:
+        b = node_b
         why = f"40 % of the {avail / g:.0f} GiB free on a large host"
     else:
         b = min(_FRAME_CACHE_MAX_DEFAULT, _FRAME_CACHE_FRACTION_LARGE * phys)
-        why = f"a quarter of {phys / g:.0f} GiB"
+        why = f"40 % of {phys / g:.0f} GiB"
         if avail is not None and _FRAME_CACHE_FREE_SHARE * avail < b:
             b = _FRAME_CACHE_FREE_SHARE * avail
             why = f"half of the {avail / g:.1f} GiB free"
@@ -1811,6 +1952,91 @@ def _Axis_Z_SCORE():
 #: applied to the cached rows (flag view, scatter averaging).
 _NOT_IN_RAW_KEY = ("flag_view", "avg_time", "avg_chan", "averaging")
 
+#: Selection fields no frame depends on: freshness tokens compared
+#: separately (``_FrameCache.get``), and ``uv_mirror``, applied to the
+#: frames at render time (uvcoverage slice 2).
+_NOT_IN_FINGERPRINT = ("cache_generation", "pending_version", "uv_mirror")
+
+
+# Phase timing for the "visplot timing: Plot handled" line (2026-12-13):
+# the backends add how long the parts of a scatter render took, in the
+# thread doing the render; the plotter collects them around each panel's
+# update.  Off (no list) unless a collector started it in this thread.
+_PHASES = threading.local()
+
+
+def phases_start() -> None:
+    _PHASES.items = []
+
+
+def phases_add(name: str, seconds: float) -> None:
+    items = getattr(_PHASES, "items", None)
+    if items is not None:
+        items.append((name, seconds))
+
+
+def phases_take() -> list:
+    items = getattr(_PHASES, "items", None)
+    _PHASES.items = None
+    return items or []
+
+
+RASTER_CACHE_ENV = "CUBEVIS_VISPLOT_RASTER_CACHE_MB"
+"""MiB of raster results kept per data set (default 256; 0: none)."""
+_RASTER_CACHE_DEFAULT_MB = 256
+
+
+def _raster_cache_limit() -> int:
+    env = (os.environ.get(RASTER_CACHE_ENV) or "").strip()
+    try:
+        mb = float(env) if env else _RASTER_CACHE_DEFAULT_MB
+    except ValueError:
+        mb = _RASTER_CACHE_DEFAULT_MB
+    return max(0, int(mb * (1 << 20)))
+
+
+def _columns_without(df: "pd.DataFrame", drop) -> "pd.DataFrame":
+    """*df* without the columns in *drop*, sharing the other columns'
+    data (``DataFrame.drop`` may copy them); a fresh 0..n-1 index."""
+    cols = [c for c in df.columns if c not in drop]
+    out = pd.DataFrame({c: df[c] for c in cols}, copy=False)   # keeps each column's dtype
+    if not isinstance(out.index, pd.RangeIndex) or out.index.start != 0 or out.index.step != 1:
+        out.reset_index(drop=True, inplace=True)
+    out.attrs.update(df.attrs)
+    return out
+
+
+def _rows_without(df: "pd.DataFrame", rows: np.ndarray, drop) -> "pd.DataFrame":
+    """Rows *rows* (positions) of *df*, without the columns in *drop*; a
+    fresh 0..n-1 index; each column's dtype kept."""
+    out = {}
+    for c in df.columns:
+        if c in drop:
+            continue
+        col = df[c]
+        if isinstance(col.dtype, np.dtype):
+            out[c] = np.take(col.to_numpy(copy=False), rows)
+        else:                                   # categorical, string, ...
+            out[c] = col.array.take(rows)
+    res = pd.DataFrame(out, copy=False)
+    res.attrs.update(df.attrs)
+    return res
+
+
+def _log_frame_read(xaxis, built: dict, seconds: float, hits: int) -> None:
+    """One INFO line per read of scatter frames (2026-12-13): with the
+    redraw lines it tells a re-read from a slow redraw.  *hits*: frames of
+    the same request found in the cache."""
+    try:
+        nbytes = sum(_frame_nbytes(df) for df in built.values())
+        rows = sum(len(df) for df in built.values())
+        ys = ", ".join(f"{getattr(a, 'name', a)} {p}" for a, p in built)
+    except Exception:
+        return
+    log.info("visplot timing: read %d scatter frame(s) vs %s (%s; %.0f MiB, %d rows) in %.2f s%s",
+             len(built), getattr(xaxis, "name", xaxis), ys, nbytes / 2 ** 20, rows, seconds,
+             f"; {hits} from the cache" if hits else "")
+
 
 def _selection_fingerprint(selection) -> Optional[tuple]:
     """Hashable identity of everything in *selection* that decides which rows
@@ -1821,7 +2047,7 @@ def _selection_fingerprint(selection) -> Optional[tuple]:
         if dataclasses.is_dataclass(selection):
             fp = tuple((f.name, _freeze(getattr(selection, f.name)))
                        for f in dataclasses.fields(selection)
-                       if f.name not in ("cache_generation", "pending_version"))
+                       if f.name not in _NOT_IN_FINGERPRINT)
         else:
             fp = _freeze(selection)
         hash(fp)
@@ -1891,8 +2117,15 @@ class _FrameCache:
     across a get-or-build.
     """
 
-    def __init__(self, max_bytes: int, overflow: Optional[float] = None) -> None:
+    def __init__(self, max_bytes: int, overflow: Optional[float] = None,
+                 floor: Optional[int] = None, free_memory=None) -> None:
         self.max_bytes = int(max_bytes)
+        #: free memory the cache leaves to everything else (``MEMORY_FLOOR_ENV``;
+        #: 0: no floor) and how free memory is measured (tests pass their own)
+        self.floor = _memory_floor_bytes() if floor is None else max(0, int(floor))
+        self._free_memory = _free_memory_now if free_memory is None else free_memory
+        self._free_seen = (None, -1e9)          # (bytes, monotonic time) of the last reading
+        self._under_floor = False               # logged once per episode
         #: how far past ``max_bytes`` reserved memory may take the cache
         #: (a share of ``max_bytes``; ``GRID_OVERFLOW_ENV``)
         self.overflow = _grid_overflow_share() if overflow is None else max(0.0, float(overflow))
@@ -1908,6 +2141,9 @@ class _FrameCache:
         self.hits = 0
         self.misses = 0
         self.evictions = 0
+        #: frames given back, and frames not cached, because memory was low
+        self.floor_evictions = 0
+        self.floor_skips = 0
 
     def get(self, key, generation: int) -> Optional[pd.DataFrame]:
         with self.lock:
@@ -1990,10 +2226,66 @@ class _FrameCache:
                      "%.0f MiB (%s)", old_bytes / 2**20, budget / 2**20, why)
             self.evictions += 1
 
+    # -- the floor: free memory the cache leaves alone (2026-12-13) ---------
+    def _free_now(self, fresh: bool = False) -> Optional[int]:
+        """Free memory, re-measured at most every ``_FREE_MEMORY_TTL``
+        seconds unless *fresh*."""
+        b, t = self._free_seen
+        now = time.monotonic()
+        if fresh or b is None or now - t > _FREE_MEMORY_TTL:
+            try:
+                b = self._free_memory()
+            except Exception:
+                b = None
+            self._free_seen = (b, now)
+        return b
+
+    def relieve(self) -> int:
+        """If free memory is under the floor, give back frames, least
+        recently used first, until what they held covers the shortfall (or
+        none is left).  Returns the shortfall in bytes (0: memory is fine,
+        or cannot be measured, or there is no floor).  Called before a
+        frame is read and before one is cached."""
+        if self.floor <= 0:
+            return 0
+        with self.lock:
+            free = self._free_now(fresh=True)
+            if free is None or free >= self.floor:
+                if self._under_floor and free is not None:
+                    log.info("visplot frame cache: %.1f GiB free again; caching resumes",
+                             free / 2 ** 30)
+                self._under_floor = False
+                return 0
+            short = self.floor - free
+            given = 0
+            while given < short and self._d:
+                _k, (_g, nb, _f) = self._d.popitem(last=False)
+                self.bytes -= nb
+                given += nb
+                self.evictions += 1
+                self.floor_evictions += 1
+            if not self._under_floor:
+                log.warning("visplot frame cache: memory is low (%.1f GiB free, %.1f GiB kept "
+                            "free); gave back %.0f MiB of frames and caches no more until "
+                            "memory is free again (%s=<MiB> sets what is kept free; 0: off)",
+                            free / 2 ** 30, self.floor / 2 ** 30, given / 2 ** 20,
+                            MEMORY_FLOOR_ENV)
+                self._under_floor = True
+            # Frames given back free memory when garbage collected, if no
+            # panel still holds them: take the estimate, not a new reading
+            # that has not caught up yet.
+            self._free_seen = (free + given, time.monotonic())
+            return short
+
     def put(self, key, generation: int, frame: pd.DataFrame) -> bool:
         with self.lock:
             self._drop(key)
             nbytes = _frame_nbytes(frame)
+            if self.max_bytes > 0 and nbytes <= self.max_bytes and self.relieve() > 0:
+                # Memory is low: this frame is not kept (it is freed once
+                # its panel lets it go) -- the next redraw re-reads it.
+                self.floor_skips += 1
+                return False
             if self.max_bytes > 0 and self.max_bytes >= nbytes > self.frame_budget():
                 log.info("visplot frame cache: a %.0f MiB frame is not cached while a "
                          "grid holds %.0f MiB of rows in the cache", nbytes / 2**20,
@@ -2072,7 +2364,9 @@ class _FrameCache:
                     "max_bytes": self.max_bytes, "reserved_bytes": sum(self._reserved.values()),
                     "frame_budget": self.frame_budget(), "overflow": self.overflow,
                     "hits": self.hits,
-                    "misses": self.misses, "evictions": self.evictions}
+                    "misses": self.misses, "evictions": self.evictions,
+                    "floor": self.floor, "floor_evictions": self.floor_evictions,
+                    "floor_skips": self.floor_skips}
 
 
 _GLOBAL_FRAME_CACHE: Optional[_FrameCache] = None
@@ -3004,6 +3298,140 @@ class XArrayReader(abc.ABC):
         cache[key] = out
         return out
 
+    def _values_by_baseline_with_rows(self, axis, selection=None):
+        """Return iteration-axis values with finite UVW rows, grouped by baseline.
+
+        The queried axis and antenna/baseline filters are cleared. All other
+        selection filters remain active.
+
+        Returns:
+            A tuple containing:
+                found: mapping of (antenna1, antenna2) to available values
+                n_parts: number of partitions inspected
+                seen_valid: whether at least one usable partition was found
+                unavailable: whether a partition lacked required data
+                malformed: whether coordinate and data shapes were inconsistent
+
+            The result is cached independently of antenna/baseline selections.
+        """
+        import dataclasses
+        if axis not in ("field", "scan", "spw"):
+            raise ValueError(f"Unsupported iteration axis: {axis!r}")
+        sel = selection if selection is not None else SelectionSpec()
+        coord_name = {
+            "field": "field_name",
+            "scan": "scan_name",
+        }.get(axis)
+        cache_key = repr((
+            axis,
+            sel.field_names if axis != "field" else None,
+            sel.scan if axis != "scan" else None,
+            sel.spw if axis != "spw" else None,
+            sel.time_range,
+            getattr(sel, "uv_range", None),
+            getattr(sel, "autocorr", None),
+        ))
+        cache = self.__dict__.setdefault("_values_with_rows_cache", {})
+        if cache_key in cache:
+            return cache[cache_key]
+        # Clear the queried axis and antenna/baseline filters so that
+        # availability can be reused for different baseline selections.
+        base_sel = dataclasses.replace(
+            sel,
+            field_names=None if axis == "field" else sel.field_names,
+            scan=None if axis == "scan" else sel.scan,
+            spw=None if axis == "spw" else sel.spw,
+            antenna_names=None,
+            baselines=None,
+        )
+        found = {}
+        n_parts = 0
+        seen_valid = False
+        unavailable = False
+        malformed = False
+        for raw_ds in self._iter_visibility_partitions(base_sel):
+            n_parts += 1
+            if "UVW" not in raw_ds.data_vars:
+                unavailable = True
+                continue
+            if axis == "spw":
+                ident, _kind = self._partition_spw_ident(raw_ds)
+                if ident is None:
+                    unavailable = True
+                    continue
+            else:
+                if coord_name not in raw_ds.coords:
+                    unavailable = True
+                    continue
+            sub = self._apply_selection(raw_ds, base_sel)
+            if axis != "spw" and coord_name not in sub.coords:
+                unavailable = True
+                continue
+            seen_valid = True
+            if sub.sizes.get("time", 0) == 0:
+                continue
+            uvw = sub["UVW"]
+            first = (
+                uvw.isel(uvw_label=0)
+                if "uvw_label" in uvw.dims
+                else uvw
+            )
+            # Identify the baseline dimension and reduce any remaining
+            # dimensions other than baseline and time.
+            bdim = next(
+                (dim for dim in first.dims if dim != "time"),
+                None,
+            )
+            if (
+                bdim is None
+                or "baseline_antenna1_name" not in sub.coords
+                or "baseline_antenna2_name" not in sub.coords
+            ):
+                malformed = True
+                break
+            other_dims = [
+                dim for dim in first.dims
+                if dim not in (bdim, "time")
+            ]
+            finite = np.isfinite(first)
+            if other_dims:
+                finite = finite.any(dim=other_dims)
+            present = np.asarray(
+                finite.transpose(bdim, "time").compute().values,
+                dtype=bool,
+            )
+            a1 = np.asarray(
+                sub.coords["baseline_antenna1_name"].values
+            ).astype(str)
+            a2 = np.asarray(
+                sub.coords["baseline_antenna2_name"].values
+            ).astype(str)
+            if axis == "spw":
+                names = np.full(
+                    present.shape[1],
+                    ident,
+                    dtype=object,
+                )
+            else:
+                names = np.asarray(
+                    sub.coords[coord_name].values
+                ).astype(str)
+            if (
+                present.shape[0] != len(a1)
+                or len(a1) != len(a2)
+                or present.shape[1] != len(names)
+            ):
+                malformed = True
+                break
+            for i, (ant1, ant2) in enumerate(zip(a1, a2)):
+                values = names[present[i]]
+                if len(values):
+                    pair = (ant1, ant2)
+                    found.setdefault(pair, set()).update(values.tolist())
+        result = (found, n_parts, seen_valid, unavailable, malformed)
+        cache[cache_key] = result
+        return result
+
     def scans_with_rows(self, selection=None) -> Optional[list]:
         """``["7", "9", ...]``: the names of the scans with at least one
         row in what *selection* picks by field, spectral window, time
@@ -3015,46 +3443,130 @@ class XArrayReader(abc.ABC):
         between Plots, and it never hides a scan that has data.
 
         A row is as in ``baselines_with_rows`` (finite UVW; flags do not
-        matter, so a fully flagged scan counts).  Cached per field / SPW /
-        time range / UV range / autocorrelations, so stepping through the
-        scans asks nothing new.  Names in scan order (numerically where
+        matter, so a fully flagged scan counts).  Uses the shared
+        ``_values_with_rows_cache`` from ``values_with_rows``, which stores
+        available values per baseline and selection, so stepping through
+        the scans asks nothing new.  Names in scan order (numerically where
         they are numbers).  ``[]`` when no partition matches the selection
-        (nothing has data); ``None`` when it cannot be told (no UVW or no
-        ``scan_name``), meaning "do not narrow".
+        (nothing has data); ``None`` when availability cannot be determined
+        (no usable partition with the required UVW and ``scan_name``),
+        meaning "do not narrow".
+        """
+        found, n_parts, seen_valid, unavailable, malformed = (
+            self._values_by_baseline_with_rows("scan", selection)
+        )
+        # Preserve the existing behavior: partitions missing scan_name
+        # or UVW are skipped if another usable partition is available.
+        if malformed or not seen_valid:
+            return [] if n_parts == 0 else None
+        scans = set()
+        for available in found.values():
+            scans.update(available)
+        return sorted(scans, key=_scan_sort_key)
+
+    def values_with_rows(self, axis, selection=None):
+        """Return iteration-axis values that have at least one visibility row
+        within the supplied selection.
+
+        The filter for the axis being queried is cleared, while all other
+        selection filters remain active.
+
+        For field and scan, presence is cached per baseline. This allows
+        subsequent queries with different baseline selections to reuse
+        the same partition pass.
+
+        Returns:
+            A list of available values.
+            [] if the selection was checked and no values have rows.
+            None if availability cannot be determined.
         """
         import dataclasses
         sel = selection if selection is not None else SelectionSpec()
-        key = repr((sel.field_names, sel.spw, sel.time_range,
-                    getattr(sel, "uv_range", None), getattr(sel, "autocorr", None)))
-        cache = self.__dict__.setdefault("_scan_rows_cache", {})
-        if key in cache:
-            return cache[key]
-        sel = dataclasses.replace(sel, scan=None, antenna_names=None, baselines=None)
-        found: set = set()
-        seen = False
-        n_parts = 0
-        for ds in self._iter_visibility_partitions(sel):
-            n_parts += 1
-            if "UVW" not in ds.data_vars or "scan_name" not in ds.coords:
-                continue
-            sub = self._apply_selection(ds, sel)
-            seen = True
-            if sub.sizes.get("time", 0) == 0:
-                continue
-            uvw = sub["UVW"]
-            first = uvw.isel(uvw_label=0) if "uvw_label" in uvw.dims else uvw
-            other = [d for d in first.dims if d != "time"]
-            ok = np.isfinite(first)
-            present = np.asarray((ok.any(other) if other else ok).values, bool)
-            names = np.asarray(sub.coords["scan_name"].values).astype(str)
-            if names.shape != present.shape:        # scan_name not on time alone
-                seen = False
-                break
-            found.update(np.unique(names[present]).tolist())
-        out = (sorted(found, key=_scan_sort_key) if seen
-               else [] if n_parts == 0 else None)
-        cache[key] = out
-        return out
+        # --------------------------------------------------------------
+        # Field and scan: cache the values that have rows per baseline.
+        # This avoids rereading every partition when the grid iterates
+        # over baselines and queries the inner field or scan axis.
+        # --------------------------------------------------------------
+        if axis in ("field", "scan"):
+            (
+                result,
+                _,
+                seen_valid,
+                unavailable,
+                malformed,
+            ) = self._values_by_baseline_with_rows(axis, selection)
+            # Preserve the existing behavior: availability is unknown if
+            # any partition lacks the required coordinate or UVW data.
+            if unavailable or malformed or not seen_valid:
+                return None
+            # Apply the baseline/antenna filters to the cached mapping.
+            selected_baselines = (
+                set(tuple(pair) for pair in sel.baselines)
+                if sel.baselines is not None
+                else None
+            )
+            selected_antennas = (
+                set(str(name) for name in sel.antenna_names)
+                if sel.antenna_names is not None
+                else None
+            )
+            values = set()
+            for (ant1, ant2), available in result.items():
+                if selected_baselines is not None:
+                    if (ant1, ant2) not in selected_baselines:
+                        continue
+                elif selected_antennas is not None:
+                    if (
+                        ant1 not in selected_antennas
+                        and ant2 not in selected_antennas
+                    ):
+                        continue
+                values.update(available)
+            out = list(values)
+            if axis == "scan":
+                out.sort(key=_scan_sort_key)
+            else:
+                # Preserve the existing field ordering for now.
+                out.sort()
+            return out
+        # --------------------------------------------------------------
+        # SPW: it is a partition property rather than a dimension.
+        # Cache the answer for the same selection.
+        # --------------------------------------------------------------
+        if axis == "spw":
+            (
+                result,
+                _,
+                seen_valid,
+                unavailable,
+                malformed,
+            ) = XArrayReader._values_by_baseline_with_rows(self, axis, selection)
+            if unavailable or malformed or not seen_valid:
+                return None
+            selected_baselines = (
+                set(tuple(pair) for pair in sel.baselines)
+                if sel.baselines is not None
+                else None
+            )
+            selected_antennas = (
+                set(str(name) for name in sel.antenna_names)
+                if sel.antenna_names is not None
+                else None
+            )
+            values = set()
+            for (ant1, ant2), available in result.items():
+                if selected_baselines is not None:
+                    if (ant1, ant2) not in selected_baselines:
+                        continue
+                elif selected_antennas is not None:
+                    if (
+                        ant1 not in selected_antennas
+                        and ant2 not in selected_antennas
+                    ):
+                        continue
+                values.update(available)
+            return list(values)
+        raise ValueError(f"Unsupported iteration axis: {axis!r}")
 
     def scatter_time_step(self, selection=None) -> Optional[float]:
         """How far apart a scatter's samples are along X = Time, for
@@ -3211,7 +3723,10 @@ class XArrayReader(abc.ABC):
         from ..flag_commit import commit
         from ..flag_model import FlagDelta
         objs = [d if isinstance(d, FlagDelta) else FlagDelta.from_dict(d) for d in deltas]
-        report = commit(self, objs, **options)
+        try:
+            report = commit(self, objs, **options)
+        finally:
+            self._forget_rasters()          # disk flags may have changed, even on failure
         self.set_pending_flags([], int(options.get("version", 0) or 0))
         return report
 
@@ -3223,7 +3738,10 @@ class XArrayReader(abc.ABC):
     def restore_flag_backup(self, backup_path: str) -> dict:
         """MSv4: undo a commit from its side-file backup."""
         from ..flag_commit import restore_backup
-        return restore_backup(self, backup_path)
+        try:
+            return restore_backup(self, backup_path)
+        finally:
+            self._forget_rasters()
 
     def evaluate_flag_request(self, request: dict) -> dict:
         """Resolve a box/filter flag request; see ``flag_engine.evaluate_request``."""
@@ -3486,6 +4004,85 @@ class XArrayReader(abc.ABC):
             return set(all_pairs)
         return (pairs(sel) & all_pairs) <= pairs(base)
 
+    # -- raster results (2026-12-13) ----------------------------------------
+    # A raster's result is a small grid (at most ``max_cells`` float64
+    # cells), but computing it reads the selection from the data.  Without
+    # this every view change re-read it: returning to radplot on the
+    # ngVLA-shaped benchmark MS (22 791 baselines) took 11 s of Python,
+    # ~8 s of it the Baseline x Time raster, though its scatter frames were
+    # cached.  Kept per backend, least recently used first, within
+    # ``RASTER_CACHE_ENV`` MiB.  Valid for one data generation (Reload), one
+    # pending-flag state (``SelectionSpec.pending_version``, which the flag
+    # controls bump with every change of the pending flags or the proposal)
+    # and one on-disk flag state (``_cv_disk_epoch``, bumped by a commit or
+    # a restore here).
+    def query_raster_cached(self, y_dim, x_dim, quantity, selection,
+                            polarization=None, max_cells: int = 2_000_000):
+        """``query_raster``, keeping results; same arguments and result.
+        The flag view must already be set (``flag_view``), as for
+        ``query_raster``; it is part of the selection and so of the key."""
+        limit = _raster_cache_limit()
+        keysel = selection
+        if (dataclasses.is_dataclass(selection) and hasattr(selection, "baseline_combine")
+                and (Axis.BASELINE in (y_dim, x_dim)
+                     or {y_dim, x_dim} == {Axis.ANTENNA1, Axis.ANTENNA2})):
+            # How a cell combines several baselines cannot matter when each
+            # cell is one baseline, and a preset that sets it ("max" for the
+            # all-baseline waterfall) leaves it set: without this, returning
+            # from waterfall-all to radplot missed (found on the ngVLA MS).
+            keysel = dataclasses.replace(
+                selection, baseline_combine=type(selection)().baseline_combine)
+        fp = _selection_fingerprint(keysel) if limit > 0 else None
+        sel_ver = int(getattr(selection, "pending_version", 0) or 0)
+        if fp is None or sel_ver != int(getattr(self, "_cv_pending_version", 0) or 0):
+            # not hashable, or the pending state installed here is not the
+            # one this selection was built for: compute, keep nothing
+            return self.query_raster(y_dim=y_dim, x_dim=x_dim, quantity=quantity,
+                                     selection=selection, polarization=polarization,
+                                     max_cells=max_cells)
+        key = (str(y_dim), str(x_dim), str(quantity), polarization, int(max_cells), fp,
+               int(getattr(selection, "cache_generation", 0) or 0), sel_ver,
+               getattr(self, "_cv_disk_epoch", 0))
+        lock = self.__dict__.setdefault("_cv_raster_lock", threading.Lock())
+        with lock:
+            cache = self.__dict__.setdefault("_cv_raster_cache", collections.OrderedDict())
+            hit = cache.get(key)
+            if hit is not None:
+                cache.move_to_end(key)
+        what = f"{getattr(y_dim, 'name', y_dim)} x {getattr(x_dim, 'name', x_dim)}"
+        if hit is not None:
+            agg, xr_, yr_, dec, _nb = hit
+            log.info("visplot timing: raster %s (%s %s) from the cache",
+                     what, getattr(quantity, "name", quantity), polarization or "")
+            return agg.copy(), xr_, yr_, dec
+        t0 = time.perf_counter()
+        agg, xr_, yr_, dec = self.query_raster(y_dim=y_dim, x_dim=x_dim, quantity=quantity,
+                                               selection=selection, polarization=polarization,
+                                               max_cells=max_cells)
+        log.info("visplot timing: read raster %s (%s %s) in %.2f s", what,
+                 getattr(quantity, "name", quantity), polarization or "",
+                 time.perf_counter() - t0)
+        try:
+            nb = int(agg.nbytes) + sum(int(c.nbytes) for c in agg.coords.values())
+        except Exception:
+            return agg, xr_, yr_, dec
+        if nb <= limit:
+            with lock:
+                cache[key] = (agg.copy(), xr_, yr_, dec, nb)
+                total = sum(v[4] for v in cache.values())
+                while total > limit and cache:
+                    _k, v = cache.popitem(last=False)
+                    total -= v[4]
+        return agg, xr_, yr_, dec
+
+    def _forget_rasters(self) -> None:
+        """On-disk flags changed: no kept raster is valid any more."""
+        self._cv_disk_epoch = getattr(self, "_cv_disk_epoch", 0) + 1
+        cache = self.__dict__.get("_cv_raster_cache")
+        if cache is not None:
+            with self.__dict__.setdefault("_cv_raster_lock", threading.Lock()):
+                cache.clear()
+
     def _frame_cache_obj(self) -> "_FrameCache":
         """The process-wide cache (see ``_global_frame_cache``)."""
         return _global_frame_cache()
@@ -3501,13 +4098,18 @@ class XArrayReader(abc.ABC):
             weakref.finalize(self, _drop_backend_frames, token)
         return token
 
-    def set_frame_cache_limit_mb(self, mb: float) -> None:
+    def set_frame_cache_limit_mb(self, mb) -> None:
         """Set the (process-wide) frame cache budget in MiB.  ``0`` disables
         it (and frees what it holds); lowering it evicts down to the new
-        limit.  Applies to every backend in this process."""
+        limit.  Applies to every backend in this process.  Held to 85 % of
+        this host's memory unless given as a string ending in ``!``
+        (``"40000!"``); a value that is not a number changes nothing."""
+        b = _set_frame_cache_bytes(mb, "frame_cache_mb")
+        if b is None:
+            return
         cache = self._frame_cache_obj()
         with cache.lock:
-            cache.max_bytes = max(0, int(float(mb) * (1 << 20)))
+            cache.max_bytes = b
             if cache.max_bytes == 0:
                 cache.clear()
             while cache.bytes > cache.max_bytes and cache._d:
@@ -3579,9 +4181,16 @@ class XArrayReader(abc.ABC):
         """
         cache = self._frame_cache_obj()
         sel_fp = _selection_fingerprint(selection)
+        # uv coverage at window level (uvcoverage slice 2): one row per
+        # integration, baseline and window, read from UVW and the flags;
+        # cached per flag state like the frames below, never as raw
+        # per-sample frames (see data._uv_coverage).
+        from ._uv_coverage import window_mode
+        uvwin = window_mode(xaxis, [k[0] for k in yaxes], selection)
+        build = self._uv_window_frames if uvwin else self._query_columns_raw
         if cache.max_bytes <= 0 or sel_fp is None:
-            return self._query_columns_raw(xaxis, yaxes, selection)
-        if not getattr(self, "_cv_raw_unsupported", False):
+            return build(xaxis, yaxes, selection)
+        if not uvwin and not getattr(self, "_cv_raw_unsupported", False):
             raw = self._query_columns_cached_raw(xaxis, yaxes, selection, cache, sel_fp)
             if raw is not None:
                 return raw
@@ -3589,7 +4198,7 @@ class XArrayReader(abc.ABC):
                int(getattr(selection, "pending_version", 0) or 0))
         token = self._frame_token()
         def key_of(k):
-            return (token, xaxis, k[0], k[1], sel_fp)
+            return (token, xaxis, k[0], k[1], sel_fp, "uvwin" if uvwin else "")
         out: dict = {}
         with cache.lock:
             missing = []
@@ -3602,7 +4211,10 @@ class XArrayReader(abc.ABC):
                 else:
                     out[k] = frame
             if missing:
-                built = self._query_columns_raw(xaxis, missing, selection)
+                cache.relieve()                 # room for the read's peak, if memory is low
+                t_read = time.perf_counter()
+                built = build(xaxis, missing, selection)
+                _log_frame_read(xaxis, built, time.perf_counter() - t_read, len(out))
                 for k, df in built.items():
                     ext = _frame_extent(df)
                     if ext is not None:
@@ -3610,6 +4222,81 @@ class XArrayReader(abc.ABC):
                     cache.put(key_of(k), gen, df)
                     out[k] = df
         return {k: out[k].copy(deep=False) for k in yaxes if k in out}
+
+    def _uv_window_frames(self, xaxis, yaxes, selection) -> dict:
+        """Scatter frames of a uv plot at window level (uvcoverage slice
+        2): one row per integration, baseline and spectral window, at the
+        mean frequency of the window's selected channels, drawn when any
+        of its channels is drawn in the current flag view.  Reads UVW and
+        the flags only.  Same return contract as ``_query_columns_raw``
+        (plus ``avg_n``, the channels drawn behind each point).  See
+        ``data._uv_coverage``."""
+        from ._uv_coverage import (window_values, window_frequency, window_time,
+                                   time_bins, bin_mean, bin_sum)
+        from ..flag_engine import _bdim, _canon
+        self._require_open()
+        bdim = _bdim(self)
+        canon = _canon(self)
+        # Time averaging (slice 3): each partition's integrations go into
+        # time windows; a row is then one window x baseline.
+        avg_t = window_time(selection)
+        parts: dict = {k: [] for k in yaxes}
+        for raw_ds in self._iter_visibility_partitions(selection):
+            ds = self._apply_selection(raw_ds, selection)
+            if any(ds.sizes.get(d, 0) == 0 for d in canon[:3]):
+                continue
+            pols = ([str(p) for p in ds.coords["polarization"].values]
+                    if "polarization" in ds.coords else [])
+            keys = [k for k in yaxes if k[1] in pols]
+            if not keys:
+                continue
+            scan_lookup = self._scan_lookup_for_partition(raw_ds)
+            hidden = np.asarray(self._flag_mask(ds).transpose(*canon).values, dtype=bool)
+            xv = window_values(self, ds, xaxis, bdim)
+            fmean = window_frequency(ds)
+            times = np.asarray(ds.coords["time"].values)
+            bids = np.asarray(ds.coords[bdim].values)
+            spw_ident, _kind = self._partition_spw_ident(ds)
+            tidx = self._scan_time_index(scan_lookup, ds)
+            tidx = None if tidx is None else np.asarray(tidx.values)
+            if avg_t != "off":
+                bins = time_bins(ds, avg_t)
+                nb = int(bins.max()) + 1 if bins.size else 0
+                xv = bin_mean(xv, bins, nb)
+                # The window's first integration carries its scan and
+                # field (a window never spans two scans).
+                first = np.full(nb, len(times), np.int64)
+                np.minimum.at(first, bins, np.arange(len(times)))
+                times = bin_mean(times.astype(np.float64)[:, None], bins, nb)[:, 0]
+                if tidx is not None:
+                    tidx = tidx[first]
+            yv_of = {}
+            for axis, pol in keys:
+                if axis not in yv_of:
+                    yv_of[axis] = window_values(self, ds, axis, bdim)
+                    if avg_t != "off":
+                        yv_of[axis] = bin_mean(yv_of[axis], bins, nb)
+                yv = yv_of[axis]
+                n_drawn = (~hidden[..., pols.index(pol)]).sum(axis=2)
+                if avg_t != "off":
+                    n_drawn = bin_sum(n_drawn, bins, nb)
+                with np.errstate(invalid="ignore"):
+                    ok = (n_drawn > 0) & np.isfinite(xv) & np.isfinite(yv)
+                ti, bi = np.nonzero(ok)
+                df = pd.DataFrame({
+                    "x": xv[ok], "y": yv[ok],
+                    "time": times[ti], "baseline_id": bids[bi],
+                    "frequency": np.full(len(ti), fmean),
+                    "avg_n": n_drawn[ok].astype(np.int64),
+                }, copy=False)
+                for name, cat in self._identity_categoricals(
+                        scan_lookup, None if tidx is None else tidx[ti], bids[bi],
+                        spw_ident=spw_ident, pol=pol, n=len(df)).items():
+                    df[name] = cat
+                parts[(axis, pol)].append(df)
+        return {k: (pd.concat(v, ignore_index=True) if v
+                    else pd.DataFrame({"x": [], "y": []}))
+                for k, v in parts.items()}
 
     def _raw_frames(self, xaxis, yaxes, selection, cache=None) -> Optional[dict]:
         """``{(y_axis, pol): raw frame}`` for *yaxes* -- every valid sample
@@ -3667,8 +4354,11 @@ class XArrayReader(abc.ABC):
                     raw[k] = df
                 missing = [k for k in missing if k not in raw]
             if missing:
+                cache.relieve()                 # room for the read's peak, if memory is low
+                t_read = time.perf_counter()
                 with _FlagViewContext("none"):
                     built = self._query_columns_raw(xaxis, missing, selection)
+                _log_frame_read(xaxis, built, time.perf_counter() - t_read, len(raw))
                 if getattr(self, "_cv_raw_unsupported", False):
                     return None
                 for k, df in built.items():
@@ -3751,9 +4441,26 @@ class XArrayReader(abc.ABC):
                 continue
             df = raw[k]
             if len(df) and "__disk_flag" in df.columns:
-                keep = frame_keep_mask(self, df, k[1], view)
-                df = df.loc[keep].drop(columns=[c for c in RAW_HELPER_COLUMNS if c in df.columns])
-                df.reset_index(drop=True, inplace=True)
+                _t_m = time.perf_counter()
+                keep = np.asarray(frame_keep_mask(self, df, k[1], view), dtype=bool)
+                phases_add("flag mask", time.perf_counter() - _t_m)
+                _t_c = time.perf_counter()
+                if keep.all():
+                    # Nothing hidden in this view -- the usual case before
+                    # any flagging: the cached columns as they are, not a
+                    # copy of every row (2026-12-13; on the ngVLA-shaped
+                    # benchmark MS the copy was 2 x 2.2 GiB and seconds per
+                    # Plot).  Readers of a frame never change it in place
+                    # (cached frames are handed out as shallow copies too).
+                    df = _columns_without(df, RAW_HELPER_COLUMNS)
+                else:
+                    # Only the columns kept, by position (2026-12-13): the
+                    # boolean .loc copied the helper columns too and then
+                    # dropped them.  On 20 M synthetic rows 0.62 -> 0.20 s;
+                    # on the ngVLA-shaped benchmark MS (a 24 GB Mac) the
+                    # Plot's "frames" went 4.27 -> 3.47 s.
+                    df = _rows_without(df, np.flatnonzero(keep), RAW_HELPER_COLUMNS)
+                phases_add("flag copy", time.perf_counter() - _t_c)
             else:
                 df = df.drop(columns=[c for c in RAW_HELPER_COLUMNS if c in df.columns])
             if k[0] == _Axis_Z_SCORE():
@@ -3777,29 +4484,37 @@ class XArrayReader(abc.ABC):
         or flags the samples themselves.
         """
         from ._scatter_average import (scatter_average_of, averages, aligned,
-                                       group_rows, average_frame)
+                                       group_rows, average_frame, needs_complex)
         from ..flag_engine import frame_keep_mask
         spec = scatter_average_of(selection)
         if spec is None or not averages(key[0]):
             return None
         pol = key[1]
-        need = [key, (Axis.REAL, pol), (Axis.IMAGINARY, pol)]
+        # The uv-plane positions average their own values (uvcoverage,
+        # 2026-12): no Real / Imaginary frames, so no VISIBILITY read.
+        cplx = needs_complex(key[0])
+        need = [key, (Axis.REAL, pol), (Axis.IMAGINARY, pol)] if cplx else [key]
         raw = self._raw_frames(xaxis, need, selection, cache=cache)
         if raw is None or any(k not in raw for k in need):
             return None
-        base, rr, ri = raw[key], raw[need[1]], raw[need[2]]
+        base = raw[key]
         if len(base) == 0 or "__disk_flag" not in base.columns:
             return None          # nothing to average: the caller draws the rows
-        if not (aligned(base, rr) and aligned(base, ri)):
-            log.warning("scatter averaging: the frames of %s do not line up; "
-                        "drawing samples instead", pol)
-            return None
+        if cplx:
+            rr, ri = raw[need[1]], raw[need[2]]
+            if not (aligned(base, rr) and aligned(base, ri)):
+                log.warning("scatter averaging: the frames of %s do not line up; "
+                            "drawing samples instead", pol)
+                return None
         keep = frame_keep_mask(self, base, pol, view)
         rows = np.flatnonzero(keep)
         sub = base.iloc[rows]
         codes = group_rows(sub, spec)
-        avg = average_frame(key[0], sub, rr["y"].to_numpy(np.float64)[rows],
-                            ri["y"].to_numpy(np.float64)[rows], codes, spec)
+        if cplx:
+            avg = average_frame(key[0], sub, rr["y"].to_numpy(np.float64)[rows],
+                                ri["y"].to_numpy(np.float64)[rows], codes, spec)
+        else:
+            avg = average_frame(key[0], sub, None, None, codes, spec)
         return avg, rows, codes
 
     # ------------------------------------------------------------------ #

@@ -5,7 +5,7 @@
 **Status:** Phase 0 (architecture foundations) complete; **pre-preview** stage in progress
 with internal team members (since August 2026), exercising the current build toward the
 single **preview** release specified in `visibility_plotter_preview.md`.  
-**Last updated:** 2026-08-31
+**Last updated:** 2026-12-12 (HRS demo readiness block added; the rest of this document was last revised 2026-08-31)
 
 > **Release staging.** There is one external release, **preview**, specified by
 > `visibility_plotter_preview.md`. **Pre-preview** is not a separate release with its
@@ -17,6 +17,73 @@ single **preview** release specified in `visibility_plotter_preview.md`.
 > requirements for `preview` (e.g. Duo-mode iteration, Phase 2.5 below) are folded into
 > `visibility_plotter_preview.md`'s scope as they're identified, same as any other item
 > in that document.
+
+> **HRS demo readiness (end of January / early February 2027).** What must be
+> true before visplot is shown to its first user, the ngVLA HRS. The UI
+> freezes after the demo, and later changes come from HRS feedback. This
+> block is a checklist, not the plan: the order, sizes and reasons are in
+> `devel/notes/drs/review/open_issue_sequencing_2026-12-07.md` (written
+> before #50 was refocused and #55 opened), and the
+> details live in the GitHub issues. Each session that closes an item
+> ticks it here.
+>
+> *To decide:*
+>
+> - [ ] Demo date, and who attends.
+> - [ ] Local or remote kernel. If any part runs remotely, the #47 items
+>   below are required; if not, they are still worth doing but no longer
+>   block the demo.
+> - [ ] Demo data: the VLBA TL016B subset (4C39.25), TW Hya, or both. Real
+>   HRS data if any is available by then.
+>
+> *Must be done:*
+>
+> - [x] **#50 plot panel refactor** (refocused from the first UI refactor
+>   onto the plot panels). Done.
+> - [x] **#48** (Plot button loses raster zoom; could cause wrong flags).
+>   Fixed.
+> - [x] **#49 open another MS** ("Open MS…"). Done, before #55 started.
+> - [ ] **#55 second UI layout refactor** merged. Implemented on
+>   `55-second-ui-refactor`; review pending. Check in the review that the
+>   layout leaves a visible place for controls built later: more step axes
+>   (#28, #30) and channel and scan-intent selection (#31, #29). A
+>   disabled or hidden placeholder is enough.
+> - [ ] **#47 remote kernel, "never die silently"**: RK-3 and RK-4
+>   together, then RK-6, then RK-5.
+> - [ ] **#45, measure step only**: run iclean and visplot on TW Hya with
+>   `CUBEVIS_DEBUG=1` (and through a remote kernel, if the demo uses
+>   one) and record the "event loop blocked" times. Any handler that
+>   blocks for seconds on the demo data is a demo risk.
+> - [ ] **#19** closed (already on `main` as `0611d912`).
+>
+> *Status to confirm (follow-ups from `debug-0003`, not on the sequencing
+> list):*
+>
+> - [ ] Raster cell widths: a lone channel or integration is drawn as wide
+>   as the gap to its neighbour. Wrong pixels, not just inconvenient.
+> - [ ] Scan stepping skips empty scans.
+>
+> *Demo build and rehearsal:*
+>
+> - [ ] Build pinned to a tag or commit, with the cubevisjs bundles rebuilt
+>   for Bokeh 3.6 .. 3.10. A cubevis release on the kernel side if the
+>   kernel fingerprint changed.
+> - [ ] Dry run end to end on the demo machine, with the demo data, using
+>   the presets that will be shown (waterfall, All-BL, phase RMS, Ant×Ant,
+>   UV coverage) and one flag → commit → verify cycle on a copy of the MS.
+> - [ ] Fallback: headless PNGs of the same views, made beforehand
+>   (`visplot(..., headless=True)`), in case the live session fails.
+> - [ ] Benchmark the demo views on the demo data and machine with
+>   `tests/manual/visplot/run_bench.py` (live GUI in headless Chromium,
+>   time from click to quiet page; also records the #45 event-loop
+>   stalls). Cases matching what will be shown; keep the `summary.txt`
+>   of the run before the demo. A view that takes long enough to stall
+>   the demo is a must-fix or a view to leave out.
+>
+> *Not for the demo* (after the demo, by the sequencing note): #31/#29
+> implementation, the #47 concurrency and speed work,
+> #28/#30/#32 (until HRS asks), #46 Colab, #23 calplot, and `config=`
+> save/load (P-12, a preview-release item).
 
 ---
 
@@ -700,8 +767,8 @@ the same rows in `FlagDB`.
 - Quantity (color): AMPLITUDE, PHASE, REAL, IMAGINARY (working); FLAG_FRACTION (planned); WEIGHT (planned)
 
 **Scatter:**
-- X: TIME, UVDIST, UVDIST_LAMBDA, FREQUENCY, CHANNEL, U, V (working — CHANNEL and UVDIST_LAMBDA added to GUI this session); W, BASELINE, ANTENNA1 (planned)
-- Y (per layer): AMPLITUDE, PHASE, REAL, IMAGINARY, U, V (working — U/V added this session; unmasked by flags: UV-coverage shows sampling coverage); WEIGHT (planned)
+- X: TIME, UVDIST, UVDIST_LAMBDA, FREQUENCY, CHANNEL, U, V, U_LAMBDA, V_LAMBDA (working — CHANNEL and UVDIST_LAMBDA added to GUI this session; U/V in wavelengths added for uvcoverage, 2026-12); W, BASELINE, ANTENNA1 (planned)
+- Y (per layer): AMPLITUDE, PHASE, REAL, IMAGINARY, U, V, U_LAMBDA, V_LAMBDA (working, both backends since uvcoverage slice 1, 2026-12; masked by flags like every quantity — the earlier "unmasked" rule held only on the uncached path, see `devel/notes/drs/visplot/uvcoverage_slice1.md`); WEIGHT (planned)
 
 ### 4.4 Averaging
 
@@ -1531,7 +1598,7 @@ has already been pulled forward — see Phase 2.5.*
 | X-1 | **CASR-385** SPFLG-style **grid mode**: paginated N×M grid of panels sharing the same axes, iterating through a selection value (antenna, SPW, field, scan) per cell. Each cell is a real interactive `VisibilityRaster`/`VisibilityScatter` instance (own `ColumnDataSource`s, comm registrations, flag tools) — not a static image. Object pool sized to the page, not the full iteration count; page turns re-select via existing `update_axes()` path, never rebuild. Depends on A-10 (`_PanelSlot` list, ✅ done) and P-4a (autohide, ✅ done). Grid/iteration layout is a sibling value on the same `layout_rbg` control as duo mode — switching between duo and iteration mid-session is supported by construction. Default/cap grid dimensions (proposed 3×3/6×6) should be set from E-4 benchmark numbers, not guessed. Key design decisions already settled: real interactive panels per cell; bounded grid size; paginate not scroll; uniform axes/mode per grid by default (data model supports heterogeneous, UI does not expose it in phase 1); object count sized to page; cross-cell pan/zoom sync gated by toggle; cross-cell crosshair position sync (reuses Bokeh native linked-crosshair, cheaper than the raster↔scatter crosshair link in duo mode). **Open questions:** exact default/max dimensions; compound "Iterate by" (single axis vs. antenna+SPW simultaneously); cross-cell flagging propagation; pan/zoom per-axis granularity; concurrent-backend-query burst mitigation; N-panel swap-trigger UI (coordinate dropdown vs. spatial button grid). Full detail in `visplot-development-handoff.md`. See X-6 for why GUI heterogeneous/independent configuration does **not** extend into this mode's larger N (different cursor-sync mechanism, uniform-kind-only), and X-7 for the headless/PNG counterpart, which is not subject to grid's paginated/bounded constraints. | `visibility_plotter.py`, `visibility_raster.py`, `visibility_scatter.py` |
 | X-2 | **CASR-385** `Axis.PHASE_RMS`: phase RMS vs time or frequency as a scatter y-axis quantity; backend computes `std(angle(visibility))` across the baseline axis per time/channel cell; same Phase 4 bucket as `CLOSURE_PHASE` | `axes.py`, `msv2_backend.py`, `msv4_backend.py` |
 | X-3 | **CASR-385** User-specified colors in color-by-metadata mode: color picker widget per category value (SPW, antenna, baseline); supplements the automatic categorical palette in S-1 | `visibility_plotter.py`, `visibility_scatter.py` |
-| X-4 | **CASR-385** Performance benchmarks: explicit test cases at ngVLA scale (200+ antennas, 8000 channels, 1-second integrations, 10 SPWs) and ALMA/VLA scale (50+ antennas, 1000 channels); used to validate Datashader pipeline and `is_decimated` gate | `tests/` |
+| X-4 | **CASR-385** Performance benchmarks: explicit test cases at ngVLA scale (200+ antennas, 8000 channels, 1-second integrations, 10 SPWs) and ALMA/VLA scale (50+ antennas, 1000 channels); used to validate Datashader pipeline and `is_decimated` gate Synthetic ngVLA-shaped data (214 antennas, scaled windows/channels/times): `tests/manual/visplot/make_ngvla_ms.py`; timed in the live GUI with `run_bench.py` (2026-12-13). | `tests/` |
 | X-5 | **CASR-385** Elevate `RemoteReductionContext` from stub to working implementation: serialise `ReductionOperation`, dispatch to remote worker (Dask or HTTP), return real `Future`; required for ngVLA TB-scale datasets where data cannot be local | `remote_reduction_context.py` |
 | X-6 | GUI independent/heterogeneous multi-panel mode (per-panel `kind=`, independent axis config, semantic cursor-sync — the N>2 generalization of today's duo/split, distinct from grid mode) capped at **2×2 by default** — see §3.1d for the three constraints (live-object cost, per-move semantic cursor-sync cost, sidebar/config-UI scalability) and why they don't resolve on the same schedule. **Open questions:** whether 3×3 is supportable, pending E-4-style benchmark numbers for cursor-sync specifically (not just build/query cost) and a design answer for presenting N full per-panel config sections in the sidebar without repeating the scroll-clamp issue `kind_switch` already hit at N=1 extra section. No work scheduled beyond capturing the boundary; revisit once E-4 numbers exist. | `visibility_plotter.py` |
 | X-7 | Headless/PNG grid output: architecturally unbounded (no cursor-sync cost, no shadow/complementary-kind objects, no sidebar — see §3.1d), bounded only by ordinary batch-job wall-clock/memory. Extends `kind=` to a nested per-cell form (`kind=[["raster","scatter"],[...]]`, one row-major list per grid row) for heterogeneous cells, with `rows`/`cols` inferred from the nested shape when `kind=` is given that way and required (as today) only when `kind=` is a plain scalar. Natural fit for headless ahead of GUI grid mode, which stays uniform-kind through phase 1 (X-1) for UI-effort reasons that don't apply to a UI-less batch path. Per-cell axis config (`raster_y`/`scatter_x`/etc., not just `kind`) beyond phase 1 is a known follow-on, not yet designed. Not yet implemented. | `visibility_plotter.py`, `png_export.py` |

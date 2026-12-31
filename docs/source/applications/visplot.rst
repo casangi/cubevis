@@ -323,6 +323,25 @@ channels (the scatter panel's *Averaging*), or use a raster, whose size
 does not grow with the data.  ``off`` or no value means no limit.  (``CUBEVIS_VISPLOT_FRAME_CACHE_MB`` is a
 different setting: how much read data is kept for redrawing.)
 
+That frame cache keeps the samples read for a scatter, so that redrawing,
+zooming and flagging do not read them again.  Its size is chosen from the
+machine's memory (half of it on a machine of 12 GiB or more, up to
+48 GiB; the choice is logged), or set
+with ``CUBEVIS_VISPLOT_FRAME_CACHE_MB=<MB>``.  A size set above 85 % of
+memory is lowered to that, with a warning, since a cache larger than
+memory lives in swap and a system whose swap fills stops; a value ending
+in ``!`` is used as given.  Whatever its size, the cache leaves free
+memory alone: when less than ``CUBEVIS_VISPLOT_MEMORY_FLOOR_MB`` is free
+(by default 15 % of memory, at least 2 GiB), it gives back what it holds,
+oldest first, and keeps nothing new until memory is free again (redraws
+then read again, which is slower but leaves the machine usable).  ``0``
+turns this off.
+
+Raster results are kept too (a few MB each, up to 256 MB per data set,
+``CUBEVIS_VISPLOT_RASTER_CACHE_MB``; ``0`` keeps none), so going back to a
+view does not read its raster again.  Reload, a flag change and a commit
+make them read afresh.
+
 The Grid layout holds the rows of its selection in memory, counted in that
 frame cache: while it holds them, the cache may run past its size by a
 quarter, no more (``CUBEVIS_VISPLOT_GRID_OVERFLOW=<percent>`` changes the

@@ -131,9 +131,11 @@ class LocalVisibilityReader:
         polarization: Optional[str] = None,
         max_cells: int = 2_000_000,
     ) -> tuple[xr.DataArray, tuple[float, float], tuple[float, float], bool]:
-        """Delegate to ``backend.query_raster`` (in the selection's flag view)."""
+        """Delegate to ``backend.query_raster`` (in the selection's flag view),
+        through the backend's raster cache where it has one (2026-12-13)."""
+        query = getattr(self._backend, "query_raster_cached", None) or self._backend.query_raster
         with self._backend.flag_view(getattr(selection, "flag_view", None)):
-            return self._backend.query_raster(
+            return query(
                 y_dim=y_dim,
                 x_dim=x_dim,
                 quantity=quantity,
@@ -293,6 +295,9 @@ class LocalVisibilityReader:
 
     def scans_with_rows(self, selection=None):
         return self._backend.scans_with_rows(selection)
+
+    def values_with_rows(self, axis, selection=None):
+        return self._backend.values_with_rows(axis, selection)
 
     def axis_runs(self, selection=None, dim="time"):
         return self._backend.axis_runs(selection, dim)

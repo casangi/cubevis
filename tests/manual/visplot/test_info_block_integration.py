@@ -40,8 +40,12 @@ pytestmark = pytest.mark.skipif(not MS, reason="set MS=<path>.ms to run")
 def plotter():
     warnings.filterwarnings("ignore")
     from cubevis.toolbox.visplot import VisibilityPlotter
-    return VisibilityPlotter(ms=MS, backend="auto", field="3c279",
-                             correlation="XX,YY", layout="side")
+    # Closed at the end of the module, so its data and cache go with it
+    # (2026-12-11: left open, they stayed for the rest of the run).
+    vp = VisibilityPlotter(ms=MS, backend="auto", field="3c279",
+                           correlation="XX,YY", layout="side")
+    yield vp
+    vp.close()
 
 
 @pytest.fixture(scope="module")
@@ -263,7 +267,9 @@ def test_root_body_plot_area_and_sidebar_use_stretch_both_sizing(plotter):
     # true bottom of the window every time, with zero page-level scroll.
     root = plotter._app_context.ui
     body = root.children[2]
-    plot_area = body.children[1]
+    # issue #55: the body row is rail, drawer, plot area, grid area
+    assert body.children[0] is plotter._rail and body.children[1] is plotter._sidebar_col
+    plot_area = body.children[2]
     assert root.sizing_mode == "stretch_both"
     assert body.sizing_mode == "stretch_both"
     assert plot_area.sizing_mode == "stretch_both"
@@ -273,7 +279,15 @@ def test_root_body_plot_area_and_sidebar_use_stretch_both_sizing(plotter):
     # No leftover raw CSS fight with Bokeh's own layout management --
     # not a height/flex override, and not the abandoned CSS-class-based
     # DOM search mechanism.
-    assert "height" not in plotter._sidebar_col.styles
+    # issue #55: a floating (unpinned) drawer is absolute, over the plots,
+    # and takes the body row's full height -- out of Bokeh's layout, so
+    # nothing reasserts it; pinned, it is back in the row with no height.
+    from cubevis.toolbox.visplot.visibility_plotter import _DRAWER_FLOAT_STYLES
+    side = plotter._sidebar_col.styles
+    if side.get("position") == "absolute":
+        assert side.get("height") == _DRAWER_FLOAT_STYLES["height"]
+    else:
+        assert "height" not in side
     assert "height" not in plot_area.styles
     assert root.css_classes != ["cv-root-shell"]
     assert body.css_classes != ["cv-body-row"]
@@ -297,13 +311,34 @@ def test_info_divs_carry_the_clearfix_width_override(plotter):
                 assert ".bk-clearfix" in css and "!important" in css
 
 
+def _layout_tree(model):
+    """*model* and what is laid out inside it (children, child, tabs) --
+    not what its callbacks reference, which since issue #55 reaches the
+    whole page (the Plot button's callbacks name the drawers)."""
+    yield model
+    for c in (getattr(model, "children", None) or []):
+        yield from _layout_tree(c[0] if isinstance(c, tuple) else c)
+    for t in (getattr(model, "tabs", None) or []):
+        yield from _layout_tree(t)
+    child = getattr(model, "child", None)
+    if child is not None:
+        yield from _layout_tree(child)
+
+
 def test_gear_column_has_no_close_glyph_in_page(plotter):
-    from bokeh.embed import file_html
-    from bokeh.resources import CDN
-    html = file_html(plotter._app_context.ui, CDN, "t")
     # The gear column has neither Cancel nor a close button since the
     # issue #50 refinement (the Save-prefs row's own "Cancel" is separate).
-    assert "\u2715" not in html and "\\u2715" not in html
+    # The page has one \u2715 of its own: the drawer header's close
+    # (issue #55), outside the gear columns.
+    from bokeh.models import Button
+    for sid in ("A", "B"):
+        for m in _layout_tree(plotter._panel_gear_cols[sid]):
+            for attr in ("label", "text"):
+                v = getattr(m, attr, None)
+                assert not (isinstance(v, str) and "\u2715" in v)
+    closes = [m for m in plotter._app_context.ui.references()
+              if isinstance(m, Button) and m.label == "\u2715"]
+    assert closes == [plotter._drawer_close]
 
 
 def test_gear_column_has_no_close_button_or_name(plotter):
@@ -315,10 +350,10 @@ def test_gear_column_has_no_close_button_or_name(plotter):
         col = plotter._panel_gear_cols[sid]
         kids = _row_widgets(col.children[0])
         assert any(isinstance(k, RadioButtonGroup) for k in kids)
-        assert not any(isinstance(m, Button) and m.label == "\u2715"
-                       for m in col.references())
+        laid_out = list(_layout_tree(col))
+        assert not any(isinstance(m, Button) and m.label == "\u2715" for m in laid_out)
         assert not any(isinstance(m, Div) and "Panel " + sid in (m.text or "")
-                       for m in col.references())
+                       for m in laid_out)
 
 
 def test_all_cb_reflective_write_guard_is_present_in_the_built_page(plotter):
@@ -365,7 +400,13 @@ def test_sidebar_has_no_leftover_height_override(plotter):
     styles = plotter._sidebar_col.styles
     assert plotter._sidebar_col.sizing_mode == "stretch_height"
     assert styles.get("overflow-y") == "auto"
-    assert "height" not in styles
+    # issue #55: except a floating drawer's own height: 100% (absolute,
+    # out of Bokeh's layout; see the stretch_both test above).
+    from cubevis.toolbox.visplot.visibility_plotter import _DRAWER_FLOAT_STYLES
+    if styles.get("position") == "absolute":
+        assert styles.get("height") == _DRAWER_FLOAT_STYLES["height"]
+    else:
+        assert "height" not in styles
     assert "max-height" not in styles
     assert "align-self" not in styles
     assert "flex" not in styles

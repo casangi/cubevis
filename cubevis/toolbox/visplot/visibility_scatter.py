@@ -140,7 +140,16 @@ _DEFAULT_SCALING = "eq_hist"
 # redraw after every flag / undo), while the Level-2 round trip it was meant
 # to avoid costs ~0.3 s.  Remote now uses 1.0: panning and zooming out stay
 # local, zooming in re-queries.
-_REF_SCALE_LOCAL_DEFAULT  = 2.0
+#
+# 2026-12-13: local 2.0 -> 3.0.  A preset that changes the layout (stacked to
+# side by side) draws at the figure's old size and the browser then asks for
+# the new one; on the ngVLA-shaped benchmark MS the side-by-side scatter
+# needed 1.31x the detail a 2x reference holds, so that redraw re-binned
+# 88 M samples (3.4 s on a 24 GB Mac).  Locally the reference never leaves
+# the process: 3x costs 2.25x the cells (MB, not the GiB of the frames) and
+# a little binning time, and also keeps zooms up to 3x local.  Remote
+# stays at 1.0 for the transport cost measured above.
+_REF_SCALE_LOCAL_DEFAULT  = 3.0
 _REF_SCALE_REMOTE_DEFAULT = 1.0
 
 # Default color maps for successive layers
@@ -380,6 +389,18 @@ class ScatterLayer:
 # VisibilityScatter
 # ---------------------------------------------------------------------------
 
+
+def _close(a, b) -> bool:
+    """Equal coordinates, allowing for a round trip through the browser."""
+    a, b = float(a), float(b)
+    return abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+
+
+def _same_view(last, now) -> bool:
+    """*last* (x0, x1, y0, y1, width, height, ...) shows *now*'s view."""
+    return all(_close(a, b) for a, b in zip(last[:4], now[:4])) and \
+        tuple(last[4:6]) == tuple(now[4:6])
+
 class VisibilityScatter(VisibilityPlot):
     """Multi-layer Datashader scatter plot for visibility data.
 
@@ -471,6 +492,7 @@ class VisibilityScatter(VisibilityPlot):
         averaging=None,
         time_gaps: str = "shown",
         freq_gaps: str = "shown",
+        uv_mirror=None,
         **kwargs,
     ) -> None:
         # Time gaps (#36): with X = Time, "closed" lays the selection's
@@ -497,6 +519,9 @@ class VisibilityScatter(VisibilityPlot):
         self._avg_time = None if avg_time is None else normalize_avg_time(avg_time)
         self._avg_chan = None if avg_chan is None else normalize_avg_chan(avg_chan)
         self._averaging = None if averaging is None else normalize_averaging(averaging)
+        # uv coverage (uvcoverage slice 2): draw the mirror points (-u, -v)
+        # when U and V are on the axes.  None: the selection's (on).
+        self._uv_mirror = None if uv_mirror is None else bool(uv_mirror)
         if not layers:
             raise ValueError("VisibilityScatter: layers must be non-empty")
 
@@ -1470,6 +1495,8 @@ window.__cvSetBusy(false);
             over["avg_chan"] = self._avg_chan
         if self._averaging is not None:
             over["averaging"] = self._averaging
+        if self._uv_mirror is not None:
+            over["uv_mirror"] = self._uv_mirror
         return dataclasses.replace(selection, **over) if over else selection
 
     def scatter_average(self):
@@ -1497,6 +1524,7 @@ window.__cvSetBusy(false);
         averaging=None,
         time_gaps=None,
         freq_gaps=None,
+        uv_mirror=None,
     ) -> None:
         """Change the x-axis or layer list and re-render.
 
@@ -1571,6 +1599,9 @@ window.__cvSetBusy(false);
             am = normalize_averaging(averaging)
             if am != self._averaging:
                 self._averaging = am;  changed = True
+        # Mirror points (uvcoverage slice 2): None leaves it as it is.
+        if uv_mirror is not None and bool(uv_mirror) != self._uv_mirror:
+            self._uv_mirror = bool(uv_mirror);  changed = True
         # Time gaps (#36): None leaves it as it is.
         if time_gaps is not None:
             tg = normalize_time_gaps(time_gaps)
@@ -1630,7 +1661,12 @@ window.__cvSetBusy(false);
         try:
             avg = self.scatter_average()
             if avg is not None and any(_averages(lyr.y_axis) for lyr in self._layers):
-                title = f"{title}  ({avg.describe()})"
+                # Only uv-plane positions averaged: a plain mean, so the
+                # vector / scalar word would mislead (uvcoverage).
+                from .axes import UV_PLANE_AXES
+                plain = all(lyr.y_axis in UV_PLANE_AXES for lyr in self._layers
+                            if _averages(lyr.y_axis))
+                title = f"{title}  ({avg.describe(plain=plain)})"
         except Exception:
             pass
         # Long default titles go on two lines (see wrap_title).
@@ -1639,6 +1675,20 @@ window.__cvSetBusy(false);
     # ------------------------------------------------------------------
     # Time gaps (#36)
     # ------------------------------------------------------------------
+
+    @property
+    def uv_mirror(self) -> bool:
+        """Draw the mirror points (-u, -v) with U and V on the axes
+        (uvcoverage slice 2); on unless set off."""
+        return True if self._uv_mirror is None else bool(self._uv_mirror)
+
+    @property
+    def uv_plot(self) -> bool:
+        """U / V on both axes (every layer): a uv-coverage plot, drawn on
+        equal scales (uvcoverage slice 2)."""
+        from .axes import UV_PLANE_AXES
+        return (self._x_dim in UV_PLANE_AXES and bool(self._layers)
+                and all(l.y_axis in UV_PLANE_AXES for l in self._layers))
 
     @property
     def time_gaps(self) -> str:
@@ -2082,7 +2132,20 @@ window.__cvSetBusy(false);
         x0, x1 = min(x0, x1), max(x0, x1)
         y0, y1 = min(y0, y1), max(y0, y1)
 
+        # The view just drawn, asked for again (2026-12-13): after a Plot
+        # the browser asks for one or two redraws of the view the Plot has
+        # just drawn, and on the ngVLA-shaped benchmark MS each re-binned
+        # 88 M samples (~3 s).  Any change that alters the image pushes a
+        # new one, so the last push is current when its view and size match.
+        last = getattr(self, "_last_push", None)
+        if last is not None and _same_view(last, (x0, x1, y0, y1, self._width, self._height)):
+            self._redraw_note = "same view as drawn, not redrawn"
+            self._current_viewport = (x0, x1, y0, y1)
+            return {"image": last[6], "x0": last[0], "x1": last[1],
+                    "y0": last[2], "y1": last[3]}
+
         if self._can_resample_locally(x0, x1, y0, y1):
+            self._redraw_note = "resampled locally"
             log.debug("_do_viewport_rerender: Level-1 local resample")
             self._current_viewport = (x0, x1, y0, y1)
             img32 = self._resample_and_composite(x0, x1, y0, y1)
@@ -2094,6 +2157,25 @@ window.__cvSetBusy(false);
             }
 
         log.debug("_do_viewport_rerender: Level-2 backend re-query")
+        if last is None:
+            self._redraw_note = "re-binned (nothing drawn yet)"
+        else:
+            diff = [n for n, a, b in zip(("x0", "x1", "y0", "y1", "width", "height"), last[:6],
+                                         (x0, x1, y0, y1, self._width, self._height))
+                    if not _close(a, b)]
+            why = ""
+            if self._color_mode == "local":
+                why = "local color mode"
+            else:
+                ref = next((r for r in self._layer_reference if r is not None), None)
+                try:
+                    why = _sr.level2_reason(
+                        ref, x0, x1, y0, y1, self._canvas_width, self._canvas_height,
+                        ref_covers_all_data=getattr(self, "_ref_full_extent", False))
+                except Exception:
+                    why = ""
+            self._redraw_note = ("re-binned (" + ", ".join(diff) + " changed"
+                                 + (f"; {why}" if why else "") + ")")
         self._current_viewport = (x0, x1, y0, y1)
         img32 = self._rerender(x_range=(x0, x1), y_range=(y0, y1))
         return {
@@ -2606,6 +2688,14 @@ window.__cvSetBusy(false);
         readings = [
             self._layer_reading_html(e) for e in layer_results if e["visible"]
         ]
+        if self.uv_plot:
+            # uvcoverage slice 3: one U, V pair in the axis unit, not
+            # "V <corr>" per layer in bare wavelengths -- a uv position
+            # is the same for every correlation.
+            readings = [self._uv_reading_html(
+                x_centre, y_centre, cell_w, cell_h,
+                [(self._layers[e["index"]].polarization, e["value"])
+                 for e in layer_results if e["visible"]])]
 
         _, _, remainder = self._format_probe(
             info, lyr.label
@@ -2724,7 +2814,12 @@ window.__cvSetBusy(false);
                     # what a Flag box with the same extent would flag.
                     from .axes import Axis
                     from .flag_controls import scatter_layer_entries, _plotted_axis
-                    req = {"selection": self._selection,
+                    # The panel's own settings, as the FlagTool sends them
+                    # (flag_controls.build_request): averaging, and for a
+                    # uv plot the window level and the mirror points
+                    # (uvcoverage slice 2) -- else the InfoTool resolved
+                    # an averaged plot's box against the samples.
+                    req = {"selection": self._with_stat_settings(self._selection),
                            "x_axis": _plotted_axis(self, "x").name,
                            "x0": x_range[0], "x1": x_range[1],
                            "y0": y_range[0], "y1": y_range[1],
@@ -2975,6 +3070,35 @@ window.__cvSetBusy(false);
         if entry["value"] is None:
             return f"<b>{entry['label']}:</b> <i>&mdash;</i>"
         return f"<b>{entry['label']}:</b> {entry['value']:.6g}"
+
+    def _uv_reading_html(self, u: float, v: float, cell_w: float,
+                         cell_h: float, corrs: list) -> str:
+        """The uv readout (uvcoverage slice 3): ``U, V: 12.3, -45.6 Mλ``
+        plus which correlations have data in the hovered cell.
+
+        *u*, *v* are the coarse cell's centre, so the digits shown stop
+        at the cell size.  The prefix is chosen from the full extent of
+        both axes, as the axis labels are, so U and V read in one unit.
+        """
+        from ..gridplot.tick_format import si_prefix
+        unit = self._x_dim.unit
+        lo = min(self._x_range[0], self._y_range[0])
+        hi = max(self._x_range[1], self._y_range[1])
+        div, punit = si_prefix(lo, hi, unit)
+        cell = min(abs(cell_w), abs(cell_h)) / div
+        dec = 0
+        if np.isfinite(cell) and cell > 0:
+            dec = int(min(6, max(0, -np.floor(np.log10(cell)))))
+        # + 0.0 turns a rounded -0 into 0.
+        uu, vv = round(u / div, dec) + 0.0, round(v / div, dec) + 0.0
+        txt = (f"<b>U, V:</b> \u2248{uu:.{dec}f}, {vv:.{dec}f} {punit}"
+               .replace("-", "\u2212"))
+        have = [str(p) for p, val in corrs if val is not None]
+        miss = [str(p) for p, val in corrs if val is None]
+        if have or miss:
+            c = ", ".join(have + [f"{m} <i>&mdash;</i>" for m in miss])
+            txt += f"{self._PROBE_SEP}<b>Corr:</b> {c}"
+        return txt
 
     def _register_extra_comm_handlers(self) -> None:
         self._comm.register(self._msg_set_alpha,   self._handle_set_alpha)
@@ -3392,6 +3516,9 @@ window.__cvSetBusy(false);
                 spread_sparse(img32, float(self._width) / img32.shape[1])
         except Exception:                                   # display only
             log.debug("spread_sparse failed", exc_info=True)
+        # What the browser now shows, for _do_viewport_rerender to answer
+        # a request for exactly this view without drawing it again.
+        self._last_push = (x0, x1, y0, y1, self._width, self._height, img32)
         new_data = {
             "image": [img32],
             "x":     [x0],
@@ -3405,6 +3532,7 @@ window.__cvSetBusy(false);
             self._image_source.data = new_data
 
     _skip_ref_once = False
+    _redraw_current_view_on_resize = True
 
     def _prepare_stale_render(self, x0, x1, y0, y1) -> bool:
         """Zoomed in after a flag change: skip the full-extent re-read.

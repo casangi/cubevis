@@ -433,6 +433,10 @@ class TestOnAPlotter:
         try:
             root = vp._build_layout()
             names = list(_STATIC_HINTS) + [f"preset_{b[0]}" for b in _PRESET_BUTTONS]
+            # Open MS... (issue #49) is offered only where the plotter owns
+            # its tab (the visplot task), not on a plotter built like this.
+            if getattr(vp, "_open_ms_btn", None) is None:
+                names.remove("open_ms")
             hints = {n: getattr(vp, f"_hint_{n}") for n in names}
             for n, h in hints.items():
                 assert isinstance(h, Div) and h.text and not h.visible, n

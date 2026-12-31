@@ -75,6 +75,7 @@ def _validate_params(
         stat_chan_window,
         scatter_avg_time,
         scatter_avg_chan,
+        scatter_uv_mirror,
         time_gaps,
         freq_gaps,
         time_labels,
@@ -122,6 +123,7 @@ def _validate_params(
         'stat_chan_window': '',
         'scatter_avg_time': '',
         'scatter_avg_chan': '',
+        'scatter_uv_mirror': 'bool',
         'time_gaps': 'Optional[str]',
         'freq_gaps': 'Optional[str]',
         'time_labels': 'Optional[str]',
@@ -227,6 +229,7 @@ def _validate_params(
     _check('stat_chan_window', stat_chan_window, _type_map['stat_chan_window'])
     _check('scatter_avg_time', scatter_avg_time, _type_map['scatter_avg_time'])
     _check('scatter_avg_chan', scatter_avg_chan, _type_map['scatter_avg_chan'])
+    _check('scatter_uv_mirror', scatter_uv_mirror, _type_map['scatter_uv_mirror'])
     _check('time_gaps', time_gaps, _type_map['time_gaps'])
     _check('freq_gaps', freq_gaps, _type_map['freq_gaps'])
     _check('time_labels', time_labels, _type_map['time_labels'])
@@ -274,6 +277,7 @@ def _vispanel_notebook_t(
         stat_chan_window = 'off',
         scatter_avg_time = 'off',
         scatter_avg_chan = 'off',
+        scatter_uv_mirror: bool = True,
         time_gaps: Optional[str] = None,
         freq_gaps: Optional[str] = None,
         time_labels: Optional[str] = None,
@@ -320,6 +324,7 @@ def _vispanel_notebook_t(
         stat_chan_window = stat_chan_window,
         scatter_avg_time = scatter_avg_time,
         scatter_avg_chan = scatter_avg_chan,
+        scatter_uv_mirror = scatter_uv_mirror,
         time_gaps = time_gaps,
         freq_gaps = freq_gaps,
         time_labels = time_labels,
@@ -404,6 +409,7 @@ class _vispanel_notebook:
             stat_chan_window = 'off',
             scatter_avg_time = 'off',
             scatter_avg_chan = 'off',
+            scatter_uv_mirror: bool = True,
             time_gaps: Optional[str] = None,
             freq_gaps: Optional[str] = None,
             time_labels: Optional[str] = None,
@@ -472,6 +478,7 @@ is their ``entry``).  Returns a ``VisibilityPlotter`` in panel mode."""
             stat_chan_window = stat_chan_window,
             scatter_avg_time = scatter_avg_time,
             scatter_avg_chan = scatter_avg_chan,
+            scatter_uv_mirror = scatter_uv_mirror,
             time_gaps = time_gaps,
             freq_gaps = freq_gaps,
             time_labels = time_labels,
@@ -519,6 +526,7 @@ is their ``entry``).  Returns a ``VisibilityPlotter`` in panel mode."""
                 'stat_chan_window=' + repr(stat_chan_window),
                 'scatter_avg_time=' + repr(scatter_avg_time),
                 'scatter_avg_chan=' + repr(scatter_avg_chan),
+                'scatter_uv_mirror=' + repr(scatter_uv_mirror),
                 'time_gaps=' + repr(time_gaps),
                 'freq_gaps=' + repr(freq_gaps),
                 'time_labels=' + repr(time_labels),
@@ -567,6 +575,7 @@ is their ``entry``).  Returns a ``VisibilityPlotter`` in panel mode."""
                 stat_chan_window = stat_chan_window,
                 scatter_avg_time = scatter_avg_time,
                 scatter_avg_chan = scatter_avg_chan,
+                scatter_uv_mirror = scatter_uv_mirror,
                 time_gaps = time_gaps,
                 freq_gaps = freq_gaps,
                 time_labels = time_labels,

@@ -450,15 +450,25 @@ def si_prefix(lo: float, hi: float, unit: str) -> tuple[float, str]:
     from 0 to 372e9 is labelled GHz rather than being dragged to no
     prefix by its zero end.
     """
-    if not unit or "/" in unit or unit in ("deg", "rad", "h", "K", "\u03bb"):
+    if not unit or "/" in unit or unit in ("deg", "rad", "h", "K"):
         return 1.0, unit
     mag = max(abs(lo), abs(hi))
     if not math.isfinite(mag) or mag == 0.0:
         return 1.0, unit
-    for factor, prefix in _AXIS_PREFIXES:
+    for factor, prefix in _prefixes_for(unit, _AXIS_PREFIXES):
         if mag >= factor:
             return factor, f"{prefix}{unit}"
     return 1.0, unit
+
+
+def _prefixes_for(unit: str, table):
+    """*table* for *unit*; wavelengths take only k, M, G (uvcoverage,
+    2026-12): kλ and Mλ are how AIPS, difmap and Miriad give uv
+    distances, so a 10^8 λ VLBI track reads 100 Mλ; a sub-wavelength
+    prefix (mλ) means nothing there.  Until then λ took no prefix."""
+    if unit == "\u03bb":
+        return tuple((f, p) for f, p in table if 1.0 <= f <= 1e9)
+    return table
 
 
 def si_scale(value: float, unit: str) -> tuple[float, str]:
@@ -481,12 +491,12 @@ def si_scale(value: float, unit: str) -> tuple[float, str]:
     like ``"km/s"`` from a value in m/s (correct) but ``"kdeg"`` from
     degrees (not).
     """
-    if not unit or "/" in unit or unit in ("deg", "rad", "h", "K", "\u03bb"):
+    if not unit or "/" in unit or unit in ("deg", "rad", "h", "K"):
         return value, unit
     if value == 0 or not math.isfinite(value):
         return value, unit
     mag = abs(value)
-    for factor, prefix in _SI_PREFIXES:
+    for factor, prefix in _prefixes_for(unit, _SI_PREFIXES):
         if mag >= factor:
             return value / factor, f"{prefix}{unit}"
     return value, unit

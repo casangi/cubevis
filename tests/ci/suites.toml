@@ -129,12 +129,15 @@ after = "tiny-ms"
 
 [[suite]]
 name = "visplot-panels"
+# issue #55 (2026-12-10): the drawers, the rail, the toolbar's stepping
+# chips and View menu, the flag strip and the keys (test_drawers.py).
 # issue #50 / #48 (2026-12-07): each panel's gear column beside its plot
 # (the toolbar's Plot in it, the gear sending nothing, vispanel built by the
 # same code) and a zoomed raster keeping its picture through Plot, on the
 # tiny MS.  The browser half was checked with devel/tools/visplot_headless.
 pytest = ["tests/manual/visplot/test_gear_columns.py",
-          "tests/manual/visplot/test_plot_keeps_zoom.py"]
+          "tests/manual/visplot/test_plot_keeps_zoom.py",
+          "tests/manual/visplot/test_drawers.py"]
 args = ["-q"]
 env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
 requires = ["xradio", "arcae", "xarray_ms"]
@@ -152,6 +155,22 @@ args = ["-q"]
 env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
 requires = ["xradio", "arcae", "xarray_ms"]
 after = "tiny-ms"
+
+[[suite]]
+name = "window"
+# the window pieces visplot and calplot share (cubevis.toolbox.window, M0a):
+# the old module names are the moved modules, visplot holds each moved
+# constant under its old name, and the package imports none of visplot
+pytest = ["tests/manual/window"]
+args = ["-q"]
+
+[[suite]]
+name = "flagging"
+# the flagging pieces visplot and calplot share (cubevis.toolbox.flagging,
+# M0c): FlagDB with another application's delta type, the committer
+# interface, visplot's FlagDB and readers on them; imports none of visplot
+pytest = ["tests/manual/flagging"]
+args = ["-q"]
 
 [[lint]]
 name = "syntax"

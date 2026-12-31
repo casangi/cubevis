@@ -616,7 +616,8 @@ class VisibilityPlot(Model):
 
     # How a time axis is labelled: "utc" (time of day; the axis label
     # carries the date) or "elapsed" (from the first sample).  HRS A0,
-    # 2026-10-11.  Set per instance by the plotter (``time_labels=``).
+    # 2026-10-11.  Set per instance by the constructor's ``time_labels=``
+    # (the plotter passes its own); ``set_time_labels`` changes it later.
     _time_labels: str = "utc"
 
     def set_time_labels(self, mode: str) -> None:
@@ -641,6 +642,8 @@ class VisibilityPlot(Model):
         enable_flagging: bool = True,
         compact_toolbar: bool = True,
         defer_initial_render: bool = False,
+        time_labels: str = "utc",
+        title_context_fn=None,
         **kwargs,
     ) -> None:
         kwargs.setdefault("vr_id",         str(uuid4())[:8])
@@ -675,7 +678,17 @@ class VisibilityPlot(Model):
         # What the selection has narrowed to one of (field, SPW, antenna or
         # baseline), appended to a default title by _titled(): set by the
         # plotter (VisibilityPlotter._title_context), None elsewhere.
-        self._title_context_fn = None
+        #
+        # Both are constructor arguments (2026-12-14) because the panel
+        # renders and builds its figure inside this constructor: set as
+        # attributes afterwards (as the plotter used to), the first state
+        # push, tick spacing, axis labels and title were made without
+        # them -- a saved time_labels="elapsed" default came up with the
+        # switch on Elapsed but the plots in UTC.
+        self._title_context_fn = title_context_fn
+        if time_labels not in ("utc", "elapsed"):
+            raise ValueError(f"time_labels must be 'utc' or 'elapsed', not {time_labels!r}")
+        self._time_labels = time_labels
         self._enable_flagging = enable_flagging
         self._compact_toolbar = compact_toolbar
         self._defer_initial_render = defer_initial_render
@@ -1782,12 +1795,16 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         t0 = _t.perf_counter()
         stale = bool(getattr(self, "_flag_stale", False))
         self._rerenders_in_flight += 1
+        self._redraw_note = ""
+        self._redraw_prefix = ""
         try:
             out = await asyncio.to_thread(self._handle_rerender, message)
         finally:
             self._rerenders_in_flight -= 1
-        log.info("visplot timing: %s redraw %.2f s%s", type(self).__name__.replace("Visibility", ""),
-                 _t.perf_counter() - t0, " (after a flag change)" if stale else "")
+        note = getattr(self, "_redraw_prefix", "") + getattr(self, "_redraw_note", "")
+        log.info("visplot timing: %s redraw %.2f s%s%s", type(self).__name__.replace("Visibility", ""),
+                 _t.perf_counter() - t0, " (after a flag change)" if stale else "",
+                 f": {note}" if note else "")
         self._notify_rerendered()
         return out
 
@@ -1842,6 +1859,11 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
 
     def _handle_rerender(self, message: dict) -> dict:
         """Route pan/zoom rerender to subclass ``_do_viewport_rerender``."""
+        if self._flag_stale or getattr(self, "_overlays_stale", False):
+            # What is drawn must change though the view does not: the image
+            # last pushed for this view is out of date (the scatter answers
+            # a request for the view just drawn with it).
+            self._last_push = None
         resized = self.set_pixel_size(message.get("w"), message.get("h"))
         if message.get("size_only") and not resized:
             return {}          # the figure is the size it was drawn at
@@ -1849,6 +1871,26 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
         x1 = float(message["x1"])
         y0 = float(message["y0"])
         y1 = float(message["y1"])
+        if message.get("size_only") and self._redraw_current_view_on_resize:
+            # A size change keeps the browser's view, so a size-only request
+            # names the view this panel drew last -- unless a Plot has drawn
+            # a new one since that the browser has not installed yet: a
+            # preset that changes the layout resizes the figure while its
+            # Plot is still running, and the request carries the previous
+            # view's ranges (on the ngVLA benchmark MS, a vs-CHANNEL range
+            # for a vs-UVDIST plot).  Drawing that range re-binned every
+            # sample for an image about to be replaced, and replaced the
+            # Plot's full-extent reference with one for the wrong range, so
+            # the redraw that follows re-binned again (2026-12-13, two
+            # ~3 s passes per preset change).  Draw the current view at the
+            # new size instead; the Plot's response then moves the browser
+            # to that view, and asks for what has just been drawn.
+            cur = getattr(self, "_current_viewport", None) or (
+                tuple(self._x_range) + tuple(self._y_range))
+            if not all(abs(a - b) <= 1e-9 * max(1.0, abs(a), abs(b))
+                       for a, b in zip(cur, (x0, x1, y0, y1))):
+                x0, x1, y0, y1 = (float(v) for v in cur)
+                self._redraw_prefix = "size change during a Plot, drawn for its view: "
         self._last_viewport = (x0, x1, y0, y1)
         if self._flag_stale and getattr(self, "_selection", None) is not None:
             # Pending flags changed since this panel's data were read: re-read
@@ -1863,6 +1905,11 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
             self._overlays_stale = False
             self._refresh_flag_overlays()
         return self._do_viewport_rerender(x0, x1, y0, y1)
+
+    #: Size-only redraws whose ranges are not the panel's current view are
+    #: drawn for the current view (see _handle_rerender).  The scatter only:
+    #: its redraws re-bin the samples; a raster's are cheap.
+    _redraw_current_view_on_resize = False
 
     def _refresh_flag_overlays(self) -> None:
         """Recompute whatever this panel caches for its flag overlays
@@ -2098,7 +2145,18 @@ window._cvRerenderTimers['{msg_rerender}'] = setTimeout(function() {{
                     # narrower than one channel) would otherwise report
                     # this SPW as untouched even though the nearest
                     # channel is plainly the one under the cursor.
+                    #
+                    # Only for the SPW whose band holds the cell (2026-12-12,
+                    # uvcoverage slice 3): applied to every SPW, it added
+                    # the nearest channel of each OTHER window too -- a uv
+                    # point at a window's mean frequency (between two
+                    # channels) read as a range across all windows.
                     f_centre = (f_lo + f_hi) / 2.0
+                    w = abs(float(spw.channel_width_hz or 0.0))
+                    if freqs.size > 1 and not w:
+                        w = float(np.median(np.abs(np.diff(np.sort(freqs)))))
+                    if not (freqs.min() - w / 2 <= f_centre <= freqs.max() + w / 2):
+                        continue
                     nearest  = freqs[np.argmin(np.abs(freqs - f_centre))]
                     mask = freqs == nearest
                 if not mask.any():

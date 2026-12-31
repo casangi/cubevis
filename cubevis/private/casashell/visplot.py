@@ -77,6 +77,7 @@ def _visplot_t(
         stat_chan_window = 'off',
         scatter_avg_time = 'off',
         scatter_avg_chan = 'off',
+        scatter_uv_mirror: bool = True,
         time_gaps: Optional[str] = None,
         freq_gaps: Optional[str] = None,
         layout: Optional[str] = None,
@@ -142,6 +143,7 @@ def _visplot_t(
         stat_chan_window = stat_chan_window,
         scatter_avg_time = scatter_avg_time,
         scatter_avg_chan = scatter_avg_chan,
+        scatter_uv_mirror = scatter_uv_mirror,
         time_gaps = time_gaps,
         freq_gaps = freq_gaps,
         layout = layout,
@@ -330,6 +332,13 @@ class _visplot:
         number of channels, or ``"all"`` (one point per spectral window).
         For a time series (with X Time).  Same rules as
         ``scatter_avg_time``.
+    scatter_uv_mirror : bool
+        With U and V on a scatter's axes (uv coverage), also draw each
+        point's mirror at (-u, -v): the same visibility, as imaging uses
+        it.  ``True`` (default) or ``False`` (only the measured points, as
+        plotms and difmap draw them).  A flag box on a mirror point flags
+        the visibility it mirrors.  Initial value for every scatter panel;
+        each panel's "Mirror points" control changes it afterwards.
     time_gaps : str | None
         How a Time axis treats the gaps between scans and other breaks in
         the data: ``"shown"`` (default; time to scale) or ``"closed"``
@@ -382,10 +391,13 @@ class _visplot:
         Named preset: ``"vplot"``, ``"radplot"``, ``"waterfall"``,
         ``"zscore"``, ``"phaserms-time"``, ``"phaserms-freq"``,
         ``"phaserms-uvdist"``, ``"phase-waterfall"``,
-        ``"waterfall-all"``, ``"antmatrix"``, ``"spectrum"``,
-        ``"timeseries"``, or ``None``.  ``"antmatrix"`` is the antenna x
-        antenna matrix (raster Antenna 1 x Antenna 2: each baseline over
-        time and channels).  ``"spectrum"`` and ``"timeseries"`` show two scatter
+        ``"waterfall-all"``, ``"antmatrix"``, ``"uvcoverage"``,
+        ``"spectrum"``, ``"timeseries"``, or ``None``.  ``"antmatrix"``
+        is the antenna x antenna matrix (raster Antenna 1 x Antenna 2:
+        each baseline over time and channels).  ``"uvcoverage"`` is the
+        uv coverage (scatter V against U in wavelengths, one point per
+        baseline, integration and spectral window); it supplies
+        ``scatter_avg_chan="all"`` where that is left at ``"off"``.  ``"spectrum"`` and ``"timeseries"`` show two scatter
         panels, Amplitude over Phase, against Frequency (each scan
         averaged) or Time (all channels averaged); they set ``layout``
         to ``"over"`` and supply ``scatter_avg_time`` /
@@ -488,11 +500,14 @@ class _visplot:
     scatter_x, scatter_y : str | None
         Explicit scatter X/Y axis, e.g. ``"UVDIST"``, ``"TIME"``,
         ``"FREQUENCY"``, ``"CHANNEL"``, ``"UVDIST_LAMBDA"``, ``"U"``,
-        ``"V"`` for X; ``"AMPLITUDE"``, ``"PHASE"``, ``"REAL"``,
-        ``"IMAGINARY"``, ``"U"``, ``"V"`` for Y. Same precedence and
-        validation. E.g. ``scatter_x="U", scatter_y="V"`` launches
-        directly into a U-vs-V UV-coverage scatter plot with no manual
-        axis-picker step needed.
+        ``"V"``, ``"U_LAMBDA"``, ``"V_LAMBDA"`` for X; ``"AMPLITUDE"``,
+        ``"PHASE"``, ``"REAL"``, ``"IMAGINARY"``, ``"U"``, ``"V"``,
+        ``"U_LAMBDA"``, ``"V_LAMBDA"`` for Y (U and V in metres, or in
+        wavelengths at each channel's frequency). Same precedence and
+        validation. E.g. ``scatter_x="U_LAMBDA", scatter_y="V_LAMBDA"``
+        launches directly into a uv-coverage scatter plot with no
+        manual axis-picker step needed (``preset="uvcoverage"`` also
+        averages each window's channels).
     time_range : tuple[float, float] | list[float] | None
         ``(start, end)`` in UNIX seconds (UTC), the programmatic form of
         ``timerange``; shown in the Time range box as text.  Give one or
@@ -560,17 +575,28 @@ class _visplot:
         not fit, every redraw and flag operation re-reads them from the data
         (an INFO/WARNING line says so).  ``None`` (default): the
         ``CUBEVIS_VISPLOT_FRAME_CACHE_MB`` environment variable if set, else
-        by the host: a tenth of memory below 12 GiB; a quarter, at most
-        half of what is free and 16 GiB, above; on a host with 48 GiB or
-        more free (a compute node) 40 % of what is free, up to 64 GiB.  The
-        budget chosen is logged (INFO).  Remote sessions apply it in the
-        worker, where the frames live.  The Grid layout's rows held in
-        memory count in it: while they are held, frames and rows may take
-        it past the budget by ``CUBEVIS_VISPLOT_GRID_OVERFLOW`` percent
-        (default 25), no more.  Example: TW Hya with all fields
-        (2 x 31 M samples, ~1.5 GiB per frame) needs about 3-4 GiB; on a 24
-        GB Mac the old 2.4 GiB default evicted frames and a flag box took
-        3.6 s instead of 0.5 s.
+        by the host: a tenth of memory below 12 GiB; above, half of memory,
+        up to 48 GiB, where free memory can be watched (the floor below),
+        else 40 %, at most half of what is free and 32 GiB; on a host with
+        48 GiB or more free (a compute node) at least 40 % of what is free,
+        up to 64 GiB.  A budget set
+        here or in the environment is held to 85 % of memory, with a
+        warning (past memory a cache can only live in swap, and a system
+        whose swap fills stops); the environment variable with a value
+        ending in ``!`` (``40000!``) is used as given.  The budget chosen
+        is logged (INFO).  Whatever the
+        budget, the cache leaves free memory alone: below
+        ``CUBEVIS_VISPLOT_MEMORY_FLOOR_MB`` free (default 15 % of memory,
+        at least 2 GiB, at most a quarter; ``0``: off) it gives back
+        frames, least recently used first, and keeps no new ones until
+        memory is free again (a WARNING line says so).  Remote sessions
+        apply all this in the worker, where the frames live.  The Grid
+        layout's rows held in memory count in the budget: while they are
+        held, frames and rows may take it past the budget by
+        ``CUBEVIS_VISPLOT_GRID_OVERFLOW`` percent (default 25), no more.
+        Example: TW Hya with all fields (2 x 31 M samples, ~1.5 GiB per
+        frame) needs about 3-4 GiB; on a 24 GB Mac the old 2.4 GiB default
+        evicted frames and a flag box took 3.6 s instead of 0.5 s.
     prefs : str | dict | bool | None
         Where the arguments marked "Preference" take their values when
         left at ``None``, and where "Save my defaults…" saves (its *Save
@@ -663,6 +689,7 @@ class _visplot:
         'stat_chan_window': 'Channel window for the same statistic: ``"off"`` (default) or a number of channels.',
         'scatter_avg_time': 'Scatter points averaged over time, per baseline and correlation: ``"off"`` (default, every sample a point), ``"scan"``, or a number of seconds (windows from the start of each scan, never across a scan boundary).',
         'scatter_avg_chan': 'Scatter points averaged over channels: ``"off"`` (default), a number of channels, or ``"all"`` (one point per spectral window).',
+        'scatter_uv_mirror': "With U and V on a scatter's axes (uv coverage), also draw each point's mirror at (-u, -v): the same visibility, as imaging uses it.",
         'time_gaps': 'Gaps on a Time axis (between scans): shown, or closed (removed).',
         'freq_gaps': 'Gaps on a frequency axis (between spectral windows): shown, or closed (removed).',
         'layout': 'Panel layout: ``"one"`` (single panel), ``"side"`` (both panels, side by side), ``"over"`` (both panels, one above the other), or ``"grid"`` (the first panel repeated once per baseline, antenna, SPW, field, scan or correlation -- see ``iterate_by``; a raster or a scatter).',
@@ -729,6 +756,7 @@ class _visplot:
         'stat_chan_window': 'off',
         'scatter_avg_time': 'off',
         'scatter_avg_chan': 'off',
+        'scatter_uv_mirror': True,
         'time_gaps': None,
         'freq_gaps': None,
         'layout': None,
@@ -830,6 +858,7 @@ class _visplot:
             'stat_chan_window': '',
             'scatter_avg_time': '',
             'scatter_avg_chan': '',
+            'scatter_uv_mirror': 'bool',
             'time_gaps': 'Optional[str]',
             'freq_gaps': 'Optional[str]',
             'layout': 'Optional[str]',
@@ -1464,6 +1493,29 @@ class _visplot:
             shown = self.__to_string_(prefs['scatter_avg_chan'])
         self.__do_inp_output(
             '%-23.23s = %s%-23s%s' % ('scatter_avg_chan', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __scatter_uv_mirror_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('scatter_uv_mirror', self._arg_default['scatter_uv_mirror'])
+        default = self._arg_default['scatter_uv_mirror']
+        desc    = self._arg_description.get('scatter_uv_mirror', '')
+        if self.__validate_('scatter_uv_mirror', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('scatter_uv_mirror') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['scatter_uv_mirror'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('scatter_uv_mirror', pre, shown, post),
             desc, fmt,
         )
 
@@ -2414,6 +2466,7 @@ class _visplot:
         if 'stat_chan_window' in glb: del glb['stat_chan_window']
         if 'scatter_avg_time' in glb: del glb['scatter_avg_time']
         if 'scatter_avg_chan' in glb: del glb['scatter_avg_chan']
+        if 'scatter_uv_mirror' in glb: del glb['scatter_uv_mirror']
         if 'time_gaps' in glb: del glb['time_gaps']
         if 'freq_gaps' in glb: del glb['freq_gaps']
         if 'layout' in glb: del glb['layout']
@@ -2488,6 +2541,7 @@ class _visplot:
         self.__stat_chan_window_inp()
         self.__scatter_avg_time_inp()
         self.__scatter_avg_chan_inp()
+        self.__scatter_uv_mirror_inp()
         self.__time_gaps_inp()
         self.__freq_gaps_inp()
         self.__layout_inp()
@@ -2578,6 +2632,7 @@ class _visplot:
         _invocation_parameters['stat_chan_window'] = glb.get('stat_chan_window', self._arg_default['stat_chan_window'])
         _invocation_parameters['scatter_avg_time'] = glb.get('scatter_avg_time', self._arg_default['scatter_avg_time'])
         _invocation_parameters['scatter_avg_chan'] = glb.get('scatter_avg_chan', self._arg_default['scatter_avg_chan'])
+        _invocation_parameters['scatter_uv_mirror'] = glb.get('scatter_uv_mirror', self._arg_default['scatter_uv_mirror'])
         _invocation_parameters['time_gaps'] = glb.get('time_gaps', self._arg_default['time_gaps'])
         _invocation_parameters['freq_gaps'] = glb.get('freq_gaps', self._arg_default['freq_gaps'])
         _invocation_parameters['layout'] = glb.get('layout', self._arg_default['layout'])
@@ -2660,6 +2715,7 @@ class _visplot:
             stat_chan_window = _UNSET,
             scatter_avg_time = _UNSET,
             scatter_avg_chan = _UNSET,
+            scatter_uv_mirror = _UNSET,
             time_gaps = _UNSET,
             freq_gaps = _UNSET,
             layout = _UNSET,
@@ -2735,6 +2791,7 @@ class _visplot:
             stat_chan_window,
             scatter_avg_time,
             scatter_avg_chan,
+            scatter_uv_mirror,
             time_gaps,
             freq_gaps,
             layout,
@@ -2847,6 +2904,9 @@ class _visplot:
             _invocation_parameters['scatter_avg_chan'] = \
                 scatter_avg_chan if scatter_avg_chan is not _UNSET \
                 else glb.get('scatter_avg_chan', self._arg_default['scatter_avg_chan'])
+            _invocation_parameters['scatter_uv_mirror'] = \
+                scatter_uv_mirror if scatter_uv_mirror is not _UNSET \
+                else glb.get('scatter_uv_mirror', self._arg_default['scatter_uv_mirror'])
             _invocation_parameters['time_gaps'] = \
                 time_gaps if time_gaps is not _UNSET \
                 else glb.get('time_gaps', self._arg_default['time_gaps'])
@@ -3013,6 +3073,8 @@ class _visplot:
                 glb.get('scatter_avg_time', self._arg_default['scatter_avg_time'])
             _invocation_parameters['scatter_avg_chan'] = \
                 glb.get('scatter_avg_chan', self._arg_default['scatter_avg_chan'])
+            _invocation_parameters['scatter_uv_mirror'] = \
+                glb.get('scatter_uv_mirror', self._arg_default['scatter_uv_mirror'])
             _invocation_parameters['time_gaps'] = \
                 glb.get('time_gaps', self._arg_default['time_gaps'])
             _invocation_parameters['freq_gaps'] = \
@@ -3135,6 +3197,7 @@ class _visplot:
                     'stat_chan_window=' + repr(_invocation_parameters['stat_chan_window']),
                     'scatter_avg_time=' + repr(_invocation_parameters['scatter_avg_time']),
                     'scatter_avg_chan=' + repr(_invocation_parameters['scatter_avg_chan']),
+                    'scatter_uv_mirror=' + repr(_invocation_parameters['scatter_uv_mirror']),
                     'time_gaps=' + repr(_invocation_parameters['time_gaps']),
                     'freq_gaps=' + repr(_invocation_parameters['freq_gaps']),
                     'layout=' + repr(_invocation_parameters['layout']),
@@ -3200,6 +3263,7 @@ class _visplot:
                 stat_chan_window = _invocation_parameters['stat_chan_window'],
                 scatter_avg_time = _invocation_parameters['scatter_avg_time'],
                 scatter_avg_chan = _invocation_parameters['scatter_avg_chan'],
+                scatter_uv_mirror = _invocation_parameters['scatter_uv_mirror'],
                 time_gaps = _invocation_parameters['time_gaps'],
                 freq_gaps = _invocation_parameters['freq_gaps'],
                 layout = _invocation_parameters['layout'],

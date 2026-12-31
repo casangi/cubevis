@@ -25,9 +25,13 @@ This module turns the scatter's per-sample frames into one point per
   vector mode and the mean direction of the unit phasors in scalar mode.
   Real and Imaginary are the means either way.
 
-Only Amplitude, Phase, Real and Imaginary are averaged; other Y
-quantities (Phase RMS, Coherence, Z-Score, ...) already describe windows
-or are not averages, and are drawn as before.
+Only Amplitude, Phase, Real and Imaginary are averaged, and the uv-plane
+positions (U, V, in metres or wavelengths: uvcoverage, 2026-12), which
+take a plain mean -- with "all" channels, one point per baseline,
+integration and window at the window's mean frequency, as difmap's
+``uvplot`` draws one point per IF.  Other Y quantities (Phase RMS,
+Coherence, Z-Score, ...) already describe windows or are not averages,
+and are drawn as before.
 
 The X value of a point is the mean of its samples' X values (mean time,
 mean frequency, mean UV distance...).  Other columns (scan, field,
@@ -54,10 +58,18 @@ from typing import Optional
 import numpy as np
 import pandas as pd
 
-from ..axes import Axis
+from ..axes import Axis, UV_PLANE_AXES
 
-#: Y quantities that are averaged.
+#: Y quantities averaged from the complex visibility (vector or scalar).
+#: The uv-plane positions are averaged too, as a plain mean of their own
+#: values (``averages``, uvcoverage 2026-12), but are not listed here.
 AVERAGED_QUANTITIES = (Axis.AMPLITUDE, Axis.PHASE, Axis.REAL, Axis.IMAGINARY)
+
+
+def needs_complex(y_axis) -> bool:
+    """Does averaging *y_axis* need the samples' Real and Imaginary
+    frames?  Not for the uv-plane positions (plain mean of y)."""
+    return y_axis in AVERAGED_QUANTITIES
 
 #: Columns that identify a sample; must agree between the frames of one
 #: correlation for them to be combined row by row.
@@ -112,14 +124,17 @@ class ScatterAverage:
     def active(self) -> bool:
         return self.time != "off" or self.chan != "off"
 
-    def describe(self) -> str:
-        """Words for a title: ``"vector avg: scan, 8 ch"``."""
+    def describe(self, plain: bool = False) -> str:
+        """Words for a title: ``"vector avg: scan, 8 ch"``; *plain*
+        (only uv-plane positions averaged, where vector or scalar does
+        not apply): ``"mean: all channels"``."""
         parts = []
         if self.time != "off":
             parts.append("scan" if self.time == "scan" else f"{self.time:g} s")
         if self.chan != "off":
             parts.append("all channels" if self.chan == "all" else f"{self.chan} ch")
-        return f"{self.mode} avg: " + ", ".join(parts) if parts else ""
+        head = "mean" if plain else f"{self.mode} avg"
+        return f"{head}: " + ", ".join(parts) if parts else ""
 
 
 def scatter_average_of(selection) -> Optional[ScatterAverage]:
@@ -135,7 +150,9 @@ def scatter_average_of(selection) -> Optional[ScatterAverage]:
 
 
 def averages(y_axis) -> bool:
-    return y_axis in AVERAGED_QUANTITIES
+    """Is *y_axis* averaged: the complex quantities and the uv-plane
+    positions."""
+    return y_axis in AVERAGED_QUANTITIES or y_axis in UV_PLANE_AXES
 
 
 def _codes(values) -> np.ndarray:
@@ -223,8 +240,9 @@ def average_frame(y_axis, base: pd.DataFrame, real: np.ndarray, imag: np.ndarray
     """One row per averaged point.
 
     *base* is the per-sample frame being averaged (its ``x`` and identity
-    columns are used), *real* / *imag* the same samples' complex parts,
-    *codes* from ``group_rows``.  The result has *base*'s columns, ``x``
+    columns are used), *real* / *imag* the same samples' complex parts
+    (``None`` for the uv-plane positions, which average *base*'s own
+    ``y``), *codes* from ``group_rows``.  The result has *base*'s columns, ``x``
     and ``y`` replaced by the averages, ``time`` / ``frequency`` by the
     means, and ``avg_n`` (samples per point) added.
     """
@@ -237,6 +255,17 @@ def average_frame(y_axis, base: pd.DataFrame, real: np.ndarray, imag: np.ndarray
 
     def mean(v):
         return np.bincount(codes, weights=np.asarray(v, np.float64), minlength=n) / cnt
+    if y_axis in UV_PLANE_AXES:
+        y = mean(base["y"].to_numpy(np.float64))
+        first = np.unique(codes, return_index=True)[1]
+        out = base.iloc[first].reset_index(drop=True)
+        out["x"] = mean(base["x"].to_numpy(np.float64))
+        out["y"] = y
+        for c in ("time", "frequency"):
+            if c in base.columns:
+                out[c] = mean(base[c].to_numpy(np.float64))
+        out["avg_n"] = cnt.astype(np.int64)
+        return out
     re_m, im_m = mean(real), mean(imag)
     if y_axis == Axis.AMPLITUDE:
         y = np.hypot(re_m, im_m) if spec.mode == "vector" else mean(np.hypot(real, imag))

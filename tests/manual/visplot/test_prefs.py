@@ -520,6 +520,8 @@ class TestConstructor:
         # sidebar_open acts on the GUI as it is built; gear_pin is accepted
         # and does nothing since the gear columns have no Pin (issue #50)
         from cubevis.toolbox.visplot import VisibilityPlotter
+        # Issue #55: sidebar_open True opens the Data drawer, pinned; the
+        # default (False) starts with every drawer closed.
         prefs = {"app": {"sidebar_open": False}, "panel": {"gear_pin": True},
                  "grid": {"scale": "per cell", "speed": 4, "loop": False}}
         vp = VisibilityPlotter(ms=ms, prefs=prefs)
@@ -529,14 +531,24 @@ class TestConstructor:
             _play, speed, loop = vp._grid_view.widgets["play"]
             assert (scale.value, speed.value, loop.active) == ("per cell", "4", [])
             assert vp._sidebar_col.visible is False
-            assert vp._sidebar_toggle_btn.label == "⟩"
+            assert vp._drawer_start is None
+            assert all(b.button_type == "default" for b in vp._rail_btns.values())
             assert not hasattr(vp, "_panel_pin")
         finally:
             vp.close()
         vp = VisibilityPlotter(ms=ms, prefs=False)
         try:
             vp._build_layout()
+            assert vp._sidebar_col.visible is False          # the default
+        finally:
+            vp.close()
+        vp = VisibilityPlotter(ms=ms, prefs={"app": {"sidebar_open": True}})
+        try:
+            vp._build_layout()
             assert vp._sidebar_col.visible is not False
+            assert vp._drawers["data"].visible and vp._drawer_pin.active
+            assert vp._rail_btns["data"].button_type == "primary"
+            assert "position" not in vp._sidebar_col.styles     # pinned: beside the plots
         finally:
             vp.close()
 

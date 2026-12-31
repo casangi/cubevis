@@ -104,6 +104,7 @@ import warnings
 from dataclasses import replace as _dc_replace
 from typing import Optional, Iterator
 
+import time
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -115,6 +116,7 @@ try:
 except ImportError:
     HAS_DASK = False
 
+from . import reader as _reader_mod
 from .reader import (
     check_scatter_memory,
     expand_polarization,
@@ -145,7 +147,8 @@ from ._raster_stats import (
     STAT_QUANTITIES, paint_phase_stat, reduce_phase_stat, scatter_stat_spec,
 )
 from ..selection import DEFAULT_AVERAGING, DEFAULT_BASELINE_COMBINE
-from ..axes import Axis, AxisInfo, AxisType
+from ..axes import Axis, AxisInfo, AxisType, UV_PLANE_AXES
+from . import _uv_coverage as _uvc
 from ..selection import SelectionSpec
 
 log = logging.getLogger(__name__)
@@ -823,6 +826,21 @@ class MSv4Backend(XArrayReader):
         """UV-distance in wavelengths, shape (time, baseline_id, frequency)."""
         return self._uvdist_m(ds) * ds.coords["frequency"] / _C_MS
 
+    def _uv_plane(self, ds: xr.Dataset, axis: Axis) -> xr.DataArray:
+        """U or V (uvcoverage, 2026-12), as ``MSv2Backend._uv_plane``:
+        metres, (time, baseline_id); or wavelengths at each channel's
+        frequency, (time, baseline_id, frequency).  Lazy; UVW only.
+        Single-dish data has no UVW: refused as for UV distance."""
+        if self.is_single_dish:
+            raise NotImplementedError(
+                f"Axis.{axis.name} is not defined for single-dish data: "
+                "there is no UVW.")
+        label = "u" if axis in (Axis.U, Axis.U_LAMBDA) else "v"
+        comp = self._resolve_uvw(ds).sel(uvw_label=label)
+        if axis in (Axis.U_LAMBDA, Axis.V_LAMBDA):
+            return comp * ds.coords["frequency"] / _C_MS
+        return comp
+
     def _estimate_samples(
         self,
         ds: xr.Dataset,
@@ -1176,7 +1194,15 @@ class MSv4Backend(XArrayReader):
         all_keys = yaxes + [k for k in color_keys if k not in yaxes]
         # Part 6: frames come from the per-layer cache when this selection
         # was already read (a pan, zoom, recolor or export), else from disk.
+        _t_ph = time.perf_counter()
         dataframes = self._query_columns_cached(xaxis, all_keys, selection)
+        _reader_mod.phases_add("frames", time.perf_counter() - _t_ph)
+        # uv coverage (uvcoverage slice 2): the mirror points (-u, -v),
+        # appended after every cache -- the same visibilities drawn twice,
+        # so extents, the canvas and the hover grid all follow.
+        _uv_y = [lyr.y_axis for lyr in layers]
+        if _uvc.mirror_on(xaxis, _uv_y, selection):
+            dataframes = {k: _uvc.mirror_frame(df) for k, df in dataframes.items()}
         # Gaps closed (issue #36): X = Time or Frequency on the closed
         # axis the widget made from the selection's runs (reader.axis_runs).
         if x_runs and xaxis in (Axis.TIME, Axis.FREQUENCY):
@@ -1226,6 +1252,12 @@ class MSv4Backend(XArrayReader):
             *((min(x0_all), max(x1_all)) if x0_all else (0.0, 1.0)))
         full_y_range = _scatter_render.nonzero_span(
             *((min(y0_all), max(y1_all)) if y0_all else (0.0, 1.0)))
+        # uv coverage: equal scales on both axes, centred on (0, 0), for
+        # the frame the plot is drawn in -- the full extent, so Plot and
+        # Reset show it; a zoom is free (uvcoverage slice 2).
+        if _uvc.uv_pair(xaxis, _uv_y) and x0_all:
+            full_x_range, full_y_range = _uvc.equal_scale_ranges(
+                full_x_range, full_y_range, width, height)
 
         xr_ = x_range if x_range is not None else full_x_range
         yr_ = y_range if y_range is not None else full_y_range
@@ -1239,6 +1271,7 @@ class MSv4Backend(XArrayReader):
             dataframes, layers, x0, x1, y0, y1, width, height, x_step=x_step,
         )
 
+        _t_ph = time.perf_counter()
         rendered = tuple(
             _scatter_render.render_layer(
                 render_df, lyr,
@@ -1247,6 +1280,7 @@ class MSv4Backend(XArrayReader):
             )
             for lyr, render_df in zip(layers, render_dataframes)
         )
+        _reader_mod.phases_add("bin", time.perf_counter() - _t_ph)
 
         ref_canvas_width = ref_canvas_height = None
         if ref_scale is not None:
@@ -1258,6 +1292,7 @@ class MSv4Backend(XArrayReader):
             # full rationale (building a reference for one now would
             # silently aggregate by the plotted Y column instead of the
             # color source on every subsequent pan/zoom).
+            _t_ph = time.perf_counter()
             rendered = tuple(
                 render if lyr.coloring == "statistical" else _dc_replace(
                     render,
@@ -1271,6 +1306,7 @@ class MSv4Backend(XArrayReader):
                 )
                 for lyr, render, render_df in zip(layers, rendered, render_dataframes)
             )
+            _reader_mod.phases_add("reference", time.perf_counter() - _t_ph)
 
         # Part 6 Slice 2 (2026-09): the per-antenna quantitative readout
         # -- mirrors MSv2Backend.query_columns' own identical handling
@@ -1496,6 +1532,8 @@ class MSv4Backend(XArrayReader):
                 else:
                     # stat= only where needed: see _query_partition_scatter.
                     _kw = {"stat": stat} if axis in STAT_QUANTITIES else {}
+                    if axis in UV_PLANE_AXES:
+                        _kw["ds"] = ds
                     lazy_y = self._lazy_quantity(vis, flag, axis, pol, **_kw)
                     all_lazy.append(lazy_y)
                     layout.append((p_idx, "y", key))
@@ -1506,7 +1544,8 @@ class MSv4Backend(XArrayReader):
             # that method's own NotImplementedError) -- REAL stands in
             # for it here, same shape as either part.
             template_axis, template_pol = yaxes_local[0]
-            if template_axis == Axis.Z_SCORE or template_axis in STAT_QUANTITIES:
+            if (template_axis == Axis.Z_SCORE or template_axis in STAT_QUANTITIES
+                    or template_axis in UV_PLANE_AXES):
                 # Only the shape matters for the template.
                 template_axis = Axis.REAL
             template = self._lazy_quantity(vis, flag, template_axis, template_pol)
@@ -1700,7 +1739,7 @@ class MSv4Backend(XArrayReader):
         # actual score is computed once, after concatenation, by
         # XArrayReader._finalize_zscore_frame, shared with MSv2Backend).
         # The only difference from that method is this backend's
-        # 4-argument _lazy_quantity (no ds param).
+        # _lazy_quantity (ds only for the uv-plane axes).
         lazy_y: dict[tuple[Axis, str], xr.DataArray] = {}
         lazy_zscore_imag: dict[tuple[Axis, str], xr.DataArray] = {}
         for axis, pol in yaxes_local:
@@ -1714,6 +1753,8 @@ class MSv4Backend(XArrayReader):
                 # any subclass) replace _lazy_quantity with functions of
                 # the original signature.
                 _kw = {"stat": stat} if axis in STAT_QUANTITIES else {}
+                if axis in UV_PLANE_AXES:
+                    _kw["ds"] = ds
                 lazy_y[(axis, pol)] = self._lazy_quantity(vis, flag, axis, pol,
                                                           **_kw)
 
@@ -1898,11 +1939,30 @@ class MSv4Backend(XArrayReader):
         flag: xr.DataArray,
         axis: Axis,
         pol: str,
+        ds: Optional[xr.Dataset] = None,
         stat=None,
     ) -> xr.DataArray:
-        """Return a lazy DataArray for the requested axis and polarization."""
+        """Return a lazy DataArray for the requested axis and polarization.
+
+        ``ds`` (uvcoverage, 2026-12): the source Dataset, needed only for
+        the uv-plane axes (``axes.UV_PLANE_AXES``), which come from UVW.
+        Callers pass it only for those, as they pass ``stat`` only for
+        the window statistics, so replacements of this method with the
+        original four-argument signature (tests) keep working.  Until
+        then this backend had no U/V-as-Y path at all, while the Y
+        dropdown offered them: a NotImplementedError on MSv4 only.
+        """
         vis_pol  = vis.sel(polarization=pol)
         flag_pol = flag.sel(polarization=pol)
+
+        if axis in UV_PLANE_AXES:
+            # As MSv2Backend._lazy_quantity: geometry, masked by flags.
+            if ds is None:
+                raise ValueError(
+                    f"Axis.{axis.name} requires ds (the source Dataset) "
+                    f"for the UVW array; pass ds= from the caller."
+                )
+            return self._uv_plane(ds, axis).broadcast_like(vis_pol).where(~flag_pol)
 
         if axis in STAT_QUANTITIES:
             # HRS H2 slice 3 (2026-10): Phase RMS / Coherence as a
@@ -1934,7 +1994,7 @@ class MSv4Backend(XArrayReader):
         else:
             raise NotImplementedError(
                 f"Axis {axis} is not a supported scatter y-axis. "
-                f"Use AMPLITUDE, PHASE, REAL, or IMAGINARY."
+                f"Use AMPLITUDE, PHASE, REAL, IMAGINARY, U, V, U (λ) or V (λ)."
             )
 
         return q.where(~flag_pol)
@@ -1952,7 +2012,7 @@ class MSv4Backend(XArrayReader):
         immediately so the caller receives a clear message rather than a
         confusing KeyError from a missing UVW variable.
         """
-        _UV_AXES = (Axis.UVDIST, Axis.UVDIST_LAMBDA, Axis.U, Axis.V)
+        _UV_AXES = (Axis.UVDIST, Axis.UVDIST_LAMBDA) + tuple(UV_PLANE_AXES)
         if self.is_single_dish and xaxis in _UV_AXES:
             raise NotImplementedError(
                 f"Axis.{xaxis.name} is not applicable for single-dish data: "
@@ -1973,10 +2033,8 @@ class MSv4Backend(XArrayReader):
                 dims=["frequency"],
             )
             return chan.broadcast_like(template)
-        elif xaxis == Axis.U:
-            return self._resolve_uvw(ds).sel(uvw_label="u").broadcast_like(template)
-        elif xaxis == Axis.V:
-            return self._resolve_uvw(ds).sel(uvw_label="v").broadcast_like(template)
+        elif xaxis in UV_PLANE_AXES:
+            return self._uv_plane(ds, xaxis).broadcast_like(template)
         else:
             raise NotImplementedError(
                 f"Axis {xaxis} is not a supported scatter x-axis."
@@ -2543,8 +2601,8 @@ class MSv4Backend(XArrayReader):
         """Exact per-sample identity spans for a scatter rectangle.
 
         Mirrors ``MSv2Backend.probe_scatter_region`` exactly, except this
-        backend's ``_lazy_quantity`` takes no ``ds`` argument (MSv4 has no
-        Axis.U/Axis.V-as-y-axis path -- see ``_lazy_quantity`` above).
+        backend's ``_lazy_quantity`` takes ``ds`` only for the uv-plane
+        axes (see ``_lazy_quantity`` above).
         See ``XArrayReader.probe_scatter_region`` for the full contract.
 
         Like ``probe_raster_pixel``/``identity_tables`` above, this does
@@ -2602,6 +2660,8 @@ class MSv4Backend(XArrayReader):
                             getattr(selection, "stat_chan_window", "off"),
                             getattr(selection, "detrend", True))}
                        if yaxis in STAT_QUANTITIES else {})
+                if yaxis in UV_PLANE_AXES:
+                    _kw["ds"] = ds
                 lazy_y = self._lazy_quantity(vis, flag, yaxis, pol, **_kw)
                 lazy_x = self._lazy_x_axis(ds, x_axis, lazy_y)
                 mask = ((lazy_x >= x0) & (lazy_x <= x1) &

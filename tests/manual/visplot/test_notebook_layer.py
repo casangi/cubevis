@@ -46,6 +46,9 @@ def test_notebook_returns_the_plotter_unshown(ms):
 
 
 def test_casashell_notebook_is_the_same_entry_point(ms):
+    # The casashell wrapper imports casashell itself: only in a CASA shell
+    # environment (2026-12-11: elsewhere it failed instead of skipping).
+    pytest.importorskip("casashell")
     from cubevis.private.casashell.visplot import visplot as shell
     from cubevis.toolbox.visplot import VisibilityPlotter
     vp = shell.notebook(ms=ms)

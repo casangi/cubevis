@@ -1411,6 +1411,35 @@ def _build_layer_reference(
     )
 
 
+def level2_reason(
+    ref, x0: float, x1: float, y0: float, y1: float,
+    canvas_w: int, canvas_h: int, ref_covers_all_data: bool = False,
+) -> str:
+    """Why ``needs_level2_requery`` says True, in words, for the redraw
+    timing line (2026-12-13); "" when it would say False."""
+    if ref is None or ref.skip_reason is not None:
+        return "no reference"
+    agg = ref.ref_agg if ref.ref_agg is not None else ref.ref_cube
+    if agg is None or x1 <= x0 or y1 <= y0 or canvas_w <= 0 or canvas_h <= 0:
+        return "no reference"
+    rx0, rx1 = ref.ref_x_range
+    ry0, ry1 = ref.ref_y_range
+    out = []
+    if (x0 < rx0 or x1 > rx1 or y0 < ry0 or y1 > ry1) and not ref_covers_all_data:
+        out.append("view reaches outside the reference")
+    h, w = agg.shape[0], agg.shape[1]
+    # how much finer than the reference the view needs, per axis (> 1: too fine)
+    fx = ((rx1 - rx0) / w) / ((x1 - x0) / canvas_w) if w else float("inf")
+    fy = ((ry1 - ry0) / h) / ((y1 - y0) / canvas_h) if h else float("inf")
+    step = getattr(ref, "ref_x_step", None)
+    x_complete = step is not None and step > 0 and w >= int((rx1 - rx0) / step)
+    if fx > 1 and not x_complete:
+        out.append(f"x needs {fx:.2f}x the reference's resolution")
+    if fy > 1:
+        out.append(f"y needs {fy:.2f}x the reference's resolution")
+    return "; ".join(out)
+
+
 def needs_level2_requery(
     ref: Optional[ScatterLayerReference],
     x0: float, x1: float, y0: float, y1: float,

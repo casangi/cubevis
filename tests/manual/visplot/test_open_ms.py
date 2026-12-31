@@ -255,20 +255,26 @@ class TestHandler:
 
 @needs_ms
 def test_second_page_has_only_its_own_load_scripts(second_ms, monkeypatch):
-    """curdoc() is the process's: a plotter in its own tab drops the
-    load-time scripts an earlier one added there, so the second page does
+    """Each plotter's load-time scripts are init scripts of its own app
+    context (2026-12-11; before, DocumentReady callbacks on curdoc(),
+    which the page saved for a tab never carried), so a second page does
     not run the first one's (with the first one's pipes)."""
     from bokeh.io import curdoc
     from cubevis.toolbox.visplot import visibility_plotter as V
     a = _make(transport="websocket", theme="light")
     try:
-        mine_a = list(V._TAB_DOCUMENT_READY)
+        def load(vp):
+            return [s for s, _id, d in (vp._app_context.init_scripts or [])
+                    if d == "visplot: on page load"]
+        mine_a = load(a)
         assert mine_a
         b = V.VisibilityPlotter(ms=second_ms, transport="websocket", theme="light")
         try:
+            assert b._app_context is not a._app_context
+            assert load(b)
+            assert not any(s is x for s in load(b) for x in mine_a)
             cbs = curdoc().callbacks.js_event_callbacks.get("document_ready", [])
-            assert not any(cb is x for cb in cbs for x in mine_a)
-            assert all(any(cb is x for cb in cbs) for x in V._TAB_DOCUMENT_READY)
+            assert not cbs
         finally:
             b.close()
     finally:

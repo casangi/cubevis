@@ -59,6 +59,7 @@ from concurrent.futures import ThreadPoolExecutor, as_completed
 from dataclasses import replace as _dc_replace
 from typing import Optional
 
+import time
 import numpy as np
 import pandas as pd
 import xarray as xr
@@ -70,6 +71,7 @@ try:
 except ImportError:
     HAS_DASK = False
 
+from . import reader as _reader_mod
 from .reader import (
     check_scatter_memory,
     expand_polarization,
@@ -103,7 +105,8 @@ from ._raster_stats import (
     STAT_QUANTITIES, paint_phase_stat, reduce_phase_stat, scatter_stat_spec,
 )
 from ..selection import DEFAULT_AVERAGING, DEFAULT_BASELINE_COMBINE
-from ..axes import Axis, AxisInfo, AxisType
+from ..axes import Axis, AxisInfo, AxisType, UV_PLANE_AXES
+from . import _uv_coverage as _uvc
 from ..selection import SelectionSpec
 
 log = logging.getLogger(__name__)
@@ -708,6 +711,17 @@ class MSv2Backend(XArrayReader):
         """
         return self._uvdist_m(ds) * ds.coords["frequency"] / _C_MS
 
+    def _uv_plane(self, ds: xr.Dataset, axis: Axis) -> xr.DataArray:
+        """U or V (uvcoverage, 2026-12): ``Axis.U``/``Axis.V`` in metres,
+        shape (time, baseline_id); ``Axis.U_LAMBDA``/``Axis.V_LAMBDA`` in
+        wavelengths at each channel's frequency, shape (time,
+        baseline_id, frequency).  Lazy; reads only UVW."""
+        label = "u" if axis in (Axis.U, Axis.U_LAMBDA) else "v"
+        comp = ds["UVW"].sel(uvw_label=label)
+        if axis in (Axis.U_LAMBDA, Axis.V_LAMBDA):
+            return comp * ds.coords["frequency"] / _C_MS
+        return comp
+
     def _estimate_samples(
         self,
         ds: xr.Dataset,
@@ -1092,7 +1106,15 @@ class MSv2Backend(XArrayReader):
         all_keys = yaxes + [k for k in color_keys if k not in yaxes]
         # Part 6: frames come from the per-layer cache when this selection
         # was already read (a pan, zoom, recolor or export), else from disk.
+        _t_ph = time.perf_counter()
         dataframes = self._query_columns_cached(xaxis, all_keys, selection)
+        _reader_mod.phases_add("frames", time.perf_counter() - _t_ph)
+        # uv coverage (uvcoverage slice 2): the mirror points (-u, -v),
+        # appended after every cache -- the same visibilities drawn twice,
+        # so extents, the canvas and the hover grid all follow.
+        _uv_y = [lyr.y_axis for lyr in layers]
+        if _uvc.mirror_on(xaxis, _uv_y, selection):
+            dataframes = {k: _uvc.mirror_frame(df) for k, df in dataframes.items()}
         # Gaps closed (issue #36): X = Time or Frequency on the closed
         # axis the widget made from the selection's runs (reader.axis_runs).
         if x_runs and xaxis in (Axis.TIME, Axis.FREQUENCY):
@@ -1149,6 +1171,12 @@ class MSv2Backend(XArrayReader):
             *((min(x0_all), max(x1_all)) if x0_all else (0.0, 1.0)))
         full_y_range = _scatter_render.nonzero_span(
             *((min(y0_all), max(y1_all)) if y0_all else (0.0, 1.0)))
+        # uv coverage: equal scales on both axes, centred on (0, 0), for
+        # the frame the plot is drawn in -- the full extent, so Plot and
+        # Reset show it; a zoom is free (uvcoverage slice 2).
+        if _uvc.uv_pair(xaxis, _uv_y) and x0_all:
+            full_x_range, full_y_range = _uvc.equal_scale_ranges(
+                full_x_range, full_y_range, width, height)
 
         xr_ = x_range if x_range is not None else full_x_range
         yr_ = y_range if y_range is not None else full_y_range
@@ -1162,6 +1190,7 @@ class MSv2Backend(XArrayReader):
             dataframes, layers, x0, x1, y0, y1, width, height, x_step=x_step,
         )
 
+        _t_ph = time.perf_counter()
         rendered = tuple(
             _scatter_render.render_layer(
                 render_df, lyr,
@@ -1170,6 +1199,7 @@ class MSv2Backend(XArrayReader):
             )
             for lyr, render_df in zip(layers, render_dataframes)
         )
+        _reader_mod.phases_add("bin", time.perf_counter() - _t_ph)
 
         ref_canvas_width = ref_canvas_height = None
         if ref_scale is not None:
@@ -1191,6 +1221,7 @@ class MSv2Backend(XArrayReader):
             # handling on the client side -- see that side's own
             # needs_level2_requery, which already treats "no reference"
             # as "always re-query" for whichever layer lacks one.
+            _t_ph = time.perf_counter()
             rendered = tuple(
                 render if lyr.coloring == "statistical" else _dc_replace(
                     render,
@@ -1204,6 +1235,7 @@ class MSv2Backend(XArrayReader):
                 )
                 for lyr, render, render_df in zip(layers, rendered, render_dataframes)
             )
+            _reader_mod.phases_add("reference", time.perf_counter() - _t_ph)
 
         # Part 6 Slice 2 (2026-09): the per-antenna quantitative readout
         # (design doc §7.6, §7.10) -- computed once per eligible layer,
@@ -1651,8 +1683,8 @@ class MSv2Backend(XArrayReader):
     ) -> xr.DataArray:
         """Return a lazy DataArray for the requested axis and polarization.
 
-        Masked with NaN at flagged/padded positions — except U/V, see
-        below.
+        Masked with NaN at flagged/padded positions, U and V included
+        (uvcoverage, 2026-12; see ``_uv_plane``).
 
         Uses dask.array.absolute() and dask.array.angle() directly for
         AMPLITUDE and PHASE rather than xr.apply_ufunc().  This avoids
@@ -1661,10 +1693,10 @@ class MSv2Backend(XArrayReader):
         meta array.  The dask.array operations are complex-aware and
         produce the correct float64 output dtype without any warnings.
 
-        ``ds`` : the source Dataset, required only for ``Axis.U``/
-        ``Axis.V`` (needs the ``UVW`` array, which isn't derivable from
-        ``vis``/``flag`` alone the way the other quantities are) —
-        optional for every other axis, which don't need it.
+        ``ds`` : the source Dataset, required only for the uv-plane
+        axes (``axes.UV_PLANE_AXES``: they need the ``UVW`` array, which
+        isn't derivable from ``vis``/``flag`` alone the way the other
+        quantities are) — optional for every other axis.
         """
         vis_pol  = vis.sel(polarization=pol)
         flag_pol = flag.sel(polarization=pol)
@@ -1682,25 +1714,24 @@ class MSv2Backend(XArrayReader):
                     f"the caller resolves it from the x axis.")
             return paint_phase_stat(vis_pol, flag_pol, axis, stat).where(~flag_pol)
 
-        if axis in (Axis.U, Axis.V):
-            # Geometry-derived, not visibility-derived: the same value
-            # regardless of polarization, and deliberately NOT flag-
-            # masked -- matches _lazy_x_axis's existing Axis.U/Axis.V
-            # handling exactly (same quantity, same semantics, whether
-            # it's playing the X or Y role). A UV-coverage plot should
-            # show every baseline sample that was actually observed,
-            # flagged or not -- the point is showing sampling coverage,
-            # not current data quality, and masking would misleadingly
-            # hide real coverage. Added to let Axis.V work as a scatter
-            # Y-axis (previously NotImplementedError'd here) -- see
-            # visplot-testing-handoff's u-vs-v UV-coverage test.
+        if axis in UV_PLANE_AXES:
+            # Geometry-derived: the same value for every correlation,
+            # computed from UVW alone (no VISIBILITY read; ``vis_pol``
+            # only lends its shape).  Masked by flags like every other
+            # quantity (uvcoverage, 2026-12): a flagged sample is not
+            # drawn, and the "Show flagged data" overlay (flag view
+            # "flagged") draws exactly the flagged ones.  Until then U/V
+            # were left unmasked here on purpose ("coverage, not data
+            # quality") -- but only this path honoured that: the cached
+            # raw-frame path (``frame_keep_mask``), which serves nearly
+            # every scatter, has always hidden flagged U/V rows, and an
+            # unmasked overlay would paint every point as flagged.
             if ds is None:
                 raise ValueError(
                     f"Axis.{axis.name} requires ds (the source Dataset) "
                     f"for the UVW array; pass ds= from the caller."
                 )
-            label = "u" if axis == Axis.U else "v"
-            return ds["UVW"].sel(uvw_label=label).broadcast_like(vis_pol)
+            return self._uv_plane(ds, axis).broadcast_like(vis_pol).where(~flag_pol)
 
         if axis == Axis.AMPLITUDE:
             # da.absolute() is complex-aware: |a+bj| -> sqrt(a²+b²), float64
@@ -1725,7 +1756,7 @@ class MSv2Backend(XArrayReader):
         else:
             raise NotImplementedError(
                 f"Axis {axis} is not a supported scatter y-axis. "
-                f"Use AMPLITUDE, PHASE, REAL, IMAGINARY, U, or V."
+                f"Use AMPLITUDE, PHASE, REAL, IMAGINARY, U, V, U (λ) or V (λ)."
             )
 
         return q.where(~flag_pol)
@@ -1754,10 +1785,8 @@ class MSv2Backend(XArrayReader):
                 dims=["frequency"],
             )
             return chan.broadcast_like(template)
-        elif xaxis == Axis.U:
-            return ds["UVW"].sel(uvw_label="u").broadcast_like(template)
-        elif xaxis == Axis.V:
-            return ds["UVW"].sel(uvw_label="v").broadcast_like(template)
+        elif xaxis in UV_PLANE_AXES:
+            return self._uv_plane(ds, xaxis).broadcast_like(template)
         else:
             raise NotImplementedError(
                 f"Axis {xaxis} is not a supported scatter x-axis."

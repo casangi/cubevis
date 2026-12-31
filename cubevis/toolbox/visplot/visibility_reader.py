@@ -176,3 +176,8 @@ class VisibilityReader(Protocol):
         Returns an ``IdentityTables`` (see ``data/reader.py``).
         """
         ...
+
+    def values_with_rows(self, axis, selection=None):
+        """Return iteration-axis values that have visibility rows."""
+        ...
+        

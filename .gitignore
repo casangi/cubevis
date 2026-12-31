@@ -111,6 +111,10 @@ __pycache__/
 
 # test data
 test/ic2233_1.ms/
+testdata/
+
+# vscode settings
+.vscode
 
 # generated version files:
 cubevis/_js_versions.py
@@ -123,3 +127,5 @@ docs/build/
 
 # pdm-backend build staging (pdm build, setup HOST --devel)
 .pdm-build/
+tests/manual/visplot/visplot-tests.toml
+tests/manual/visplot/visplot-bench.toml

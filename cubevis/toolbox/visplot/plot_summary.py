@@ -204,6 +204,10 @@ def _slot_settings(plotter, slot) -> dict:
                  scatter_avg_time=s._avg_time or "off",
                  scatter_avg_chan=s._avg_chan or "off",
                  averaging=s._averaging or plotter._averaging)
+        # Mirror points (uvcoverage slice 2): only when off, the default
+        # being on.
+        if not getattr(s, "uv_mirror", True):
+            d["scatter_uv_mirror"] = False
         _gap_settings(d, s)
         if s._detrend is not None or s._stat_time_window is not None:
             d.update(detrend=bool(plotter._detrend if s._detrend is None else s._detrend),
@@ -214,6 +218,13 @@ def _slot_settings(plotter, slot) -> dict:
                                        if s._stat_chan_window is None
                                        else s._stat_chan_window))
     return d
+
+
+def _uv_scatter(s) -> bool:
+    """Is scatter *s* a uv plot (U / V on both axes; uvcoverage)?"""
+    from .axes import UV_PLANE_AXES
+    return (getattr(s, "_x_dim", None) in UV_PLANE_AXES and bool(s.layers)
+            and all(l.y_axis in UV_PLANE_AXES for l in s.layers))
 
 
 def _gap_settings(d: dict, panel) -> None:
@@ -489,6 +500,9 @@ def describe(plotter, slot_id: str, viewport=None) -> dict:
             ("Average over time", s._avg_time or "off"),
             ("Average over channels", s._avg_chan or "off"),
             ("Averaging (vector / scalar)", s._averaging or plotter._averaging),
+            *((("Mirror points (\u2212u, \u2212v)",
+                "yes" if getattr(s, "uv_mirror", True) else "no"),)
+              if _uv_scatter(s) else ()),
             ("Time gaps", getattr(s, "time_gaps", "shown")),
             ("Frequency gaps", getattr(s, "freq_gaps", "shown")),
             ("Phase slope removed", "as the plotter" if s._detrend is None

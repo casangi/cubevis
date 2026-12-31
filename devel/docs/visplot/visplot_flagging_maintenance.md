@@ -174,9 +174,26 @@ Raster: `_flag_mask(ds)` computes the view lazily with dask
   finalized after the view, so its reference population is the drawn one.
 * The process-wide `_FrameCache` (LRU, thread-safe, coalesces concurrent
   identical reads) has a budget: `frame_cache_mb` /
-  `CUBEVIS_VISPLOT_FRAME_CACHE_MB`, else 1/10 of RAM clamped to
-  [256 MiB, 4 GiB].  **If frames do not fit, every flag / redraw re-reads them**
-  (logged, §5).
+  `CUBEVIS_VISPLOT_FRAME_CACHE_MB` (held to 85 % of RAM unless the value
+  ends in `!`), else by host (`_frame_cache_budget`: 1/10 of RAM under
+  12 GiB; above, with the floor on (`_floor_active`: a floor and a way to
+  measure free memory) half of RAM up to 48 GiB, without it 40 %, at most
+  half of what is free at start-up and 32 GiB; compute nodes at least 40 %
+  of free up to 64 GiB).  **If frames do not fit, every flag /
+  redraw re-reads them** (logged, §5).  Independently, `_FrameCache.relieve`
+  keeps `CUBEVIS_VISPLOT_MEMORY_FLOOR_MB` free (default 15 % of RAM, ≥ 2 GiB,
+  ≤ 25 %): below it, before a read and before a put, it gives back LRU
+  frames and caches nothing new (stats `floor_evictions`, `floor_skips`;
+  one WARNING per episode).
+* Raster results are kept per backend (`XArrayReader.query_raster_cached`,
+  via `LocalVisibilityReader.query_raster`; `CUBEVIS_VISPLOT_RASTER_CACHE_MB`,
+  default 256).  Key: axes, quantity, correlation, `max_cells`, the
+  selection fingerprint (`baseline_combine` ignored when each cell is one
+  baseline), `cache_generation`, `pending_version` (must equal the
+  backend's installed version, else not kept) and `_cv_disk_epoch` (bumped,
+  and the cache cleared, by `commit_pending_flags` / `restore_flag_backup`).
+  **Anything new that changes a raster without changing one of these must
+  bump one of them.**
 * Single-dish stores (no `baseline_id`) cannot carry identity: detected
   before reading (`_cv_raw_unsupported`) and served by the legacy per-state
   cache.
@@ -324,6 +341,7 @@ the CASA write path.
 | `visplot timing: Raster/Scatter redraw N s (after a flag change)` | per-panel re-render |
 | `visplot commit (arcae): {expected, rows, write+reopen, verify, refresh_frames}` | commit steps |
 | `visplot frame cache: evicted …` / WARNING `… exceeds the … budget` | cache too small → re-reads |
+| WARNING `visplot frame cache: memory is low …` | free memory under the floor: frames given back, re-reads until memory is free |
 
 `CUBEVIS_DEBUG=1` adds remote call logging; `CUBEVIS_FRAME_DEBUG=1`
 (+ `CUBEVIS_FRAME_DEBUG_PATH`) traces transport frames (slow; transport bugs

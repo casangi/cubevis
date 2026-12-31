@@ -11243,7 +11243,7 @@ if (!r.ok) {
                 # bottoms align, each still scrolling independently via
                 # its own overflow-y here.
             },
-        )
+        ]
         # Every section keeps its own height (2026-10-08).  Bokeh's
         # layout stylesheet caps each child of a column at
         # ``max-height: 100%``; in a sidebar that scrolls, a section

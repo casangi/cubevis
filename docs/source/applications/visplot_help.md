@@ -445,7 +445,7 @@ See also {ref}`cap-colormaps`.
 
 One point per baseline and correlation for each stretch of time and block
 of channels, instead of one per sample: what a spectrum or a time series
-needs. Set in the panel's own settings (its **⚙**, under the plot or in
+needs. Set in the panel's own settings (its **⚙**, under the plot at the right or in
 its toolbar), not the Data drawer: each panel can average differently.
 
 * **Average over time**: *Off* (every integration), *Scan* (a spectrum

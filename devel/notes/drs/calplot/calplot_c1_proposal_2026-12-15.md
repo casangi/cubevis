@@ -573,7 +573,7 @@ Hya steps:
   for the first paint) and `NARROW_BASELINES_JS` (a CDSView IndexFilter).
   Darrell had ticked DV22, then DA42&DA45 from the full list, which
   overrode the antenna.
-- A ⚙ under each panel (beside the cursor readout) opens its settings,
+- A ⚙ under each panel (at the end of the cursor readout) opens its settings,
   as the toolbar's gear does: a short panel's toolbar (Over / Under) put
   the gear in the "⋯" menu. Bokeh 3 groups a toolbar's tools by kind
   (gestures before actions), so the gear cannot simply go first there.

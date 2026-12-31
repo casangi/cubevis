@@ -11376,7 +11376,7 @@ if (!r.ok) {
             # Where averaging is (Darrell, 2026-12-30, looked for it here):
             # each panel's own settings, as the Data drawer picks the data
             Div(text="<i>Averaging over time or channels: each scatter panel's "
-                     "\u2699 (under the plot or in its toolbar).</i>",
+                     "\u2699 (right, under the plot, or in its toolbar).</i>",
                 width=_SIDEBAR_WIDTH, stylesheets=[dark], margin=(6, 0, 10, 5),
                 styles={"color": "var(--cv-muted, #a6adc8)", "font-size": "11px"}),
         ]

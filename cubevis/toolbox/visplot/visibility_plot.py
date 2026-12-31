@@ -1357,11 +1357,12 @@ class VisibilityPlot(Model):
         # short panel puts its gear in the "⋯" menu.  Hidden until the app
         # wires it to a settings column (VisibilityPlotter._build_gear_column).
         self._gear_btn = Button(label="\u2699", width=26, height=24, visible=False,
-                                margin=(4, 0, 0, 5), button_type="default",
+                                margin=(4, 5, 0, 0), button_type="default",
                                 html_attributes={"title": "Configure this panel"})
         self._layout = column(
             self._fig,
-            row(self._gear_btn, self._info_column, sizing_mode="stretch_width",
+            # at the end of the cursor readout (Darrell, 2026-12-31)
+            row(self._info_column, self._gear_btn, sizing_mode="stretch_width",
                 styles={"align-items": "flex-start"}),
             sizing_mode="stretch_width",
         )

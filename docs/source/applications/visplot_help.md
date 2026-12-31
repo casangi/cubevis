@@ -23,6 +23,9 @@ what each feature is for; this page describes each control.
 Tick rows to select.
 
 * **Antennas ticked**: their baselines to every other antenna.
+  The Baseline table then lists only those baselines (with **Both
+  ends**, only those between ticked antennas), and unticks any ticked
+  baseline it no longer lists; **Show all baselines** lists every one.
 * **Baselines ticked**: exactly those; they override the antennas.
 * **Nothing ticked**: all antennas, or all baselines.
 * The text box under each table sets the ticks from text: for antennas,
@@ -428,6 +431,9 @@ data.
 * **Min** and **max** (or a drag on the histogram) clip the range;
   **threshold** highlights everything above a cutoff.
 * Phase is fixed at −180..180°, linear, with a cyclic colormap.
+* A panel's color bars sit under it, folded to one line (each bar's
+  name, a swatch and its range); click the line for the full bars. A
+  bar stays open or folded, as you left it, through **Plot**.
 
 See also {ref}`cap-colormaps`.
 
@@ -439,7 +445,8 @@ See also {ref}`cap-colormaps`.
 
 One point per baseline and correlation for each stretch of time and block
 of channels, instead of one per sample: what a spectrum or a time series
-needs.
+needs. Set in the panel's own settings (its **⚙**, under the plot or in
+its toolbar), not the Data drawer: each panel can average differently.
 
 * **Average over time**: *Off* (every integration), *Scan* (a spectrum
   per scan, with X Frequency or Channel), or a length (from the start of
@@ -456,6 +463,9 @@ needs.
   box takes every sample behind the points it encloses.
 
 ## Presets
+
+The View drawer marks the view chosen last; pressing it again sets that
+view's panels anew, after you have changed them.
 
 (vp-preset-waterfall-all)=
 

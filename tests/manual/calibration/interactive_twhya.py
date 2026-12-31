@@ -58,11 +58,16 @@ def _paths(d: Path) -> dict:
 STEPS = [
     Step("TW Hya", "Round 1: a phase table on the target",
          'from cubevis import visplot\n'
-         'visplot(vis="{MS}", callib="{C1}", datacolumn="onthefly")\n'
-         'Field TW Hya (5), Phase vs Time, a baseline with DV22, XX and YY; DATA then OTF.',
-         'DATA: slow phase drifts of a few tens of degrees.  OTF: flatter, near the source\'s '
-         'own phase.  Other fields: OTF equals DATA (the guide applies to field 5 only; the '
-         'round-1 Cal Library selects it).'),
+         'visplot(vis="{MS}", callib="{C1}", datacolumn="onthefly",\n'
+         '        scatter_avg_chan="all", scatter_avg_time=30)\n'
+         'Field TW Hya (5), Phase vs Time, a baseline WITH DV22 (the reference antenna: '
+         'its baselines show each other antenna\'s correction), XX and YY; DATA then OTF.  '
+         'Unaveraged, one channel of one integration is mostly noise (TW Hya is weak): '
+         'its phase fills ±180° in both columns.',
+         'DATA: a phase offset from scan to scan (solint inf: one solution a scan, a few '
+         'tens of degrees).  OTF: those offsets gone, the scans at one level near the '
+         'source\'s own phase.  Other fields: OTF equals DATA (the round-1 Cal Library '
+         'selects field 5 only).'),
     Step("TW Hya", "Round 2: failed solutions flag data",
          'visplot(vis="{MS1}", callib="{C2}", datacolumn="onthefly", flag_show_flagged=True)\n'
          'Field TW Hya, Baseline vs Time, XX.',
@@ -73,8 +78,9 @@ STEPS = [
          'over antennas.',
          'Flagged solutions where the light blue is; phases within ±30°.'),
     Step("TW Hya", "Round 3: one solution for both polarizations",
-         'visplot(vis="{MS2}", callib="{C3}", datacolumn="onthefly")\n'
-         'Field TW Hya, Phase vs Time, a baseline with DV22, XX and YY.',
+         'visplot(vis="{MS2}", callib="{C3}", datacolumn="onthefly",\n'
+         '        scatter_avg_chan="all", scatter_avg_time=30)\n'
+         'Field TW Hya, Phase vs Time, a baseline with DV22, XX and YY; DATA then OTF.',
          'XX and YY move together (gaintype T: the same correction for both).'),
     Step("TW Hya", "Round 4: two tables, amplitude and phase",
          'visplot(vis="{MS3}", callib="{C4}", datacolumn="onthefly")\n'

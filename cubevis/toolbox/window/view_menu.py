@@ -69,6 +69,10 @@ const chosen = (name) => {
     recent.unshift(name);
     if (recent.length > RECENT) recent.length = RECENT;
     menu_btn.label = 'View: ' + (labels[name] || name) + ' ▾';
+    // The View drawer marks the view last chosen (2026-12-30); it stays
+    // pressable, to set the view's panels again after changing them.
+    for (const [n, b] of Object.entries(btns || {}))
+        if (b) b.button_type = (n === name) ? 'primary' : 'default';
 };
 window.__cvViewMenuFor = window.__cvViewMenuFor || {};
 window.__cvViewMenuFor[uid] = {toggle, close, chosen, recent: () => recent.slice()};

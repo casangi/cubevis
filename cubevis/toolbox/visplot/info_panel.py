@@ -116,6 +116,8 @@ ITEM_KEYS = {
 #: Sized so "All" checked, everything with real content, still totals
 #: well under a typical panel's own height budget.
 ITEM_HEIGHTS = {"cursor": 60, "legend": 90, "colorbar": 100}
+#: the colour bar's box is as tall as its content (one line folded), at most
+#: its ITEM_HEIGHTS (2026-12-30)
 
 
 # --------------------------------------------------------------------------- #
@@ -311,8 +313,53 @@ def _antenna_summary_html(summary: Any) -> str:
     )
 
 
+#: Folded colour bars (2026-12-30): a ``<details>`` whose one-line summary
+#: names each bar with a small swatch and its range; opened, the full bars.
+#: The open/closed state is kept per Div (``window.__cvCbOpen[key]``) by
+#: the inline ``ontoggle`` and put back after each new text by
+#: ``CB_REOPEN_JS``.
+_CB_TOGGLE = ("var k=this.dataset.k,o=this.open;(window.__cvCbOpen=window.__cvCbOpen||{})[k]=o;"
+              "try{for(const v of Bokeh.index.find_all_by_id(k)){"
+              "const d=(v.shadow_el||v.el).querySelector('details.cv-cb');"
+              "if(d&&d.open!==o)d.open=o;}}catch(e){}")
+
+#: On the colour bar Div's text change (args: div): after Bokeh redraws it,
+#: every view of the Div (visplot lays each panel out twice) opens or closes
+#: its ``<details>`` as the user last left it.
+CB_REOPEN_JS = """
+const key = div.id;
+window.__cvCbOpen = window.__cvCbOpen || {};
+window.__cvCbSync = window.__cvCbSync || function (k, open) {
+    try {
+        for (const v of Bokeh.index.find_all_by_id(k)) {
+            const d = (v.shadow_el || v.el).querySelector('details.cv-cb');
+            if (d && d.open !== open) d.open = open;
+        }
+    } catch (e) {}
+};
+// Bokeh redraws the Div after this runs, at a time of its own: try a few
+// times (a <details> drawn later starts closed)
+for (const ms of [0, 60, 200, 600])
+    setTimeout(function () { window.__cvCbSync(key, !!window.__cvCbOpen[key]); }, ms);
+"""
+
+
+def _cb_summary(drawn_specs) -> str:
+    parts = []
+    for label, picks, lo, hi in drawn_specs:
+        parts.append(
+            "<span style='white-space:nowrap;margin-right:12px'>"
+            f"{_html.escape(label)} "
+            "<span style='display:inline-block;width:42px;height:7px;border-radius:2px;"
+            f"vertical-align:middle;background:linear-gradient(to right,{','.join(picks)})'>"
+            "</span> "
+            f"<span style='font-family:monospace'>{_html.escape(lo)}\u2013{_html.escape(hi)}"
+            "</span></span>")
+    return "".join(parts)
+
+
 def colorbar_html(bands: Iterable[Any], *, max_stops: int = 24,
-                  n_ticks: int = 3) -> str:
+                  n_ticks: int = 3, key: Optional[str] = None) -> str:
     """HTML colorbar(s) for the live info block, from ``ColorBand``s.
 
     Draws exactly what ``png_export`` would draw for the same bands: the
@@ -350,6 +397,7 @@ def colorbar_html(bands: Iterable[Any], *, max_stops: int = 24,
     if not drawn:
         return ""
     out: List[str] = []
+    specs = []                      # (label, picks, low, high) for the folded line
     for b in drawn:
         cmap = [str(c) for c in b.cmap]
         k = max(2, min(max_stops, len(cmap)))
@@ -371,6 +419,7 @@ def colorbar_html(bands: Iterable[Any], *, max_stops: int = 24,
         if multi:
             label = f"{getattr(b, 'label', '')}: {label}"
         spans = "".join(f"<span>{_html.escape(v)}</span>" for v in vals)
+        specs.append((label, picks, vals[0] if vals else "", vals[-1] if vals else ""))
         summary = getattr(b, "antenna_summary", None)
         summary_div = (
             f"<div style='font-size:10px;opacity:0.8;margin-top:2px'>"
@@ -407,7 +456,16 @@ def colorbar_html(bands: Iterable[Any], *, max_stops: int = 24,
             f"{summary_div}"
             "</div>"
         )
-    return "".join(out)
+    full = "".join(out)
+    if key is None or not full:
+        return full
+    # Folded by default (Darrell, 2026-12-30): one line, click for the bars
+    return (f"<details class='cv-cb' data-k='{_html.escape(str(key))}' "
+            f"ontoggle=\"{_CB_TOGGLE}\">"
+            "<summary style='cursor:pointer;font-size:10px;opacity:0.9;"
+            "white-space:nowrap;overflow:hidden;text-overflow:ellipsis' "
+            "title='Click for the colour bars'>"
+            f"{_cb_summary(specs)}</summary>{full}</details>")
 
 
 # --------------------------------------------------------------------------- #
@@ -552,6 +610,9 @@ def wire_info_display(divs: dict, sel: InfoSelectors) -> tuple:
         div = divs.get(key)
         if div is not None:
             div.js_on_change("text", visibility_cb)
+    if divs.get("colorbar") is not None:
+        divs["colorbar"].js_on_change("text", CustomJS(args=dict(div=divs["colorbar"]),
+                                                       code=CB_REOPEN_JS))
 
     rotate_cb = CustomJS(args=dict(divs=divs, items=sel.items,
                                    item_label=sel.item_label), code=ROTATE_JS)

@@ -38,7 +38,9 @@ still works for layout only; it has no kernel, so Plot does nothing.
 data; run on a folder made by `tests/manual/calibration/interactive.py --prepare`),
 `calibration_group.py` (A2: a table written "in calplot" redraws the page, or a
 notice when edits are not yet plotted; needs `GROUP_EVENT_FILE`, see
-`serve.py`).
+`serve.py`),
+`ux_panels.py` (the ⚙ under a panel, folded colour bars, the Baseline table
+following the antenna ticks, the View drawer's current view).
 
 ## Useful handles inside a steps file
 

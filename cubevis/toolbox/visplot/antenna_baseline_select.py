@@ -483,6 +483,41 @@ def baseline_table_data(meta) -> dict:
     )
 
 
+def baseline_rows_for(antenna_names: Optional[Sequence[str]], both: bool,
+                      bl_data: dict, n_antennas: int) -> Optional[list]:
+    """The Baseline table's rows the Antenna ticks select (2026-12-30: the
+    table lists only those): a ticked antenna at either end, or (*both*) at
+    both ends.  ``None`` -- every row -- when no antenna or every antenna is
+    ticked.  ``NARROW_BASELINES_JS`` is the browser's twin."""
+    names = list(antenna_names or ())
+    if not names or len(set(names)) >= n_antennas:
+        return None
+    ticked = set(names)
+    out = []
+    for i, (a, b) in enumerate(zip(bl_data["ant1"], bl_data["ant2"])):
+        x, y = a in ticked, b in ticked
+        if (x and y) if both else (x or y):
+            out.append(i)
+    return out
+
+
+def baseline_note_text(n_shown: Optional[int], n_all: int, antenna_names, both: bool) -> str:
+    """The line under the Baseline table."""
+    if n_shown is None:
+        return (f"<i>{n_all} baselines. None ticked = as the antennas say. "
+                "Ticked baselines override the antennas.</i>")
+    names = list(antenna_names or ())
+    who = ", ".join(names[:3]) + (f" and {len(names) - 3} more" if len(names) > 3 else "")
+    how = "between" if both else "with"
+    return (f"<i>{n_shown} of {n_all} baselines: those {how} {_esc(who)}. "
+            "Ticked baselines override the antennas.</i>")
+
+
+def _esc(t: str) -> str:
+    import html
+    return html.escape(t)
+
+
 def preselected_rows(names: Optional[Sequence], column: Sequence) -> list:
     """Row indices of *column* whose value is in *names* (``None`` or
     empty: no rows -- "nothing ticked")."""
@@ -780,5 +815,52 @@ function doIterateBaseline(delta) {
     const idx = stepIterationIndex(pos === -1 ? null : pos, cand.length, delta, true);
     if (idx === null) return;
     bl_src.selected.indices = [cand[idx]];
+}
+"""
+
+
+#: The Baseline table lists only the baselines the Antenna ticks select
+#: (Darrell, 2026-12-30: ticking DV22 and then a baseline "of DV22" picked
+#: DA42&DA45, which overrode the antenna).  Args: ant_src, bl_src, mode
+#: (Either / Both ends), show_all (Checkbox), bl_filter (the table view's
+#: IndexFilter), note (the line under the table), why ('ant': the Antenna
+#: ticks or the switch changed -- ticked baselines no longer listed are
+#: unticked; 'show': Show all changed).  baseline_rows_for is the twin.
+NARROW_BASELINES_JS = """
+const names = ant_src.data.name;
+const ants = Array.from(ant_src.selected.indices || []);
+const both = mode.active === 1;
+const n = bl_src.data.name.length;
+const uniq = new Set(ants.map((i) => names[i]));
+let keep = null;
+if (uniq.size > 0 && uniq.size < names.length) {
+    const a1 = bl_src.data.ant1, a2 = bl_src.data.ant2;
+    keep = [];
+    for (let i = 0; i < n; i++) {
+        const x = uniq.has(a1[i]), y = uniq.has(a2[i]);
+        if (both ? (x && y) : (x || y)) keep.push(i);
+    }
+}
+const shown = (keep === null || show_all.active) ? null : keep;
+const all = Array.from({length: n}, (_, i) => i);
+const want = shown === null ? all : shown;
+const cur = Array.from(bl_filter.indices || []);
+if (cur.length !== want.length || cur.some((v, i) => v !== want[i])) bl_filter.indices = want;
+if (why === 'ant' && keep !== null) {
+    const ok = new Set(keep);
+    const sel = Array.from(bl_src.selected.indices || []);
+    const left = sel.filter((i) => ok.has(i));
+    if (left.length !== sel.length) bl_src.selected.indices = left;
+}
+const esc = (t) => String(t).replace(/[&<>]/g, (c) => ({'&': '&amp;', '<': '&lt;', '>': '&gt;'}[c]));
+if (keep === null) {
+    note.text = '<i>' + n + ' baselines. None ticked = as the antennas say. '
+              + 'Ticked baselines override the antennas.</i>';
+} else {
+    const list = Array.from(uniq);
+    const who = list.slice(0, 3).join(', ') + (list.length > 3 ? ' and ' + (list.length - 3) + ' more' : '');
+    note.text = '<i>' + (show_all.active ? n + ' baselines shown (all); ' : '')
+              + keep.length + ' of ' + n + ' baselines are those ' + (both ? 'between ' : 'with ')
+              + esc(who) + '. Ticked baselines override the antennas.</i>';
 }
 """

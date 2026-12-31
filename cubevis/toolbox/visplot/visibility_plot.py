@@ -773,7 +773,9 @@ class VisibilityPlot(Model):
             spec = self._panel_spec()
             if spec is None or spec.status != "ok":
                 return ""
-            return colorbar_html(self._bands_with_mappings(spec))
+            div = getattr(self, "_colorbar_content", None)
+            return colorbar_html(self._bands_with_mappings(spec),
+                                 key=(div.id if div is not None else None))
         except Exception as exc:                       # noqa: BLE001
             log.debug("colorbar_html failed: %s", exc)
             return ""
@@ -1337,19 +1339,30 @@ class VisibilityPlot(Model):
         # Filled on demand (colorbar_html()), never per render: for a
         # raster it costs a histogram of the whole aggregation, which a
         # pan/zoom re-render should not pay.
+        # As tall as its content (folded: one line), at most ITEM_HEIGHTS
+        # (2026-12-30: colour bars folded by default)
         self._colorbar_content = Div(
             text="", visible=False, sizing_mode="stretch_width",
-            height=ITEM_HEIGHTS["colorbar"],
             stylesheets=[_clearfix_full_width],
-            styles=_item_style({"color": "var(--cv-info-fg, #cdd6f4)"}),
+            styles=_item_style({"color": "var(--cv-info-fg, #cdd6f4)",
+                                "max-height": f"{ITEM_HEIGHTS['colorbar']}px"}),
         )
         self._info_column = column(
             self._info_div, self._legend_content, self._colorbar_content,
             sizing_mode="stretch_width",
             styles={"gap": "2px"},
         )
+        # The panel's ⚙ (2026-12-30): opens the panel's settings, as the
+        # toolbar's gear does -- but always in sight, where the toolbar of a
+        # short panel puts its gear in the "⋯" menu.  Hidden until the app
+        # wires it to a settings column (VisibilityPlotter._build_gear_column).
+        self._gear_btn = Button(label="\u2699", width=26, height=24, visible=False,
+                                margin=(4, 0, 0, 5), button_type="default",
+                                html_attributes={"title": "Configure this panel"})
         self._layout = column(
-            self._fig, self._info_column,
+            self._fig,
+            row(self._gear_btn, self._info_column, sizing_mode="stretch_width",
+                styles={"align-items": "flex-start"}),
             sizing_mode="stretch_width",
         )
 

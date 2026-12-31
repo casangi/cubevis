@@ -564,6 +564,30 @@ cells do not.
   it already keeps other windows' writes (read in the code, not tested).
   It has no markers yet.
 
+**UX touches 2026-12-30** (zip `ux1_affe945b.zip`), from walking the TW
+Hya steps:
+- The Baseline table lists only the baselines the Antenna ticks select
+  (Either / Both ends), unticking ticked baselines it no longer lists;
+  **Show all baselines** lists every one; the line under the table says
+  "9 of 45 baselines are those with W04". `baseline_rows_for` (Python,
+  for the first paint) and `NARROW_BASELINES_JS` (a CDSView IndexFilter).
+  Darrell had ticked DV22, then DA42&DA45 from the full list, which
+  overrode the antenna.
+- A ⚙ under each panel (beside the cursor readout) opens its settings,
+  as the toolbar's gear does: a short panel's toolbar (Over / Under) put
+  the gear in the "⋯" menu. Bokeh 3 groups a toolbar's tools by kind
+  (gestures before actions), so the gear cannot simply go first there.
+- Colour bars folded to one line by default, scatter and raster alike
+  (Darrell: so it is clear they exist): a `<details>` whose summary gives
+  each bar's name, a swatch and its range; open or folded is kept per Div
+  across new text (`window.__cvCbOpen`, `CB_REOPEN_JS`) and across the
+  panel's two views. The colour bar box is as tall as its content.
+- The View drawer marks the view chosen last (primary); it stays
+  pressable.
+- The Data drawer says averaging is each scatter panel's ⚙.
+- Checked live: `devel/tools/visplot_headless/examples/ux_panels.py`
+  (12 checks); `tests/manual/visplot/test_baseline_narrowing.py`.
+
 **Stage T started 2026-12-30** (zip `calibration-t1_73cf9cef.zip`): checks on
 real data from CASA guides, one interactive script per dataset.
 - Agreed (Darrell, 2026-12-30): `twhya_calibrated.ms` is already
@@ -605,6 +629,12 @@ real data from CASA guides, one interactive script per dataset.
   per row (quadratic in the rows with flags); the per-sample view's
   baseline is the one with the most unflagged rows on the target
   (round 1's DV22 baseline was flagged throughout).
+- Third run: all four rounds agree with applycal on the real data
+  (8.6 million samples flagged by their solutions in round 2), each
+  comparison peaking at 1.8 GB. The walk-through's first step looked
+  wrong until averaged (one channel of one integration is noise for TW
+  Hya); the steps now say to average and to use a DV22 baseline. Round
+  1's corrections on DV22&DV23 are a few degrees.
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

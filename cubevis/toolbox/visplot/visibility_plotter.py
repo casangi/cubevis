@@ -94,8 +94,8 @@ import websockets
 from bokeh.events import MouseEnter, MouseLeave, ValueSubmit
 from bokeh.layouts import column, row
 from bokeh.models import (
-    Button, Checkbox, CheckboxGroup, ColumnDataSource, CustomAction, CustomJS,
-    DataTable, Div, HTMLTemplateFormatter, InlineStyleSheet, MultiSelect,
+    Button, CDSView, Checkbox, CheckboxGroup, ColumnDataSource, CustomAction, CustomJS,
+    DataTable, Div, HTMLTemplateFormatter, IndexFilter, InlineStyleSheet, MultiSelect,
     RadioButtonGroup,
     Select, TabPanel, Tabs, TableColumn, TextInput, Toggle,
 )
@@ -3465,6 +3465,14 @@ if (col.visible) window.__cvLastGearSlot = slot_id;
 """
 
 
+# The ⚙ button under a panel (2026-12-30): the same as the toolbar's gear,
+# without its guard against two views running one click (a button's click
+# runs once).  Args: col, slot_id.
+_GEAR_BUTTON_JS = """
+col.visible = !col.visible;
+if (col.visible) window.__cvLastGearSlot = slot_id;
+"""
+
 
 def _image_extent(img_data) -> "Optional[list]":
     """``[x0, x1, y0, y1]`` of the image in a panel's image source, for a
@@ -6023,6 +6031,17 @@ class VisibilityPlotter:
                 icon=_GEAR_ICON_DATA_URI,
                 description=f"Configure {header}: axes, quantity, scaling, averaging",
                 callback=CustomJS(args=dict(col=col, slot_id=slot.id), code=_GEAR_TOGGLE_JS)))
+            # and the ⚙ under the plot, always in sight (2026-12-30: in a
+            # short panel the toolbar puts its gear in the "⋯" menu)
+            btn = getattr(kind_panel, "_gear_btn", None)
+            if btn is not None:
+                btn.visible = True
+                btn.html_attributes = {"title": f"Configure {header}: axes, quantity, "
+                                                f"scaling, averaging"}
+                btn.stylesheets = [dark, self._icon_btn_css]
+                btn.js_on_click(CustomJS(args=dict(col=col, slot_id=slot.id),
+                                         code=_GEAR_BUTTON_JS))
+                self._gear_theme_widgets.append(btn)
         # Keep this panel's plot toolbar shown while its gear column is
         # open (Darrell, 2026-12-08): with compact_toolbar the toolbar
         # auto-hides as soon as the mouse leaves the plot -- e.g. into the
@@ -11145,8 +11164,16 @@ if (!r.ok) {
                                 else [1] * len(_bl_data["name"]))
         self._baseline_source = ColumnDataSource(data=_bl_data)
         self._baseline_source.selected.indices = list(_ab_init["baseline_rows"])
+        # The table lists only the baselines the Antenna ticks select
+        # (2026-12-30), unless Show all is ticked (NARROW_BASELINES_JS)
+        _ant_names0 = [_ant_data["name"][i] for i in _ab_init["antenna_rows"]]
+        _bl_rows0 = _abs.baseline_rows_for(_ant_names0, bool(_ab_init["both"]), _bl_data,
+                                           len(_ant_data["name"]))
+        self._baseline_filter = IndexFilter(
+            indices=list(range(len(_bl_data["name"]))) if _bl_rows0 is None else _bl_rows0)
         self._baseline_table = DataTable(
             source          = self._baseline_source,
+            view            = CDSView(filter=self._baseline_filter),
             columns         = [
                 # "#" is the number the Baseline axis of a raster (and
                 # the cursor readout) shows for the row, so a baseline
@@ -11175,13 +11202,25 @@ if (!r.ok) {
         self._baseline_prev_btn = self._baseline_iter.prev_btn
         self._baseline_next_btn = self._baseline_iter.next_btn
         self._baseline_note = Div(
-            text=(f"<i>{len(_bl_data['name'])} baselines. None ticked = "
-                  f"as the antennas say. Ticked baselines override the "
-                  f"antennas.</i>"),
+            text=_abs.baseline_note_text(None if _bl_rows0 is None else len(_bl_rows0),
+                                         len(_bl_data["name"]), _ant_names0,
+                                         bool(_ab_init["both"])),
             stylesheets=[dark],
             margin=(0, 0, 0, 5),
             width=_SIDEBAR_WIDTH - 10,
         )
+        self._baseline_show_all = Checkbox(
+            label="Show all baselines", active=False, stylesheets=[dark],
+            margin=(0, 0, 0, 5))
+        for _model, _attr, _why in ((self._antenna_source.selected, "indices", "ant"),
+                                    (self._antenna_mode, "active", "ant"),
+                                    (self._baseline_show_all, "active", "show")):
+            _model.js_on_change(_attr, CustomJS(
+                args=dict(ant_src=self._antenna_source, bl_src=self._baseline_source,
+                          mode=self._antenna_mode, show_all=self._baseline_show_all,
+                          bl_filter=self._baseline_filter, note=self._baseline_note,
+                          why=_why),
+                code=_abs.NARROW_BASELINES_JS))
         self._baseline_text = self._tick_text_input(
             "A&B, number, a~b, !number", dark)
         _focus_blur(self._baseline_text, self._hint_baseline_text)
@@ -11191,6 +11230,7 @@ if (!r.ok) {
                         "antenna"),
             self._baseline_text,
             self._baseline_note,
+            self._baseline_show_all,
             width=_SIDEBAR_WIDTH,
             margin=(0, 0, 10, 0),
             # Single-dish data have no baselines: nothing to list.
@@ -11333,6 +11373,12 @@ if (!r.ok) {
             self._hover(column(self._scan_iter.row, scan_inp, self._scan_note,
                                width=_SIDEBAR_WIDTH, margin=(0, 0, 10, 0)), "scan"),
             antenna_col, baseline_col, time_inp, uv_inp,
+            # Where averaging is (Darrell, 2026-12-30, looked for it here):
+            # each panel's own settings, as the Data drawer picks the data
+            Div(text="<i>Averaging over time or channels: each scatter panel's "
+                     "\u2699 (under the plot or in its toolbar).</i>",
+                width=_SIDEBAR_WIDTH, stylesheets=[dark], margin=(6, 0, 10, 5),
+                styles={"color": "var(--cv-muted, #a6adc8)", "font-size": "11px"}),
         ]
         # The views (the presets, grouped) are filled in by _build_toolbar,
         # where their buttons are made; the Grid section goes first when

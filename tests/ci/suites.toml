@@ -137,7 +137,9 @@ name = "visplot-panels"
 # tiny MS.  The browser half was checked with devel/tools/visplot_headless.
 pytest = ["tests/manual/visplot/test_gear_columns.py",
           "tests/manual/visplot/test_plot_keeps_zoom.py",
-          "tests/manual/visplot/test_drawers.py"]
+          "tests/manual/visplot/test_drawers.py",
+          "tests/manual/visplot/test_baseline_narrowing.py",
+          "tests/manual/visplot/test_info_panel.py"]
 args = ["-q"]
 env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
 requires = ["xradio", "arcae", "xarray_ms"]

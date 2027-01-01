@@ -59,6 +59,7 @@ STEPS = [
     Step("TW Hya", "Round 1: a phase table on the target",
          'from cubevis import visplot\n'
          'visplot(vis="{MS}", callib="{C1}", datacolumn="onthefly",\n'
+         '        layout="one", panels=[dict(kind="scatter")],\n'
          '        scatter_avg_chan="all", scatter_avg_time=30)\n'
          'Field TW Hya (5), Phase vs Time, a baseline WITH DV22 (the reference antenna: '
          'its baselines show each other antenna\'s correction), XX and YY; DATA then OTF.  '

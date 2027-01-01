@@ -68,20 +68,25 @@ def _paths(d: Path) -> dict:
 STEPS = [
     Step("3C391", "Open the calibrated column with the guide's Cal Library",
          'from cubevis import visplot\n'
-         'visplot(vis="{MS}", callib="{CALLIB}", datacolumn="onthefly")',
+         'visplot(vis="{MS}", callib="{CALLIB}", datacolumn="onthefly",\n'
+         '        layout="one", panels=[dict(kind="scatter")])\n'
+         'One scatter panel: steps 2-6 set their values in it (the gear ⚙ and the Data '
+         'drawer); step 7 switches it to Raster.',
          'The title ends "— CORRECTED (OTF)".  The Calibration drawer lists six rows: antpos, '
          'fluxscale1 three times (fields J1331+3030, J1822-0938 and 2~8, each with its field '
          'map and interpolation), K0 and B0.  No traceback in the terminal.'),
     Step("3C391", "The delays are gone (3C286)",
-         'Field J1331+3030, baseline ea01&ea21, RR and LL, Phase vs Channel, time averaged '
-         '(60 s or more).  DATA, then CORRECTED (OTF).',
-         'DATA: the phase slopes across the window (the guide\'s Figure 3C).  OTF: flat near 0° '
-         '(its Figure 12B).'),
+         'Field J1331+3030, baseline ea01&ea21, all four correlations, Phase vs Channel, '
+         'time averaged (60 s or more).  DATA, then CORRECTED (OTF).',
+         'DATA: every correlation\'s phase slopes across the window (the guide\'s Figure 3C).  '
+         'OTF: RR and LL flat at 0° (its Figure 12B); RL and LR keep their slope, an X '
+         'across them (the guide does no polarization calibration, so the cross-hand delay '
+         'stays).'),
     Step("3C391", "The bandpass and the flux scale (3C286)",
-         'Same, Amplitude vs Channel.',
+         'Same, RR and LL only, Amplitude vs Channel.',
          'OTF: about 7.5-7.7 Jy, nearly flat (3C286 falls slowly with frequency), the edge '
-         'channels no longer low (its Figure 12A).  DATA: the bandpass shape, near 1 (no flux '
-         'scale).'),
+         'channels no longer low (its Figure 12A).  DATA: the bandpass shape in the '
+         'correlator\'s units (about 0.15 here: no flux scale), low at the edges.'),
     Step("3C391", "The phase calibrator's flux density",
          'Field J1822-0938, all baselines, RR, Amplitude vs Time (or vs UV distance).',
          'About 2.3 Jy throughout (fluxscale found 2.296 Jy); flat against UV distance (a point '

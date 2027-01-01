@@ -702,13 +702,39 @@ real data from CASA guides, one interactive script per dataset.
     the focus, leaving it empty goes back to the last value, and Plot
     while Custom… is still shown keeps the panel's value (`_drop_custom`
     takes `"custom"` out of the Plot message). Checked live.
-- Step 3 looked different only in its y range (Corr LL,RR: the axis fits
-  the parallel hands, about -7..+3 deg, instead of the cross hands' +-180).
+- 3C391 walk-through, steps 2-4 passed (Darrell, 2026-12-31), then paused
+  (Darrell: useful but time consuming, and things look good; to be picked
+  up later, at step 5):
+  - step 2: with all four correlations the calibrated phases make an X
+    (RR, LL flat at 0; RL, LR keep the cross-hand delay, no polarization
+    calibration), easier to check than RR and LL alone (which, the axis
+    fitted to them, show their few degrees of scatter);
+  - step 3: OTF 7.5-7.7 Jy, falling slowly, edges not low; DATA the
+    bandpass shape at about 0.15 (the correlator's units), not "near 1";
+  - step 4: J1822-0938 at 2.15-2.45 Jy in every scan, about 2.3 (fluxscale
+    2.296 Jy); DATA 0.01-0.08.
+  Zip `t4_913eaef9.zip`: the step texts say so (step 2 all four
+  correlations, step 3 RR and LL, DATA's level); step 1 (and TW Hya's
+  round 1) opens one scatter panel (`layout="one", panels=[dict(kind=
+  "scatter")]`), the values still set by hand (that setting by hand is
+  what found most of the fixes, Darrell); step 7 switches it to Raster.
+  The raster has not yet been exercised in a walk-through: step 7 (3C391)
+  and the TW Hya flags steps do.
 - Raised by Darrell: save the current configuration to a file that can be
   given when the GUI is created. `reproducing_call()` / "Describe this
-  plot" already print the `visplot(...)` call; proposed (V): Save view
-  writes those arguments as JSON, `visplot(view=<file>, ...)` starts from
-  it (explicit arguments win). Not yet agreed.
+  plot" already print the `visplot(...)` call. Agreed (2026-12-31) as V,
+  next after this zip, before E1, J, A3:
+  - Save view (View menu) writes those arguments as JSON (named after the
+    MS, in the working directory unless a path is given; the page says
+    where); `visplot(view=<file>, ...)` starts from it, explicit arguments
+    win; what does not fit the MS opened says so, no traceback.
+  - The gaps in the call closed first (Show flagged data, the scatter
+    colour scales, ...), and a round-trip test: a view saved, a new
+    plotter from it, the same call.
+  - Revert in each gear panel (Darrell): the panel's controls back to what
+    the last Plot used, Custom… values included; disabled when nothing
+    changed; nothing re-read. Shares V's record of the last Plot.
+  - Not a fixed +-180 deg phase axis (Darrell: not needed).
   - Calibration drawer cards ran past the 260 px drawer: Bokeh wraps a
     Div's text in an inline-block `.bk-clearfix`, which took the width of
     the longest name, so `div.bk-clearfix { display: block !important }`

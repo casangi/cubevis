@@ -696,7 +696,19 @@ real data from CASA guides, one interactive script per dataset.
     *name* None: the column around them is wrapped for help), with the
     checks the statistic windows use, which `normalize_avg_time` /
     `normalize_avg_chan` accept. Tests in `test_custom_window.py`,
-    including one on a built panel.
+    including one on a built panel. Then (Darrell: the dropdown went back
+    to Off with the box open, as if the choice had not taken): every
+    Custom… dropdown stays on Custom… while its box is open, the box takes
+    the focus, leaving it empty goes back to the last value, and Plot
+    while Custom… is still shown keeps the panel's value (`_drop_custom`
+    takes `"custom"` out of the Plot message). Checked live.
+- Step 3 looked different only in its y range (Corr LL,RR: the axis fits
+  the parallel hands, about -7..+3 deg, instead of the cross hands' +-180).
+- Raised by Darrell: save the current configuration to a file that can be
+  given when the GUI is created. `reproducing_call()` / "Describe this
+  plot" already print the `visplot(...)` call; proposed (V): Save view
+  writes those arguments as JSON, `visplot(view=<file>, ...)` starts from
+  it (explicit arguments win). Not yet agreed.
   - Calibration drawer cards ran past the 260 px drawer: Bokeh wraps a
     Div's text in an inline-block `.bk-clearfix`, which took the width of
     the longest name, so `div.bk-clearfix { display: block !important }`

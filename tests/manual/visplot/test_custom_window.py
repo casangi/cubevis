@@ -57,11 +57,24 @@ def test_custom_is_offered_last():
     assert ("12", "12 ch") in opts and opts[-1][0] == "custom"
 
 
-def test_choosing_custom_keeps_the_value_and_opens_the_box():
+def test_choosing_custom_shows_custom_and_opens_the_box():
+    """The dropdown stays on Custom… while the box is open (2026-12-31:
+    going back to the last value read as if the choice had not taken);
+    leaving the box empty goes back to it."""
     r = _run("s", """
-sel.value = 'custom'; run(sel);
-console.log(JSON.stringify([sel.value, inp.visible]));""")
-    assert r == ["auto", True]
+sel.value = 'custom'; run(sel); const a = [sel.value, inp.visible];
+inp.value = ''; run(inp);
+console.log(JSON.stringify([a, [sel.value, inp.visible]]));""")
+    assert r == [["custom", True], ["auto", False]]
+
+
+def test_plot_with_custom_still_shown_keeps_the_panel_value():
+    msg = {"layout": "side", "panels": {"A": {"kind": "scatter",
+           "scatter": {"avg_time": "custom", "avg_chan": "8", "twin": "custom"},
+           "raster": {"cwin": "custom", "twin": "30"}}}}
+    vp._drop_custom(msg)
+    assert msg["panels"]["A"]["scatter"] == {"avg_chan": "8"}
+    assert msg["panels"]["A"]["raster"] == {"twin": "30"}
 
 
 @pytest.mark.parametrize("text,value", [("45", "45"), ("45s", "45"), ("2min", "120"),

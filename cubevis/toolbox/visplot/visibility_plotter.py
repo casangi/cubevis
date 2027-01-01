@@ -909,9 +909,12 @@ def _window_options(options, window, unit) -> list:
 # "Custom…" in a statistic-window dropdown (pre-preview feedback,
 # debug-0003): any value, typed.  The fixed lists cover the usual
 # choices; the constructor always took any number, and now the GUI does.
-# Choosing Custom… leaves the dropdown on what it was and opens a box
-# under it; Enter (or leaving the box) checks the text, adds it to the
-# list and selects it.  A value the check refuses is reported as a
+# Choosing Custom… opens a box under the dropdown, which shows Custom…
+# meanwhile (2026-12-31; it used to go back to the last value, which read
+# as if the choice had not taken); Enter (or leaving the box) checks the
+# text, adds it to the list and selects it, and leaving the box empty
+# goes back to the last value.  Plot while it still shows Custom… keeps
+# the panel's value (_drop_custom).  A value the check refuses is reported as a
 # warning and changes nothing.  The parse matches normalize_time_window
 # and normalize_chan_window (seconds > 0; whole channels >= 2), with
 # units on time for convenience: 45, 45s, 2min, 1.5 h.
@@ -919,13 +922,20 @@ _CUSTOM = "custom"
 _CUSTOM_WINDOW_JS = r"""
 const prev = (inp.tags && inp.tags[0] && inp.tags[0].prev) || 'off';
 if (cb_obj === sel) {
-    if (sel.value !== 'custom') { inp.tags = [{prev: sel.value}]; return; }
-    sel.value = prev;                 // stays on the last real value
+    if (sel.value !== 'custom') { inp.tags = [{prev: sel.value}]; inp.visible = false; return; }
+    // Custom… stays shown while the box is open (2026-12-31: going back
+    // to the last value read as if the choice had not taken); Plot with
+    // the box empty keeps the panel's value (_drop_custom).
     inp.visible = true;
+    setTimeout(() => {
+        const v = (typeof Bokeh !== 'undefined') && Bokeh.index && Bokeh.index.find_one_by_id
+            ? Bokeh.index.find_one_by_id(inp.id) : null;
+        if (v && v.input_el) v.input_el.focus();
+    }, 0);
     return;
 }
 const t = (inp.value || '').trim().toLowerCase();
-if (!t) { inp.visible = false; return; }
+if (!t) { inp.visible = false; if (sel.value === 'custom') sel.value = prev; return; }
 let value = null, label = null, why = null;
 if (unit === 's') {
     const m = /^([0-9]*\.?[0-9]+)\s*(s|sec|secs|seconds?|m|min|mins|minutes?|h|hr|hours?)?$/.exec(t);
@@ -956,6 +966,25 @@ sel.value = value;
 inp.value = '';
 inp.visible = false;
 """
+
+
+#: the message keys a "Custom…" dropdown stands behind
+_CUSTOM_KEYS = ("twin", "cwin", "avg_time", "avg_chan")
+
+
+def _drop_custom(msg) -> None:
+    """Take out of a Plot message (in place, at any depth) a window or
+    averaging value of ``"custom"``: the dropdown sat on Custom… with its
+    box still open and nothing entered.  Missing means "the panel's value
+    as it is", which is what the dropdown held before Custom… was chosen."""
+    if isinstance(msg, dict):
+        for k in [k for k in _CUSTOM_KEYS if msg.get(k) == _CUSTOM]:
+            del msg[k]
+        for v in msg.values():
+            _drop_custom(v)
+    elif isinstance(msg, list):
+        for v in msg:
+            _drop_custom(v)
 
 
 def _normalize_uv_mirror(value) -> bool:
@@ -7819,6 +7848,7 @@ for (const dt of other.tools) {
         as it is then, and sends the grid's tab its values
         (``grid_template``)."""
         from .vis_grid_source import GridTemplateError, normalize_iterate_by
+        _drop_custom(msg)
         grid = msg.get("layout") == "grid"
         if "layout" in msg:
             self._grid_on = grid

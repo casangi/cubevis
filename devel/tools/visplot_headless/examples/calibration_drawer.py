@@ -92,6 +92,13 @@ names = [ln.split("/")[-1].split("'")[0] for ln in (r.get("text") or "").splitli
 check(names == ["sim.K", "sim.B", "sim.G"], f"order after the moves: {names}")
 check("Changed" in (r.get("status") or ""), "the status says the draft is not applied yet")
 pg.screenshot(path=out + "_2_list.png")
+# nothing of a row runs past the drawer (2026-12-31: long names and the
+# four-column settings did, in the 260 px drawer)
+past = js("() => { " + LIST_ROOT + """
+  const edge = d.el.getBoundingClientRect().right;
+  return [...root.querySelectorAll('.row *')].filter(
+      e => e.getBoundingClientRect().right > edge + 0.5).length; }""")
+check(past == 0, f"every row fits the drawer ({past} element(s) past its edge)")
 
 # a select in a row (time interpolation of the first table)
 n = js("() => window.__cvCalN || 0")

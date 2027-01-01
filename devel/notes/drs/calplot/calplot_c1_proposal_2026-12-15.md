@@ -673,6 +673,37 @@ real data from CASA guides, one interactive script per dataset.
   with the details folded, for opening an MS and calibration on the fly;
   CASA's log lines from a failed call kept in the details), then J, then
   A3 starting with the engine-neutral error contract.
+  E1 also folds xarray-ms's warnings (the STATE/PROCESSOR imputation and
+  IrregularBaselineGrid notes, ~100 per open of the 3C391 MS, one per
+  partition) into one summary line per open, the rest at DEBUG.
+- Fourth 3C391 run (2026-12-31): prepare completes. The 10 s MS and its
+  calibrated copies open by SCAN_NUMBER, the split selfcal MS by
+  FIELD_ID. The guide's calibration agrees with applycal (3C286 and
+  J1822-0938 exactly; 3C391 C1 and C4 within 2.4e-07 in amplitude and
+  3e-05 deg in phase; 3,825,664 samples flagged by their solutions); the
+  first self-calibration agrees exactly (C1, C5; 1,131,136). Peak memory
+  1.6 GB. casatools stays out of visplot's read path: `schema_that_grids`
+  reads through arcae, as xarray-ms does; MSv2 only, so the move to
+  xradio / MSv4 (issue #5) meets the same repeated rows there. An issue
+  upstream (xarray-ms choosing the finer schema itself) offered, not yet
+  filed.
+- 3C391 walk-through, steps 1 and 2 (Darrell, 2026-12-31): the plots look
+  right (J1331+3030 on ea01&ea21: the parallel hands' phase flat at 0
+  after calibration; the cross hands keep their slope, as the guide does
+  no polarization calibration). Two fixes (zip `ux3_49c14ab8.zip`):
+  - the scatter panel's Average over time / channels offered Custom…
+    with no box to type in: `_custom_window` now wraps them too (its
+    *name* None: the column around them is wrapped for help), with the
+    checks the statistic windows use, which `normalize_avg_time` /
+    `normalize_avg_chan` accept. Tests in `test_custom_window.py`,
+    including one on a built panel.
+  - Calibration drawer cards ran past the 260 px drawer: Bokeh wraps a
+    Div's text in an inline-block `.bk-clearfix`, which took the width of
+    the longest name, so `div.bk-clearfix { display: block !important }`
+    in the drawer's sheet; the card in narrow lines (name alone, cut
+    short with its path as the tooltip; type, check and buttons; then one
+    setting per line). `test_rows_fit_a_narrow_drawer`; the headless
+    example checks nothing of a row passes the drawer's edge.
 
 **A2 built 2026-12-29** (zip `calibration-a2_4c64ee35.zip`): calplot's
 Write redraws visplot tabs of the same window group.

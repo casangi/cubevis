@@ -9018,7 +9018,8 @@ window.__cvPlotPending(true);
     def _custom_window(self, sel, name: str, unit: str, what: str, label: str):
         """*sel* (a statistic-window Select, with "Custom…" among its
         options) wrapped for help, with the box that Custom… opens under
-        it: ``_CUSTOM_WINDOW_JS``.  Returns what goes in the layout."""
+        it: ``_CUSTOM_WINDOW_JS``.  Returns what goes in the layout.  *name*
+        None: not wrapped for help (the caller wraps a larger column)."""
         inp = TextInput(placeholder=("seconds, e.g. 45, 2min" if unit == "s"
                                      else "channels, e.g. 12"),
                         visible=False, width=sel.width, stylesheets=list(sel.stylesheets or []),
@@ -9030,6 +9031,8 @@ window.__cvPlotPending(true);
         sel.js_on_change("value", js)
         inp.js_on_change("value", js)
         inp.js_on_event(ValueSubmit, js)
+        if name is None:                 # the caller wraps it for help
+            return column(sel, inp, width=sel.width)
         # No sizing_mode="fixed": that needs a height as well (Bokeh W-1005,
         # FIXED_SIZING_MODE, test_info_block_integration), and this column's
         # height changes as the box shows and hides.  width= alone keeps the
@@ -10410,7 +10413,12 @@ conflict_div.text = m ? '⚠ ' + m : '';
             options=[("vector", "Vector"), ("scalar", "Scalar")],
             width=_SIDEBAR_WIDTH, stylesheets=[dark],
         )
-        savg_box = self._hover(column(sat_sel, sac_sel, sam_sel, width=_SIDEBAR_WIDTH), "s_avg")
+        # Custom… needs its box here too (2026-12-31, Darrell: choosing
+        # it offered no way to type a length); same box and checks as the
+        # statistic windows, which normalize_avg_time / _avg_chan accept.
+        sat_box = self._custom_window(sat_sel, None, "s", "Average over time", "vp-s-avg")
+        sac_box = self._custom_window(sac_sel, None, "ch", "Average over channels", "vp-s-avg")
+        savg_box = self._hover(column(sat_box, sac_box, sam_sel, width=_SIDEBAR_WIDTH), "s_avg")
 
         return dict(sx_sel=sx_sel, sy_sel=sy_sel, sd_sel=sd_sel, st_sel=st_sel, sc_sel=sc_sel, sd_box=sd_box, st_box=st_box, sc_box=sc_box, sat_sel=sat_sel, sac_sel=sac_sel, sam_sel=sam_sel, savg_box=savg_box)
 

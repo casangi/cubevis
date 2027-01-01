@@ -61,27 +61,36 @@ def _spectral(typ: str) -> bool:
     return t.split()[0] in ("B", "BPOLY", "FRINGE", "FRINGEPAR") or "TSYS" in t or "SDSKY" in t
 
 _CSS = """
+/* Bokeh wraps a Div's text in an inline-block .bk-clearfix, which sizes
+   to its content's narrowest width: a long table name, kept on one line,
+   made the cards wider than the drawer (2026-12-31).  Block: the Div's
+   width, and the name is cut short with an ellipsis. */
+div.bk-clearfix { display: block !important; }
 .cv-cal { font-size: 12px; line-height: 1.35; }
 .cv-cal .row { border: 1px solid var(--cv-cal-border, #45475a); border-radius: 4px;
                padding: 4px 5px; margin: 0 0 5px 0; }
-.cv-cal .head { display: flex; align-items: center; gap: 4px; }
+.cv-cal .head { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .cv-cal .name { font-weight: 600; overflow: hidden; text-overflow: ellipsis;
-                white-space: nowrap; flex: 1 1 auto; }
-.cv-cal .type { font-size: 11px; padding: 0 4px; border-radius: 3px;
+                white-space: nowrap; flex: 1 1 auto; min-width: 0; }
+.cv-cal .tools { display: flex; align-items: center; gap: 4px; margin-top: 2px; }
+.cv-cal .tools .gap { flex: 1 1 auto; }
+.cv-cal .type { font-size: 11px; padding: 0 4px; border-radius: 3px; white-space: nowrap;
+                overflow: hidden; text-overflow: ellipsis; min-width: 0;
                 background: rgba(137,180,250,0.25); }
 .cv-cal .ok { color: #40a02b; } .cv-cal .bad { color: #e64553; }
 .cv-cal button { font-size: 11px; padding: 0 4px; min-width: 18px; cursor: pointer;
                  background: transparent; color: inherit;
                  border: 1px solid var(--cv-cal-border, #585b70); border-radius: 3px; }
 .cv-cal button:disabled { opacity: 0.35; cursor: default; }
-.cv-cal .set { display: grid; grid-template-columns: auto 1fr auto 1fr; gap: 2px 4px;
+.cv-cal .set { display: grid; grid-template-columns: auto minmax(0, 1fr); gap: 2px 6px;
                align-items: center; margin-top: 3px; }
 .cv-cal select, .cv-cal input { font-size: 11px; width: 100%; box-sizing: border-box;
                background: transparent; color: inherit;
                border: 1px solid var(--cv-cal-border, #585b70); border-radius: 3px; }
 .cv-cal select option { color: #1e1e2e; }
-.cv-cal .muted { opacity: 0.7; font-size: 11px; }
-.cv-cal .prob { color: #e64553; font-size: 11px; }
+.cv-cal .muted { opacity: 0.7; font-size: 11px; overflow-wrap: anywhere; }
+.cv-cal .prob { color: #e64553; font-size: 11px; overflow-wrap: anywhere; }
+.cv-cal .head > .muted { flex: none; white-space: nowrap; }
 """
 
 
@@ -130,10 +139,17 @@ def rows_html(uid: str, rows: list, checks: list) -> str:
             f"<button title='{_esc(title)}'{' disabled' if off else ''} "
             f"onclick=\"{_call(uid, msg)}\">{label}</button>")
         out.append("<div class='row'>")
+        # Narrow lines (2026-12-31, Darrell: rows ran past the 260 px
+        # drawer): the name alone on the first, cut short with its path on
+        # hover; the type, the check and the buttons on the second; then
+        # one setting per line.
         out.append("<div class='head'>"
                    f"<span class='muted'>{i + 1}.</span>"
                    f"<span class='name' title='{_esc(r['path'])}'>{_esc(r['name'])}</span>"
-                   + (f"<span class='type'>{_esc(typ)}</span>" if typ else "") + mark
+                   "</div>")
+        out.append("<div class='tools'>"
+                   + (f"<span class='type' title='{_esc(typ)}'>{_esc(typ)}</span>" if typ else "")
+                   + mark + "<span class='gap'></span>"
                    + btn("\u25b2", {"op": "move", "i": i, "step": -1}, "apply earlier", i == 0)
                    + btn("\u25bc", {"op": "move", "i": i, "step": 1}, "apply later", i == n - 1)
                    + btn("\u2197", {"op": "calplot", "i": i}, "open in calplot (a new tab)")
@@ -145,7 +161,7 @@ def rows_html(uid: str, rows: list, checks: list) -> str:
                    + _select(uid, i, "tinterp", _TINTERP, r["tinterp"])
                    + ("<span title='frequency interpolation'>freq</span>"
                       + _select(uid, i, "finterp", _FINTERP, r["finterp"])
-                      if spectral else "<span></span><span></span>")
+                      if spectral else "")
                    + "<span title='gainfield: the fields of the table to use'>field</span>"
                    + _text(uid, i, "fldmap", r["fldmap"], "all")
                    + "<span title='spwmap: the table window for each data window'>spwmap</span>"

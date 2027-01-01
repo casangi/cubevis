@@ -229,3 +229,28 @@ def test_through_a_kernel(tmp_path):
             os.environ.pop("PYTHONPATH", None)
         else:
             os.environ["PYTHONPATH"] = old
+
+
+def test_rows_fit_a_narrow_drawer():
+    """The table cards in narrow lines (2026-12-31, the 3C391 walk-
+    through: names, the type and four columns of settings ran past the
+    260 px drawer): the name alone on its line, cut short with its path
+    as the tooltip; type, check and buttons on the next; one setting per
+    line; and the Div's inline-block wrapper made block."""
+    import re
+    from cubevis.toolbox.visplot import calibration_drawer as cd
+    rows = [dict(index=0, name="3c391_ctm_mosaic_10s_spw0.fluxscale1",
+                 path="/tmp/3c391/3c391_ctm_mosaic_10s_spw0.fluxscale1",
+                 tinterp="nearest", finterp="", fldmap="J1331+3030", spwmap="",
+                 calwt="F", other="")]
+    html = cd.rows_html("u", rows, [dict(type="B Jones", problems=[])])
+    head = re.search(r"<div class='head'>(.*?)</div>", html).group(1)
+    assert "button" not in head and "fluxscale1" in head
+    assert "title='/tmp/3c391/3c391_ctm_mosaic_10s_spw0.fluxscale1'" in head
+    tools = re.search(r"<div class='tools'>(.*?)</div>", html).group(1)
+    assert "B Jones" in tools and tools.count("<button") == 4
+    labels = re.findall(r"<div class='set'>(.*?)</div>", html)[0]
+    assert re.findall(r"<span title='[^']*'>(\w+)</span>", labels) == [
+        "time", "freq", "field", "spwmap", "calwt"]
+    assert "grid-template-columns: auto minmax(0, 1fr);" in cd._CSS
+    assert "div.bk-clearfix { display: block !important; }" in cd._CSS

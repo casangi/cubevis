@@ -116,3 +116,57 @@ def test_wired_on_all_four_dropdowns():
                  '(st_sel, "s_twin", "s", "Time window", "vp-twin")',
                  '(sc_sel, "s_cwin", "ch", "Channel window", "vp-cwin")'):
         assert "_custom_window" + args in src
+
+
+def test_wired_on_the_averaging_dropdowns():
+    """The scatter panel's Average over time / channels offered Custom…
+    with no box to type in (2026-12-31, the 3C391 walk-through)."""
+    import inspect
+    src = inspect.getsource(vp)
+    assert '_custom_window(sat_sel, None, "s", "Average over time", "vp-s-avg")' in src
+    assert '_custom_window(sac_sel, None, "ch", "Average over channels", "vp-s-avg")' in src
+
+
+def test_averaging_values_are_ones_the_averaging_accepts():
+    from cubevis.toolbox.visplot.data._scatter_average import (
+        normalize_avg_chan, normalize_avg_time)
+    opts = vp._window_options(vp._SCATTER_AVG_TIME_OPTIONS, "off", "s")
+    r = _run("s", """
+inp.value = '45'; run(inp); const a = sel.value;
+inp.value = '1.5 min'; run(inp);
+console.log(JSON.stringify([a, sel.value]));""", start="off", options=opts)
+    assert r == ["45", "90"]
+    assert normalize_avg_time(r[0]) == 45 and normalize_avg_time(r[1]) == 90
+    opts = vp._window_options(vp._SCATTER_AVG_CHAN_OPTIONS, "off", "ch")
+    r = _run("ch", """
+inp.value = '12'; run(inp);
+console.log(JSON.stringify([sel.value, sel.options.slice(-2)]));""", start="off", options=opts)
+    assert r[0] == "12" and r[1] == [["12", "12 ch"], ["custom", "Custom…"]]
+    assert normalize_avg_chan(r[0]) == 12
+
+
+def test_the_built_panel_has_the_box():
+    """A real scatter panel: Custom… on the averaging dropdowns runs the
+    box's script, and the box sits under its dropdown."""
+    import numpy as np                                      # noqa: F401
+    sim = pytest.importorskip("xarray_ms.testing.simulator")
+    import tempfile, os
+    from bokeh.models import TextInput
+    from cubevis.toolbox.visplot import VisibilityPlotter
+    d = tempfile.mkdtemp()
+    ms = os.path.join(d, "avg.ms")
+    sim.MSStructureSimulator(ntime=4, nantenna=4, auto_corrs=False,
+                             data_description=[(8, ["XX", "YY"])],
+                             simulate_data=True).simulate_ms(ms)
+    p = VisibilityPlotter(ms=ms, correlation="XX")
+    try:
+        sw = p._panel_axis_widgets[p._slots[1].id]["scatter"]
+        for key in ("avg_time_sel", "avg_chan_sel"):
+            sel = sw[key]
+            codes = [cb.code for cb in sel.js_property_callbacks.get("change:value", [])]
+            assert vp._CUSTOM_WINDOW_JS in codes, key
+            box = [cb.args["inp"] for cb in sel.js_property_callbacks["change:value"]
+                   if cb.code == vp._CUSTOM_WINDOW_JS][0]
+            assert isinstance(box, TextInput) and box.visible is False
+    finally:
+        p.close()

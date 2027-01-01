@@ -1,0 +1,244 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "9adfb812",
+   "metadata": {},
+   "source": [
+    "# iclean in a notebook\n",
+    "\n",
+    "`iclean` is interactive clean: it runs CASA's `tclean` one cycle at a time\n",
+    "and shows the residual image, the mask and the convergence, so that you can\n",
+    "change the mask and the iteration settings between cycles. This notebook\n",
+    "shows it in a notebook cell, then in a browser tab, on a small simulated\n",
+    "data set -- the happy path only; [Starting iclean](https://casangi.github.io/cubevis/applications/iclean_starting.html)\n",
+    "and [In a Jupyter notebook](https://casangi.github.io/cubevis/applications/notebooks.html) say more.\n",
+    "\n",
+    "It runs in Colab, and in JupyterLab in an environment with\n",
+    "`cubevis[iclean,notebook]` (see [Installing](https://casangi.github.io/cubevis/applications/installing.html));\n",
+    "in Colab the first cells install that."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ec39a38d",
+   "metadata": {},
+   "source": [
+    "## Setting up"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "eb9f233f",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import sys\n",
+    "\n",
+    "if \"google.colab\" in sys.modules:       # elsewhere your environment has it\n",
+    "    %pip install --quiet \"cubevis[iclean,notebook]\""
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "aa114b28",
+   "metadata": {},
+   "source": [
+    "CASA keeps its reference data in `~/.casa/data`; the directory has to exist:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "7026cbc2",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os\n",
+    "\n",
+    "os.makedirs(os.path.expanduser(\"~/.casa/data\"), exist_ok=True)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "b0ccd42d",
+   "metadata": {},
+   "source": [
+    "The sample data, a small simulated measurement set (a point source with a spectral line), downloaded once:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "1322e0c4",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os, ssl, tarfile, urllib.request\n",
+    "\n",
+    "ms_path = \"refim_point_withline.ms\"\n",
+    "ms_url = \"https://casa.nrao.edu/download/devel/casavis/data/refim_point_withline-ms.tar.gz\"\n",
+    "if not os.path.isdir(ms_path):\n",
+    "    try:\n",
+    "        import certifi\n",
+    "        context = ssl.create_default_context(cafile=certifi.where())\n",
+    "    except ImportError:\n",
+    "        context = ssl.create_default_context()\n",
+    "    with urllib.request.urlopen(ms_url, context=context, timeout=600) as stream:\n",
+    "        with tarfile.open(fileobj=stream, mode=\"r|gz\") as tar:\n",
+    "            tar.extractall(filter=\"data\")\n",
+    "print(ms_path, \"is here\" if os.path.isdir(ms_path) else \"was not found after the download\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "3e5ceab4",
+   "metadata": {},
+   "source": [
+    "`iclean` writes its images next to the notebook, named after\n",
+    "`imagename`, and carries on from images it finds there. To start from\n",
+    "scratch each time, remove them first:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "d9df31ab",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import shutil, glob\n",
+    "\n",
+    "for path in glob.glob(\"test.*\"):\n",
+    "    shutil.rmtree(path, ignore_errors=True)"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "bbc6d0db",
+   "metadata": {},
+   "source": [
+    "## In the notebook\n",
+    "\n",
+    "`iclean.notebook(...)` takes `tclean`'s parameters and returns the\n",
+    "application; `show()` displays its window in the cell. It makes the first\n",
+    "residual image before it returns."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "8acdae53",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from cubevis import iclean\n",
+    "\n",
+    "ic = iclean.notebook( vis=ms_path, imagename='test',\n",
+    "                      imsize=512, cell='12.0arcsec', niter=50, cycleniter=10,\n",
+    "                      specmode='cube', interpolation='nearest',\n",
+    "                      nchan=5, start='1.0GHz', width='0.2GHz', pblimit=-1e-05,\n",
+    "                      deconvolver='hogbom', threshold='0.001Jy', cyclefactor=3 )"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f34fdeeb",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "ic.show( )"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e62ce2b7",
+   "metadata": {},
+   "source": [
+    "In the window:\n",
+    "\n",
+    "1. Draw a mask around the source on the residual image with the region\n",
+    "   tools in the image's toolbar: the mask is where clean may take flux\n",
+    "   from. (The help button at the top left describes every tool.)\n",
+    "2. **Continue** runs one set of iterations, then shows the new residual and\n",
+    "   the convergence plot; **Finish** runs until a stopping criterion is\n",
+    "   reached. The iteration settings beside the image can be changed between\n",
+    "   cycles. (Each button names itself when the pointer is over it.)\n",
+    "3. **Stop**, the red button, ends interactive clean. The window is then\n",
+    "   replaced by a picture of its last view -- the picture a saved notebook\n",
+    "   shows where the window was.\n",
+    "\n",
+    "The result is then available from Python (`None` while interactive clean is\n",
+    "still running):"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "cc824cfb",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "ic.get_result( )"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "2570b68a",
+   "metadata": {},
+   "source": [
+    "## In a browser tab\n",
+    "\n",
+    "Called as a task, `iclean(...)` opens its window in a browser tab instead;\n",
+    "the cell runs until you press **Stop** there, and returns the result. This\n",
+    "needs a browser on the computer the notebook's Python runs on -- JupyterLab\n",
+    "on your own computer, not Colab."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "138d93a1",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "for path in glob.glob(\"test.*\"):\n",
+    "    shutil.rmtree(path, ignore_errors=True)\n",
+    "\n",
+    "result = iclean( vis=ms_path, imagename='test',\n",
+    "                 imsize=512, cell='12.0arcsec', niter=50, cycleniter=10,\n",
+    "                 specmode='cube', interpolation='nearest',\n",
+    "                 nchan=5, start='1.0GHz', width='0.2GHz', pblimit=-1e-05,\n",
+    "                 deconvolver='hogbom', threshold='0.001Jy', cyclefactor=3 )\n",
+    "result"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ad25d29d",
+   "metadata": {},
+   "source": [
+    "## Data on another computer?\n",
+    "\n",
+    "With the data on another computer, `iclean` can read it there while its\n",
+    "window stays here: set up a kernel on that computer once, then add\n",
+    "`kernel_name=` to the call (paths, and the images, are then on that computer). See\n",
+    "[In a notebook](https://casangi.github.io/cubevis/applications/remote_kernels.html#in-a-notebook) in *Setting up remote execution*."
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}

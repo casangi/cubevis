@@ -1,0 +1,234 @@
+{
+ "cells": [
+  {
+   "cell_type": "markdown",
+   "id": "9bfaf8da",
+   "metadata": {},
+   "source": [
+    "# vispanel in a notebook\n",
+    "\n",
+    "`vispanel` is one plot panel of `visplot` on its own: a raster or a scatter\n",
+    "plot of visibility data, for a quick look. This notebook shows it in a\n",
+    "notebook cell, then in a browser tab, on the TW Hya data of the CASA\n",
+    "tutorials -- the happy path only; [Starting vispanel](https://casangi.github.io/cubevis/applications/vispanel_starting.html)\n",
+    "and [In a Jupyter notebook](https://casangi.github.io/cubevis/applications/notebooks.html) say more.\n",
+    "\n",
+    "It runs in JupyterLab on your own computer, in an environment with\n",
+    "`cubevis[visplot,notebook]` (`vispanel` comes with `visplot`; see\n",
+    "[Installing](https://casangi.github.io/cubevis/applications/installing.html)). In Colab the first cell\n",
+    "installs that; `vispanel` has not been tried in Colab yet."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "771d144b",
+   "metadata": {},
+   "source": [
+    "## Setting up"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "4d45339d",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import sys\n",
+    "\n",
+    "if \"google.colab\" in sys.modules:       # elsewhere your environment has it\n",
+    "    %pip install --quiet \"cubevis[visplot,notebook]\""
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "b797b580",
+   "metadata": {},
+   "source": [
+    "The sample data, a measurement set (MSv2), downloaded once:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "d7f27c4e",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "import os, ssl, tarfile, urllib.request\n",
+    "\n",
+    "ms_path = \"twhya_calibrated.ms\"\n",
+    "ms_url = \"https://casa.nrao.edu/download/devel/casavis/data/twhya_calibrated.ms.tar.gz\"\n",
+    "if not os.path.isdir(ms_path):\n",
+    "    try:\n",
+    "        import certifi\n",
+    "        context = ssl.create_default_context(cafile=certifi.where())\n",
+    "    except ImportError:\n",
+    "        context = ssl.create_default_context()\n",
+    "    with urllib.request.urlopen(ms_url, context=context, timeout=600) as stream:\n",
+    "        with tarfile.open(fileobj=stream, mode=\"r|gz\") as tar:\n",
+    "            tar.extractall(filter=\"data\")\n",
+    "print(ms_path, \"is here\" if os.path.isdir(ms_path) else \"was not found after the download\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "fff007ec",
+   "metadata": {},
+   "source": [
+    "## In the notebook\n",
+    "\n",
+    "`vispanel.notebook(...)` takes the same arguments as `vispanel(...)` and\n",
+    "returns the panel; `show()` displays it in the cell. By default it is a\n",
+    "raster of amplitude, time against frequency."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "6bc577a5",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from cubevis import vispanel\n",
+    "\n",
+    "vp = vispanel.notebook(vis=ms_path)"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "4a87c794",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "vp.show()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "56070d78",
+   "metadata": {},
+   "source": [
+    "Pan and zoom with the toolbar's tools (it shows while the pointer is over\n",
+    "the plot). The gear among them opens the panel's settings: a **Raster /\n",
+    "Scatter** switch, the axes, the quantity, scaling and averaging. **Apply**\n",
+    "draws them; it is orange while a change is not drawn yet.\n",
+    "\n",
+    "Just above the panel, hidden while it runs, the notebook keeps a picture of\n",
+    "what it shows. When the notebook is saved and opened again later, that\n",
+    "picture is what shows."
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "a11b95e6",
+   "metadata": {},
+   "source": [
+    "`export()` writes the panel as it is now -- after any zooming or\n",
+    "**Apply** -- to a PNG, and returns its path:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "b5102a1a",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "from IPython.display import Image\n",
+    "\n",
+    "Image(vp.export(\"twhya_panel.png\"))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "ce9deef4",
+   "metadata": {},
+   "source": [
+    "## When you are done\n",
+    "\n",
+    "`close()` releases the data; the panel is replaced by the picture of its\n",
+    "last view."
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "f5e8b856",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "vp.close()"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "13af60b6",
+   "metadata": {},
+   "source": [
+    "## In a browser tab\n",
+    "\n",
+    "Called as a task, `vispanel(...)` opens the panel in a browser tab instead,\n",
+    "and the cell runs until the tab is closed. This needs a browser on the\n",
+    "computer the notebook's Python runs on -- JupyterLab on your own computer,\n",
+    "not Colab. Here, a scatter plot (amplitude against UV distance):"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "b45208f4",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "vispanel(vis=ms_path, kind=\"scatter\")"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "9d82a6a7",
+   "metadata": {},
+   "source": [
+    "## A plot as a file\n",
+    "\n",
+    "With `plotfile`, `vispanel` writes a PNG with no window at all:"
+   ]
+  },
+  {
+   "cell_type": "code",
+   "execution_count": null,
+   "id": "610d3a79",
+   "metadata": {},
+   "outputs": [],
+   "source": [
+    "Image(vispanel(vis=ms_path, kind=\"scatter\", plotfile=\"twhya_amp_uvdist.png\"))"
+   ]
+  },
+  {
+   "cell_type": "markdown",
+   "id": "e267aab9",
+   "metadata": {},
+   "source": [
+    "## Data on another computer?\n",
+    "\n",
+    "With the data on another computer, `vispanel` can read it there while its\n",
+    "window stays here: set up a kernel on that computer once, then add\n",
+    "`kernel_name=` to the call. See\n",
+    "[In a notebook](https://casangi.github.io/cubevis/applications/remote_kernels.html#in-a-notebook) in *Setting up remote execution*."
+   ]
+  }
+ ],
+ "metadata": {
+  "kernelspec": {
+   "display_name": "Python 3",
+   "language": "python",
+   "name": "python3"
+  },
+  "language_info": {
+   "name": "python"
+  }
+ },
+ "nbformat": 4,
+ "nbformat_minor": 5
+}

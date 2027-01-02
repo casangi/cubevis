@@ -174,10 +174,15 @@ saved as a small JSON file (`.view.json`), to open again later or to send
 to a colleague working on the same measurement set.
 
 - **Save view…**, in the View drawer's *Saved views* section or the View
-  menu, writes what the last **Plot ▶** drew. Leave *Save to* blank for a
-  name made from the data set and the time, in the working directory.
+  menu, writes what the last **Plot ▶** drew. Below the path, a list shows
+  the folder it goes to (first the working directory, then the one last
+  used) and the views already saved there, each with its data set, layout
+  and date: a folder opens on a click, and a view's name fills the path to
+  replace it. Leave the path blank for a name made from the data set and
+  the time, in that folder.
 - **Open view…** opens a saved view in a new tab, set up and plotted as it
-  was saved. A view of this tab's data set opens in a tab that replaces
+  was saved. Its list shows the saved views in a folder; a double click
+  opens one. A view of this tab's data set opens in a tab that replaces
   this one, because one data set is open in one tab at a time (so that
   pending flags have one owner): write or discard pending flags first.
   *On this tab's data set* uses the view's layout and settings on this

@@ -783,7 +783,20 @@ real data from CASA guides, one interactive script per dataset.
   applies all) back to the last Plot that drew (`_REVERT_JS`: a snapshot at
   page load and whenever Plot turns green; a Select's options too, for
   Custom…); enabled only while Plot is orange.
-- Tests: `test_saved_views.py` (CI suite `visplot-views`, 23); headless
+- The saved-views browser (Darrell, 2027-01-01: "a dropdown file
+  selector for the views"): under Save view... and Open view..., as Open
+  MS...'s, a folder line and a list of the folder's views and sub-folders,
+  listed where the plotter runs (where views are written and read;
+  `list_dir` learned kind `"view"`, plain files ending `.view.json`, only
+  when asked for). Each view labelled with its data set, layout and when
+  written (local time; `view_file.describe`). Opening a row lists the
+  folder last saved to or opened from (else the working directory); Save
+  fills the default name there (a path typed meanwhile is kept), keeps the
+  file name when the folder changes, and says when a picked view will be
+  replaced; a blank path now means the default name in that folder (not the
+  working directory). Open: a click fills the path, a double click opens.
+  `_VIEW_BROWSER_JS`, one per row (`window.__cvViewBrowser[key]`).
+- Tests: `test_saved_views.py` (CI suite `visplot-views`, 26); headless
   `examples/saved_views.py` and `examples/revert.py` (all checks ok); docs:
   `visplot_starting.md` "Saving and opening views", `capabilities/output.md`.
   - Calibration drawer cards ran past the 260 px drawer: Bokeh wraps a

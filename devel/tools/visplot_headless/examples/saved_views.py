@@ -30,7 +30,7 @@ def go(p, key):
     """Press the Save / Open button of the *key* row (save_view, open_view)."""
     return p.evaluate("""(key) => { for (const m of Bokeh.documents[0]._all_models.values()) {
         const cbs = (m.js_event_callbacks || {})['button_click'] || [];
-        for (const cb of cbs) if (cb.args && cb.args.key === key) { cb.execute(m); return true; } }
+        for (const cb of cbs) if (cb.args && cb.args.key === key && cb.args.go_btn) { cb.execute(m); return true; } }
         return false; }""", key)
 
 
@@ -82,12 +82,42 @@ check(view.get("format") == "cubevis-visplot-view" and view["args"].get("layout"
       f"x {view['args']['panels'][0].get('scatter_x')})")
 pg.screenshot(path=out + "_1_saved.png")
 
-# 3. blank: a default name in the working directory
+# 2b. the browser (Darrell, 2027-01-01): Save view... opens on the folder
+# last used, the default name filled in, the views there listed (with a
+# label); picking one fills the path and says it is replaced
+def browser(p, key):
+    return p.evaluate("""(key) => { const B = window.__cvViewBrowser || {}; const me = B[key];
+        if (!me) return null;
+        const m = [...Bokeh.documents[0]._all_models.values()].find(x => x.js_property_callbacks
+            && (x.js_property_callbacks['change:value'] || []).some(cb => cb.args && cb.args.key === key)
+            && Array.isArray(x.options));
+        return {dir: me.dir, options: m ? m.options.map(o => o[1]) : null}; }""", key)
+
+
+click(pg, "Save view\u2026"); pg.wait_for_timeout(1500)
+bs = browser(pg, "save_view")
+path_now = pg.evaluate(f"() => {MODELS}.find(m => typeof m.placeholder === 'string' && m.placeholder.startsWith('blank: named')).value")
+check(bs and bs["dir"] == os.path.realpath(DIR) or (bs and bs["dir"] == DIR),
+      f"Save view… opens on the folder last used ({bs and bs['dir']})")
+check(path_now.startswith(DIR) and path_now.endswith(".view.json") and "mine" not in path_now,
+      f"the default name filled in: {path_now}")
+lab = [o for o in (bs["options"] if bs else []) if "mine.view.json" in o]
+check(lab and "sim.ms" in lab[0] and "one" in lab[0], f"the saved view listed with a label: {lab}")
+pg.evaluate("([key, v]) => window.__cvViewBrowser[key].pick(v)", ["save_view", "view|" + pv])
+pg.wait_for_timeout(300)
+path_now = pg.evaluate(f"() => {MODELS}.find(m => typeof m.placeholder === 'string' && m.placeholder.startsWith('blank: named')).value")
+note = pg.evaluate(f"() => {MODELS}.filter(m => typeof m.text === 'string' && m.text.includes('Saving replaces')).length")
+check(path_now == pv and note == 1, "picking a view fills the path and says it is replaced")
+pg.screenshot(path=out + "_1b_browser.png")
+click(pg, "Save view\u2026"); pg.wait_for_timeout(300)        # closes the row
+
+# 3. blank: the default name in the folder the browser shows
 click(pg, "Save view\u2026"); pg.wait_for_timeout(300)
 reply(pg); set_input(pg, "blank: named", ""); go(pg, "save_view")
 r = wait_reply(pg)
-check(r and r.get("status") == "ok" and r.get("path", "").endswith(".view.json")
-      and os.path.exists(r["path"]), f"a blank path: {r and r.get('path')}")
+check(r and r.get("status") == "ok" and r.get("path", "").startswith(DIR)
+      and r["path"].endswith(".view.json") and os.path.exists(r["path"]),
+      f"a blank path: the default name in the folder shown: {r and r.get('path')}")
 if r and r.get("path") and os.path.exists(r["path"]):
     os.remove(r["path"])
 
@@ -97,8 +127,17 @@ other["args"] = dict(view["args"], ms=SECOND)
 other["args"]["panels"] = [dict(view["args"]["panels"][0], scatter_y="AMPLITUDE")] + view["args"]["panels"][1:]
 po = os.path.join(DIR, "other.view.json")
 json.dump(other, open(po, "w"))
-click(pg, "Open view\u2026"); pg.wait_for_timeout(300)
-reply(pg); set_input(pg, "path of a .view", po); go(pg, "open_view")
+click(pg, "Open view\u2026"); pg.wait_for_timeout(1500)
+bo = browser(pg, "open_view")
+check(bo and any("other.view.json" in o for o in bo["options"])
+      and any("mine.view.json" in o for o in bo["options"]),
+      f"Open view… lists the saved views: {bo and bo['options']}")
+pg.evaluate("([key, v]) => window.__cvViewBrowser[key].pick(v)", ["open_view", "view|" + po])
+pg.wait_for_timeout(300)
+filled = pg.evaluate(f"() => {MODELS}.find(m => typeof m.placeholder === 'string' && m.placeholder.startsWith('path of a .view')).value")
+check(filled == po, f"picking a view fills the path ({filled})")
+pg.screenshot(path=out + "_2a_open_browser.png")
+reply(pg); go(pg, "open_view")
 r = wait_reply(pg, 120)
 check(r and r.get("status") == "ok" and not r.get("retired"),
       f"another MS opens beside this tab: {r and r.get('message')}")

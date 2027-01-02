@@ -122,7 +122,9 @@ def list_dir(path, limit=2000, want=("msv2", "msv4")):
     visplot, ``("caltable",)`` for calplot) and the other folders, each
     ``[name, kind, path]``.  Hidden entries and plain files are left out;
     an MS or a table is not looked into.  A calibration table is a casacore
-    table whose ``table.info`` says ``Type = Calibration``.
+    table whose ``table.info`` says ``Type = Calibration``.  A saved
+    visplot view (a plain file ending ``.view.json``, V 2027-01-01) is of
+    kind ``"view"``, listed when *want* asks for it.
 
     Self-contained (its source is sent to a remote worker as it is, so it
     works on a kernel whose cubevis predates it): only ``os`` and
@@ -148,7 +150,7 @@ def list_dir(path, limit=2000, want=("msv2", "msv4")):
         if not os.path.exists(q):
             return "missing"
         if not os.path.isdir(q):
-            return "file"
+            return "view" if q.endswith(".view.json") else "file"
         if os.path.isfile(os.path.join(q, "table.dat")) and caltable(q):
             return "caltable"
         if detect_data_format is not None:
@@ -174,7 +176,7 @@ def list_dir(path, limit=2000, want=("msv2", "msv4")):
         if name.startswith("."):
             continue
         q = os.path.join(p, name)
-        if not os.path.isdir(q):
+        if not os.path.isdir(q) and not ("view" in want and name.endswith(".view.json")):
             continue
         k = kind(q)
         if k in want:

@@ -132,6 +132,28 @@ def read_view(src) -> dict:
     return dict(d["args"])
 
 
+def describe(path) -> str:
+    """A short label for the browser (V, 2027-01-01): the data set's name,
+    the layout and the day it was written; ``""`` when *path* is not a
+    readable view."""
+    try:
+        d = json.loads(Path(path).read_text())
+        a = d["args"]
+    except Exception:                                      # noqa: BLE001
+        return ""
+    parts = [os.path.basename(str(_data_path(a) or "").rstrip("/"))]
+    if a.get("layout"):
+        parts.append(str(a["layout"]))
+    if d.get("written"):                  # stored in UTC; shown in local time
+        try:
+            t = _dt.datetime.strptime(str(d["written"]), "%Y-%m-%dT%H:%M:%SZ")
+            parts.append(t.replace(tzinfo=_dt.timezone.utc).astimezone()
+                         .strftime("%Y-%m-%d %H:%M"))
+        except ValueError:
+            parts.append(str(d["written"])[:10])
+    return ", ".join(p for p in parts if p)
+
+
 def _data_path(d: dict) -> Optional[str]:
     for k in PATH_KEYS:
         if d.get(k):

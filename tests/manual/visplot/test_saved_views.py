@@ -11,7 +11,8 @@ view..., a new tab).  And Revert, in each gear column.
               argument, how flagged data are shown and the flag reach, and
               each scatter layer's colour by axis and colour scale; running
               the call gives back the same call
-2. File       the format, default names, a later version, not a view
+2. File       the format, default names, a later version, not a view; the
+              browser's listing (views and folders) and labels
 3. view=      the same call again; explicit arguments win (an argument is
               explicit when it differs from its default), panels merge key
               by key; unknown arguments noted; another data set: the view's
@@ -213,6 +214,29 @@ class TestFile:
         assert vf.view_selection(view, {"field": "g"}) == []
 
 
+class TestBrowser:
+    """The saved-views browser's listing (V, Darrell 2027-01-01)."""
+
+    def test_list_dir_views(self, tmp_path):
+        from cubevis.toolbox.window.open_tab import list_dir
+        (tmp_path / "sub").mkdir()
+        (tmp_path / "a.view.json").write_text("{}")
+        (tmp_path / "notes.txt").write_text("")
+        ls = list_dir(str(tmp_path), want=("view",))
+        assert [e[:2] for e in ls["entries"]] == [["a.view.json", "view"], ["sub", "dir"]]
+        assert list_dir(str(tmp_path / "a.view.json"), want=("view",))["kind"] == "view"
+        # the Open MS browser still lists no plain files
+        assert [e[1] for e in list_dir(str(tmp_path))["entries"]] == ["dir"]
+
+    def test_describe(self, tmp_path):
+        from cubevis.toolbox.visplot import view_file as vf
+        p = vf.write_view({"ms": "/d/obs.ms", "layout": "side"}, tmp_path / "v.view.json")
+        lab = vf.describe(p)
+        assert lab.startswith("obs.ms, side, 20")
+        (tmp_path / "x.view.json").write_text("nonsense")
+        assert vf.describe(tmp_path / "x.view.json") == ""
+
+
 # --------------------------------------------------------------------------
 # 3. view=
 # --------------------------------------------------------------------------
@@ -340,6 +364,32 @@ class TestHandlers:
             r = asyncio.run(vp._handle_save_view({"path": str(tmp_path / "s.view.json")}))
             assert r["status"] == "ok" and os.path.exists(r["path"])
             assert vp._save_view_btn is not None and vp._open_view_btn is not None
+        finally:
+            vp.close()
+
+    def test_view_list_and_blank_save(self, tmp_path, monkeypatch):
+        """The browser lists the folder last used (else the working
+        directory); a blank path saves the default name there."""
+        monkeypatch.chdir(tmp_path)
+        vp = _make(transport="websocket")
+        try:
+            r = vp._handle_view_list({})
+            assert r["status"] == "ok" and r["listing"]["path"] == str(tmp_path)
+            assert r["default"].endswith(".view.json")
+            sub = tmp_path / "views"
+            sub.mkdir()
+            r = asyncio.run(vp._handle_save_view({"path": str(sub / "a.view.json")}))
+            assert r["status"] == "ok" and vp._view_dir == str(sub)
+            r = vp._handle_view_list({})
+            assert r["listing"]["path"] == str(sub)
+            ent = r["listing"]["entries"][0]
+            assert ent[:2] == ["a.view.json", "view"]
+            assert ent[3].startswith(os.path.basename(MS.rstrip("/")))   # its label
+            r = asyncio.run(vp._handle_save_view({"path": ""}))
+            assert r["status"] == "ok" and os.path.dirname(r["path"]) == str(sub)
+            # a file's path lists its folder
+            r = vp._handle_view_list({"path": str(sub / "a.view.json")})
+            assert r["listing"]["path"] == str(sub)
         finally:
             vp.close()
 

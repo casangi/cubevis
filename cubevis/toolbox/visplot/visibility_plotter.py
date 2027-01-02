@@ -411,8 +411,8 @@ _STATIC_HINTS = {
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
     "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6), calibration tables (\u25c7, opened in calplot) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS or a table to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
-    "save_view": "<b>Save view\u2026</b> \u2014 write what is drawn (the data set, the selection, the layout, each panel's settings, the Cal Library applied) to a small JSON file, to open again or to share  | What the last <b>Plot &#9654;</b> drew: changes not yet plotted are not in it  | Open it with <b>Open view\u2026</b> or <code>visplot(view=...)</code>; arguments given there win over the file's",
-    "open_view": "<b>Open view\u2026</b> \u2014 open a saved view (a <code>.view.json</code> file) in a new tab, set up and plotted as it was saved  | Its data set: if it is this tab's, the new tab replaces this one (write or discard pending flags first); another data set opens beside this tab  | <b>On this tab's data set</b>: use the view's layout and settings on this tab's data instead, leaving out any selection it does not have",
+    "save_view": "<b>Save view\u2026</b> \u2014 write what is drawn (the data set, the selection, the layout, each panel's settings, the Cal Library applied) to a small JSON file, to open again or to share  | The list shows the folder it goes to and the views there: click a folder to open it, a view to replace it  | What the last <b>Plot &#9654;</b> drew: changes not yet plotted are not in it  | Open it with <b>Open view\u2026</b> or <code>visplot(view=...)</code>; arguments given there win over the file's",
+    "open_view": "<b>Open view\u2026</b> \u2014 open a saved view (a <code>.view.json</code> file) in a new tab, set up and plotted as it was saved; the list shows the saved views in a folder (a double click opens one)  | Its data set: if it is this tab's, the new tab replaces this one (write or discard pending flags first); another data set opens beside this tab  | <b>On this tab's data set</b>: use the view's layout and settings on this tab's data instead, leaving out any selection it does not have",
     "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     # ---- the Calibration drawer (A1b, calibration_drawer)
@@ -2662,6 +2662,76 @@ window.__cvPlotRevert = function () {
 setTimeout(window.__cvPlotSnap, 0);
 """
 
+# The saved-views browser (V, Darrell 2027-01-01): a folder's views and
+# sub-folders in a list under Save view... and Open view....  One per row:
+# window.__cvViewBrowser[key] = {list(path), show(listing)}.  An option's
+# value is "<kind>|<path>": a folder (or up) lists it; a view fills the path
+# (Open: a double click opens it; Save: "replaces" is said).  Save keeps the
+# file name when the folder changes.  Opening a row lists the folder Python
+# last saved to or opened from (else the working directory), Save with the
+# default name there.  Args: ctrl, ids, key, list, dir_div,
+# path_input, note_div (or null), go, go_btn, save (bool).
+_VIEW_BROWSER_JS = r"""
+const esc = (t) => String(t).replace(/&/g, '&amp;').replace(/</g, '&lt;');
+const base = (p) => String(p).replace(/\/+$/, '').split('/').pop();
+const B = (window.__cvViewBrowser = window.__cvViewBrowser || {});
+const me = (B[key] = {dir: null});
+const say = (t) => { if (note_div) note_div.text = t || ''; };
+me.show = function (ls, dflt, fill) {
+    if (!ls) return;
+    me.dir = ls.path;
+    let head = '<b>' + esc(ls.path) + '</b>';
+    if (ls.error) head += '<br>\u26a0 ' + esc(ls.error);
+    else if (!ls.entries.length) head += '<br>(no saved views or folders here)';
+    if (ls.truncated) head += '<br>(the first ' + ls.entries.length + ' only)';
+    dir_div.text = head;
+    const opts = [];
+    if (ls.parent) opts.push(['dir|' + ls.parent, '\u2191 ..']);
+    for (const e of ls.entries) {
+        if (e[1] === 'view')
+            opts.push(['view|' + e[2], '\u25a3 ' + e[0] + (e[3] ? '  (' + e[3] + ')' : '')]);
+        else opts.push(['dir|' + e[2], '\u{1F4C1} ' + e[0] + '/']);
+    }
+    list.value = [];
+    list.options = opts;
+    if (save && fill) {
+        const name = (fill === 'default' || !path_input.value) ? dflt : base(path_input.value);
+        path_input.value = ls.path.replace(/\/+$/, '') + '/' + name;
+        say('');
+    }
+    const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
+    const lv = index && index.find_one ? index.find_one(list) : null;
+    const el = lv ? (lv.input_el || null) : null;
+    if (el && !el.__cvDbl) {
+        el.__cvDbl = true;
+        el.addEventListener('dblclick', function () {
+            const v = (list.value || [])[0] || '';
+            if (v.startsWith('view|')) { path_input.value = v.slice(5); go.execute(go_btn); }
+        });
+    }
+};
+me.list = function (path, fill) {
+    dir_div.text = 'Listing\u2026';
+    const before = path_input.value;
+    ctrl.send(ids['view_list'], {path: path}, function (resp) {
+        if (!resp || resp.status !== 'ok') {
+            dir_div.text = '\u26a0 ' + esc((resp && resp.message) || 'no reply');
+            return;
+        }
+        // a path typed meanwhile is kept
+        me.show(resp.listing, resp.default, path_input.value === before ? fill : null);
+    });
+};
+me.pick = function (v) {
+    if (!v) return;
+    const i = v.indexOf('|'), kind = v.slice(0, i), path = v.slice(i + 1);
+    if (kind === 'view') {
+        path_input.value = path;
+        if (save) say('\u26a0 Saving replaces ' + base(path));
+    } else me.list(path, save ? 'keep' : null);
+};
+"""
+
 from ..window.open_tab import (OPEN_JS as _OPEN_MS_JS,                    # noqa: E402
                                BROWSER_JS as _OPEN_MS_BROWSER_JS,
                                PICK_JS as _OPEN_MS_PICK_JS)
@@ -4409,6 +4479,7 @@ class VisibilityPlotter:
         if viewfile not in (None, False, True) and not isinstance(viewfile, (str, os.PathLike)):
             raise ValueError(f"viewfile must be True, False or a path, not {viewfile!r}")
         self._viewfile = viewfile or None
+        self._view_dir = None            # the saved-views browser's last folder
         self._headless = bool(headless) or self._plotfile is not None
         if transport not in ("auto", "websocket", "jupyter", "colab"):
             raise ValueError(
@@ -5477,6 +5548,7 @@ class VisibilityPlotter:
             # Saved views (V, 2026-12-31)
             "save_view": str(uuid4()),
             "open_view": str(uuid4()),
+            "view_list": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once
         # the plotter is closed (_while_open); Done and the theme do not
@@ -5504,6 +5576,7 @@ class VisibilityPlotter:
         self._pipe["control"].register(self._ids["open_ms_list"], self._handle_open_ms_list)
         self._pipe["control"].register(self._ids["save_view"], guard(self._handle_save_view))
         self._pipe["control"].register(self._ids["open_view"], guard(self._handle_open_view))
+        self._pipe["control"].register(self._ids["view_list"], self._handle_view_list)
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
         # export) on their own pipe WITHOUT queue squashing: a squashing
@@ -10024,13 +10097,19 @@ setTimeout(function () {
                                      margin=(6, 0, 4, 0))
         self._save_view_path = TextInput(
             value="", title="Save to", placeholder="blank: named after the data set, "
-                                                  "in the working directory",
+                                                  "in the folder below",
             width=_SIDEBAR_WIDTH, stylesheets=[dark])
         self._save_view_go = Button(label="Save", button_type="primary", width=80,
                                     stylesheets=[dark])
         self._save_view_cancel = Button(label="Cancel", button_type="default", width=80,
                                         stylesheets=[dark])
-        self._save_view_row = column(self._save_view_path,
+        # the folder it saves into, the views already there (Darrell,
+        # 2027-01-01)
+        self._save_view_dir, self._save_view_list = self._view_browser(dark)
+        self._save_view_note = Div(text="", width=_SIDEBAR_WIDTH,
+                                   styles={"font-size": "11px", "color": "#f9e2af"})
+        self._save_view_row = column(self._save_view_path, self._save_view_note,
+                                     self._save_view_dir, self._save_view_list,
                                      row(self._save_view_go, self._save_view_cancel),
                                      visible=False, width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
         kids = [section("Saved views"),
@@ -10049,12 +10128,24 @@ setTimeout(function () {
                                         stylesheets=[dark])
             self._open_view_cancel = Button(label="Cancel", button_type="default", width=80,
                                             stylesheets=[dark])
-            self._open_view_row = column(self._open_view_path, self._open_view_here,
+            self._open_view_dir, self._open_view_list = self._view_browser(dark)
+            self._open_view_row = column(self._open_view_path,
+                                         self._open_view_dir, self._open_view_list,
+                                         self._open_view_here,
                                          row(self._open_view_go, self._open_view_cancel),
                                          visible=False, width=_SIDEBAR_WIDTH,
                                          margin=(0, 0, 6, 0))
             kids += [self._hover(self._open_view_btn, "open_view"), self._open_view_row]
         return kids
+
+    def _view_browser(self, dark):
+        """A folder line and a list for the saved-views browser."""
+        d = Div(text="", width=_SIDEBAR_WIDTH,
+                styles={"font-family": "monospace", "font-size": "11px",
+                        "word-break": "break-all", "color": "#a6adc8"})
+        lst = MultiSelect(options=[], value=[], size=8, width=_SIDEBAR_WIDTH,
+                          stylesheets=[dark])
+        return d, lst
 
     def _wire_views_file(self) -> None:
         """Connect Save view... and Open view... (V): the buttons open
@@ -10062,16 +10153,20 @@ setTimeout(function () {
         menu); Save / Open and Enter send the path."""
         from bokeh.models import CustomJS
         pairs = [("save_view", self._save_view_btn, self._save_view_row,
-                  self._save_view_path, self._save_view_go, self._save_view_cancel, None)]
+                  self._save_view_path, self._save_view_go, self._save_view_cancel, None,
+                  self._save_view_dir, self._save_view_list, self._save_view_note)]
         if self._open_view_btn is not None:
             pairs.append(("open_view", self._open_view_btn, self._open_view_row,
                           self._open_view_path, self._open_view_go,
-                          self._open_view_cancel, self._open_view_here))
-        for key, btn, row_, path_in, go_btn, cancel, here in pairs:
+                          self._open_view_cancel, self._open_view_here,
+                          self._open_view_dir, self._open_view_list, None))
+        for key, btn, row_, path_in, go_btn, cancel, here, dir_div, lst, note in pairs:
             btn.js_on_click(CustomJS(
-                args={"row": row_, "path_input": path_in},
+                args={"row": row_, "path_input": path_in, "key": key},
                 code="if (window.__cvDrawer && !row.visible) window.__cvDrawer('view', {keep: true});"
-                     + _SAVE_PREFS_OPEN_JS))
+                     + _SAVE_PREFS_OPEN_JS
+                     + "const vb = (window.__cvViewBrowser || {})[key];"
+                       " if (row.visible && vb) vb.list(null, key === 'save_view' ? 'default' : null);"))
             cancel.js_on_click(CustomJS(args={"row": row_}, code="row.visible = false;"))
             go = CustomJS(args={"ctrl": self._pipe["control"], "ids": self._ids, "key": key,
                                 "notify_div": self._notify_div, "row": row_,
@@ -10079,17 +10174,54 @@ setTimeout(function () {
                           code=_VIEW_FILE_JS)
             go_btn.js_on_click(go)
             path_in.js_on_event(ValueSubmit, go)
+            self._app_context.add_init_script(
+                code=_VIEW_BROWSER_JS,
+                args={"ctrl": self._pipe["control"], "ids": self._ids, "key": key,
+                      "list": lst, "dir_div": dir_div, "path_input": path_in,
+                      "note_div": note, "go": go, "go_btn": go_btn,
+                      "save": key == "save_view"},
+                description=f"saved views browser ({key})")
+            lst.js_on_change("value", CustomJS(
+                args={"key": key},
+                code="const vb = (window.__cvViewBrowser || {})[key];"
+                     " if (vb) vb.pick((cb_obj.value || [])[0]);"))
+
+    def _handle_view_list(self, msg, context=None):
+        """The saved-views browser (V, 2027-01-01): a folder's views (each
+        with a short label) and sub-folders, where this plotter runs --
+        where views are written and read.  No path: the folder last used,
+        else the working directory; a file's path: its folder.  With the
+        default name for a view saved there."""
+        from ..window.open_tab import list_dir
+        from . import view_file as _vf
+        path = str((msg or {}).get("path") or "").strip() or self._view_dir or os.getcwd()
+        try:
+            ls = list_dir(path, want=("view",))
+            if ls["kind"] != "dir" and ls.get("parent"):
+                ls = list_dir(ls["parent"], want=("view",))
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            return {"status": "error", "message": f"cannot list {path}: {exc}"}
+        for e in ls["entries"]:
+            if e[1] == "view":
+                e.append(_vf.describe(e[2]))
+        return {"status": "ok", "listing": ls,
+                "default": os.path.basename(_vf.default_path(self._source_path))}
 
     async def _handle_save_view(self, msg, context=None):
         """Save view... (V): write the view where the page says (blank: the
-        default name); answer with the path."""
-        path = str((msg or {}).get("path") or "").strip() or None
+        default name in the folder the browser shows: the one last used,
+        else the working directory); answer with the path."""
+        from . import view_file as _vf
+        path = str((msg or {}).get("path") or "").strip() or os.path.join(
+            self._view_dir or os.getcwd(),
+            os.path.basename(_vf.default_path(self._source_path)))
         loop = asyncio.get_running_loop()
         try:
             out = await loop.run_in_executor(None, self.save_view, path)
         except Exception as exc:                            # noqa: BLE001 -- said on the page
             log.warning("visplot: Save view failed", exc_info=True)
             return {"status": "error", "message": f"View not saved: {exc}"}
+        self._view_dir = os.path.dirname(out)
         return {"status": "ok", "path": out, "message": f"View saved to {out}"}
 
     def _view_plotter(self, path: str, here: bool) -> "VisibilityPlotter":
@@ -10125,6 +10257,8 @@ setTimeout(function () {
                                "tab; in a notebook, use visplot(view=...)"}
         path = normalize_path((msg or {}).get("path"))
         here = bool((msg or {}).get("here"))
+        if path:
+            self._view_dir = os.path.dirname(os.path.abspath(path))
         loop = asyncio.get_running_loop()
         try:
             view_args = await loop.run_in_executor(None, vf.read_view, path)

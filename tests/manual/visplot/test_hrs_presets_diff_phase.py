@@ -437,6 +437,9 @@ class TestOnAPlotter:
             # its tab (the visplot task), not on a plotter built like this.
             if getattr(vp, "_open_ms_btn", None) is None:
                 names.remove("open_ms")
+            # Open view... (V, 2026-12-31): likewise, it opens a tab
+            if getattr(vp, "_open_view_btn", None) is None:
+                names.remove("open_view")
             # The Calibration drawer (A1b) is an MSv2's only
             if getattr(vp, "_calib_drawer", None) is None:
                 names = [n for n in names if n != "rail_calib" and not n.startswith("cal_")]

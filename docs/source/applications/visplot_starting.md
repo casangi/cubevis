@@ -165,6 +165,58 @@ preference file never stops `visplot` from starting.
 :only: prefs
 ```
 
+## Saving and opening views
+
+A *view* is everything that makes what you see: the data set, the
+selection, the layout, each panel's settings (axes, averaging, colour
+scaling, colour by axis) and the calibration applied on the fly. It is
+saved as a small JSON file (`.view.json`), to open again later or to send
+to a colleague working on the same measurement set.
+
+- **Save view…**, in the View drawer's *Saved views* section or the View
+  menu, writes what the last **Plot ▶** drew. Leave *Save to* blank for a
+  name made from the data set and the time, in the working directory.
+- **Open view…** opens a saved view in a new tab, set up and plotted as it
+  was saved. A view of this tab's data set opens in a tab that replaces
+  this one, because one data set is open in one tab at a time (so that
+  pending flags have one owner): write or discard pending flags first.
+  *On this tab's data set* uses the view's layout and settings on this
+  tab's data instead; selections that this data set does not have are left
+  out, and the page says so.
+
+From Python, `vp.save_view()` writes one, and `view=` starts from one.
+Arguments given with `view=` win over the file's; `panels=` changes only
+the keys it names:
+
+```python
+visplot(view="bandpass_check.view.json")
+visplot(view="bandpass_check.view.json", field="J1822-0938",
+        panels=[dict(scatter_y="AMPLITUDE")])
+```
+
+An argument counts as given when its value differs from its default, as
+with CASA's `inp`: `theme=None` does not override a view's theme.
+
+A pipeline can write a view beside each PNG, so the layout behind a plot
+can be opened and explored later:
+
+```python
+visplot(vis="obs.ms", preset="vplot", plotfile="vplot.png", viewfile=True)
+# writes vplot.png and vplot.view.json
+```
+
+A view does not hold the zoom or pending flags. In the Grid layout it
+opens at the first page.
+
+```{task-params} visplot
+:only: view, viewfile
+```
+
+Each panel's settings column has **Revert** beside "Changes apply when you
+press Plot ▶": it puts every control, in both panels and the Data drawer,
+back to what the last **Plot ▶** drew. It is available while Plot ▶ is
+orange (changes not yet plotted).
+
 ## From the CASA shell
 
 `visplot` is also generated as a CASA task and for the CASA shell's

@@ -104,6 +104,8 @@ def _validate_params(
         raster_cmap,
         scatter_cmap,
         plotfile,
+        view,
+        viewfile,
         flag_filters,
         flag_preview,
         flag_display,
@@ -177,6 +179,8 @@ def _validate_params(
         'raster_cmap': 'Optional[str]',
         'scatter_cmap': 'Optional[str]',
         'plotfile': 'Optional[str]',
+        'view': 'str | dict | None',
+        'viewfile': 'bool | str | None',
         'flag_filters': 'Optional[dict]',
         'flag_preview': 'bool',
         'flag_display': 'Optional[str]',
@@ -308,6 +312,8 @@ def _validate_params(
     _check('raster_cmap', raster_cmap, _type_map['raster_cmap'])
     _check('scatter_cmap', scatter_cmap, _type_map['scatter_cmap'])
     _check('plotfile', plotfile, _type_map['plotfile'])
+    _check('view', view, _type_map['view'])
+    _check('viewfile', viewfile, _type_map['viewfile'])
     _check('flag_filters', flag_filters, _type_map['flag_filters'])
     _check('flag_preview', flag_preview, _type_map['flag_preview'])
     _check('flag_display', flag_display, _type_map['flag_display'])
@@ -381,6 +387,8 @@ def _visplot_t(
         raster_cmap: Optional[str] = None,
         scatter_cmap: Optional[str] = None,
         plotfile: Optional[str] = None,
+        view: str | dict | None = None,
+        viewfile: bool | str | None = None,
         flag_filters: Optional[dict] = None,
         flag_preview: bool = False,
         flag_display: Optional[str] = None,
@@ -453,6 +461,8 @@ def _visplot_t(
         raster_cmap = raster_cmap,
         scatter_cmap = scatter_cmap,
         plotfile = plotfile,
+        view = view,
+        viewfile = viewfile,
         flag_filters = flag_filters,
         flag_preview = flag_preview,
         flag_display = flag_display,
@@ -936,6 +946,18 @@ class _visplot:
         ``headless=True``; ``theme`` and ``layout`` apply.  A plotter
         built this way can be called again with other selections to
         write more files (see ``__call__``).
+    view : str | dict | None
+        Start from a saved view: a ``.view.json`` file written by Save
+        view... in the page, ``save_view()`` or ``viewfile=`` (or its
+        dict).  Arguments given here win over the view's -- an argument
+        counts as given when its value differs from its default --
+        ``panels`` and ``grid_panel`` key by key.  Given another data set,
+        the view's selection that does not fit it is left out, with a
+        message.
+    viewfile : bool | str | None
+        With ``plotfile``: also write the view behind each PNG, beside it
+        (``True``: the PNG's name, ``.view.json``) or at this path, so the
+        layout that made the PNG can be opened and explored.
 
     Resource lifecycle
     ------------------
@@ -1030,6 +1052,8 @@ class _visplot:
             raster_cmap: Optional[str] = None,
             scatter_cmap: Optional[str] = None,
             plotfile: Optional[str] = None,
+            view: str | dict | None = None,
+            viewfile: bool | str | None = None,
             flag_filters: Optional[dict] = None,
             flag_preview: bool = False,
             flag_display: Optional[str] = None,
@@ -1116,6 +1140,8 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
             raster_cmap = raster_cmap,
             scatter_cmap = scatter_cmap,
             plotfile = plotfile,
+            view = view,
+            viewfile = viewfile,
             flag_filters = flag_filters,
             flag_preview = flag_preview,
             flag_display = flag_display,
@@ -1189,6 +1215,8 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
                 'raster_cmap=' + repr(raster_cmap),
                 'scatter_cmap=' + repr(scatter_cmap),
                 'plotfile=' + repr(plotfile),
+                'view=' + repr(view),
+                'viewfile=' + repr(viewfile),
                 'flag_filters=' + repr(flag_filters),
                 'flag_preview=' + repr(flag_preview),
                 'flag_display=' + repr(flag_display),
@@ -1263,6 +1291,8 @@ See ``_resolve_config``, ``_build_panels`` and ``_build_gui``."""
                 raster_cmap = raster_cmap,
                 scatter_cmap = scatter_cmap,
                 plotfile = plotfile,
+                view = view,
+                viewfile = viewfile,
                 flag_filters = flag_filters,
                 flag_preview = flag_preview,
                 flag_display = flag_display,

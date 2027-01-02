@@ -411,6 +411,8 @@ _STATIC_HINTS = {
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
     "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6), calibration tables (\u25c7, opened in calplot) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS or a table to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
+    "save_view": "<b>Save view\u2026</b> \u2014 write what is drawn (the data set, the selection, the layout, each panel's settings, the Cal Library applied) to a small JSON file, to open again or to share  | What the last <b>Plot &#9654;</b> drew: changes not yet plotted are not in it  | Open it with <b>Open view\u2026</b> or <code>visplot(view=...)</code>; arguments given there win over the file's",
+    "open_view": "<b>Open view\u2026</b> \u2014 open a saved view (a <code>.view.json</code> file) in a new tab, set up and plotted as it was saved  | Its data set: if it is this tab's, the new tab replaces this one (write or discard pending flags first); another data set opens beside this tab  | <b>On this tab's data set</b>: use the view's layout and settings on this tab's data instead, leaving out any selection it does not have",
     "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
     # ---- the Calibration drawer (A1b, calibration_drawer)
@@ -985,6 +987,44 @@ def _drop_custom(msg) -> None:
     elif isinstance(msg, list):
         for v in msg:
             _drop_custom(v)
+
+
+def _same_value(a, b) -> bool:
+    try:
+        return bool(a == b) and type(a) is type(b) or (a is None and b is None)
+    except Exception:                                      # noqa: BLE001
+        return False
+
+
+def _init_from_view(plotter, view, local_args: dict) -> None:
+    """``VisibilityPlotter(view=...)``: the view's arguments with the
+    explicit ones on top -- an argument is explicit when its value differs
+    from the parameter's default (the task layers pass every parameter) --
+    then ``__init__`` without ``view``.  Opened on another data set, the
+    view's selection that does not fit it is dropped, with a message."""
+    import inspect
+    from . import view_file as vf
+    params = inspect.signature(VisibilityPlotter.__init__).parameters
+    defaults = {k: p.default for k, p in params.items() if k != "self"}
+    given = {k: v for k, v in local_args.items()
+             if k in defaults and k != "view" and not _same_value(v, defaults[k])}
+    view_args = vf.read_view(view)
+    kw, notes = vf.merge(view_args, given, set(defaults) - {"view", "viewfile"})
+    try:
+        VisibilityPlotter.__init__(plotter, **kw)
+    except ValueError as exc:
+        drop = vf.view_selection(view_args, given)
+        if not (drop and vf.other_data_set(view_args, given)):
+            raise
+        for k in drop:
+            kw.pop(k, None)
+        notes.append(f"view: its {', '.join(drop)} do not fit this data set "
+                     f"({exc}); left out")
+        VisibilityPlotter.__init__(plotter, **kw)
+    for n in notes:
+        log.warning("%s", n)
+    plotter._view_notes = notes
+    plotter._view_source = view if isinstance(view, (str, os.PathLike)) else None
 
 
 def _normalize_uv_mirror(value) -> bool:
@@ -2032,6 +2072,122 @@ def _colorize_key_from_layer(lyr) -> tuple:
     )
 
 
+_LAYER_SCALING_KEYS = {"scaling": "scaling", "alpha": "scaling_alpha",
+                       "gamma": "scaling_gamma", "vmin": "scaling_vmin",
+                       "vmax": "scaling_vmax"}
+
+
+def _normalize_layer_colorize(value, tag: str):
+    """``scatter_colorize``: a list, one entry per scatter layer, each None
+    (continuous) or the Plot message's colorize dict.  Empty: None."""
+    from .data.reader import colorizable_axes, CATEGORY_PRIORITIES, EXCLUDED_DISPLAYS
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{tag} must be a list (one entry per correlation)")
+    out, names = [], {a.name for a in colorizable_axes()}
+    for i, o in enumerate(value):
+        if o is None:
+            out.append(None)
+            continue
+        if not isinstance(o, dict):
+            raise ValueError(f"{tag}[{i}] must be a dict or None")
+        bad = sorted(set(o) - {"coloring", "colorize_axis", "excluded_categories",
+                               "category_priority", "excluded_display"})
+        if bad:
+            raise ValueError(f"{tag}[{i}]: unknown key(s) {', '.join(bad)}")
+        col = o.get("coloring", "continuous")
+        if col not in ("continuous", "categorical", "statistical"):
+            raise ValueError(f"{tag}[{i}].coloring must be continuous, "
+                             f"categorical or statistical")
+        if col == "categorical" and o.get("colorize_axis") not in names:
+            raise ValueError(f"{tag}[{i}].colorize_axis must be one of "
+                             f"{', '.join(sorted(names))}")
+        if o.get("category_priority", "rarest") not in CATEGORY_PRIORITIES:
+            raise ValueError(f"{tag}[{i}].category_priority must be one of "
+                             f"{', '.join(CATEGORY_PRIORITIES)}")
+        if o.get("excluded_display", "hide") not in EXCLUDED_DISPLAYS:
+            raise ValueError(f"{tag}[{i}].excluded_display must be one of "
+                             f"{', '.join(EXCLUDED_DISPLAYS)}")
+        d = dict(o, coloring=col)
+        if "excluded_categories" in d:
+            d["excluded_categories"] = [str(x) for x in d["excluded_categories"]]
+        out.append(d)
+    return out if any(o is not None for o in out) else None
+
+
+def _normalize_layer_scaling(value, tag: str):
+    """``scatter_scaling``: a list, one entry per scatter layer, each None
+    (the layer's default) or a dict of ``scaling``, ``alpha``, ``gamma``,
+    ``vmin``, ``vmax``.  Empty: None."""
+    from ..gridplot import colormap_scaling as _cms
+    if value is None:
+        return None
+    if not isinstance(value, (list, tuple)):
+        raise ValueError(f"{tag} must be a list (one entry per correlation)")
+    out = []
+    for i, o in enumerate(value):
+        if o is None:
+            out.append(None)
+            continue
+        if not isinstance(o, dict):
+            raise ValueError(f"{tag}[{i}] must be a dict or None")
+        bad = sorted(set(o) - set(_LAYER_SCALING_KEYS))
+        if bad:
+            raise ValueError(f"{tag}[{i}]: unknown key(s) {', '.join(bad)}; "
+                             f"allowed: {', '.join(_LAYER_SCALING_KEYS)}")
+        if "scaling" in o and o["scaling"] not in _cms.ALL_SCALINGS:
+            raise ValueError(f"{tag}[{i}].scaling must be one of "
+                             f"{', '.join(_cms.ALL_SCALINGS)}")
+        d = {}
+        for k, v in o.items():
+            d[k] = v if k == "scaling" or v is None else float(v)
+        out.append(d)
+    return out if any(o for o in out) else None
+
+
+def _with_layer_scaling(layers: list, scaling) -> list:
+    """*layers* with ``scatter_scaling``'s entries applied (by index; an
+    entry past the last layer is ignored: fewer correlations selected)."""
+    import dataclasses as _dc
+    if not scaling:
+        return layers
+    out = list(layers)
+    for i, d in enumerate(scaling):
+        if d and i < len(out):
+            out[i] = _dc.replace(out[i], **{_LAYER_SCALING_KEYS[k]: v for k, v in d.items()})
+    return out
+
+
+def layer_settings(layers: list) -> tuple:
+    """``(scatter_colorize, scatter_scaling)`` that rebuild *layers*:
+    each None where the layer is as ``_make_scatter_layers`` builds it."""
+    colorize, scaling = [], []
+    for lyr in layers:
+        o = None
+        if lyr.coloring != "continuous":
+            o = {"coloring": lyr.coloring}
+            if lyr.coloring == "categorical":
+                o["colorize_axis"] = lyr.colorize_axis.name if lyr.colorize_axis else None
+                if lyr.excluded_categories:
+                    o["excluded_categories"] = list(lyr.excluded_categories)
+                if lyr.category_priority != _DEFAULT_CATEGORY_PRIORITY:
+                    o["category_priority"] = lyr.category_priority
+                if lyr.excluded_display != _DEFAULT_EXCLUDED_DISPLAY:
+                    o["excluded_display"] = lyr.excluded_display
+        colorize.append(o)
+        ref = _make_scatter_layers(lyr.y_axis, [lyr.polarization],
+                                   colorize_overrides=[o])[0]
+        d = {k: getattr(lyr, a) for k, a in _LAYER_SCALING_KEYS.items()
+             if getattr(lyr, a) != getattr(ref, a)}
+        scaling.append(d or None)
+    def trim(xs):                      # no trailing Nones: shorter means "as built"
+        while xs and xs[-1] is None:
+            xs.pop()
+        return xs or None
+    return trim(colorize), trim(scaling)
+
+
 # ---------------------------------------------------------------------------
 # _PanelSlot — Stage 1b.5 (added 2026-07-31)
 # ---------------------------------------------------------------------------
@@ -2437,6 +2593,75 @@ from ..window.path_row import OPEN_ROW_JS as _SAVE_PREFS_OPEN_JS  # noqa: E402
 # "Open MS..." (issue #49) and its browser: moved to toolbox/window/open_tab.py
 # (calplot C1e4, 2026-12-18), where calplot's Open… uses them too; they list
 # calibration tables beside measurement sets, which open in calplot.
+# Saved views (V, 2026-12-31): Save view... and Open view... send the path
+# (and, for Open, "on this tab's data set"); Python writes, or opens the view
+# in a new tab, and answers with what happened.  The row stays open on an
+# error.  Args: ctrl, ids, key ("save_view" / "open_view"), notify_div, row,
+# path_input, go_btn, here (a Checkbox or null).
+_VIEW_FILE_JS = r"""
+const path = (path_input.value || '').trim();
+if (key === 'open_view' && !path) {
+    if (notify_div) notify_div.text = '\u26a0 Give the path of a saved view (.view.json)';
+    return;
+}
+go_btn.disabled = true;
+if (window.__cvSetBusy) window.__cvSetBusy(true);
+const msg = {path: path};
+if (here) msg.here = here.active.length > 0;
+ctrl.send(ids[key], msg, function (resp) {
+    go_btn.disabled = false;
+    if (window.__cvSetBusy) window.__cvSetBusy(false);
+    window.__cvViewReply = resp || null;          // for a check to read
+    const ok = !!(resp && resp.status === 'ok');
+    if (ok) row.visible = false;
+    if (ok && resp.path && key === 'save_view') path_input.value = resp.path;
+    if (notify_div) notify_div.text = !resp ? '\u26a0 No reply'
+        : (ok ? '\u2713 ' : '\u26a0 ') + (resp.message || '');
+});
+"""
+
+# Revert (V, 2026-12-31): window.__cvPlotSnap() records the values of the
+# controls Plot reads (ws: selects, text boxes, checkbox / radio groups,
+# multi-choices, table sources' selections) -- at page load and whenever Plot
+# turns green; window.__cvPlotRevert() puts them back (a Select's options too:
+# Custom… adds some) and turns Plot green.  Args: ws, plot_btn.
+_REVERT_JS = r"""
+const copy = (v) => Array.isArray(v) ? v.slice() : v;
+let snap = null;
+window.__cvPlotSnap = function () {
+    snap = ws.map(function (w) {
+        if (w.selected !== undefined && w.data !== undefined)
+            return {w: w, indices: Array.from(w.selected.indices || [])};
+        const o = {w: w};
+        if ('active' in w) o.active = copy(w.active);
+        if ('value' in w) o.value = copy(w.value);
+        if (Array.isArray(w.options)) o.options = w.options.slice();
+        return o;
+    });
+};
+window.__cvPlotRevert = function () {
+    if (!snap) return;
+    window.__cvReverting = true;
+    try {
+        for (const s of snap) {
+            const w = s.w;
+            if (s.indices !== undefined) { w.selected.indices = s.indices.slice(); continue; }
+            if (s.options !== undefined) w.options = s.options.slice();
+            if (s.value !== undefined && JSON.stringify(w.value) !== JSON.stringify(s.value))
+                w.value = copy(s.value);
+            if (s.active !== undefined && JSON.stringify(w.active) !== JSON.stringify(s.active))
+                w.active = copy(s.active);
+        }
+    } finally {
+        setTimeout(function () {
+            window.__cvReverting = false;
+            if (window.__cvPlotPending) window.__cvPlotPending(false);
+        }, 0);
+    }
+};
+setTimeout(window.__cvPlotSnap, 0);
+"""
+
 from ..window.open_tab import (OPEN_JS as _OPEN_MS_JS,                    # noqa: E402
                                BROWSER_JS as _OPEN_MS_BROWSER_JS,
                                PICK_JS as _OPEN_MS_PICK_JS)
@@ -3976,6 +4201,18 @@ class VisibilityPlotter:
         ``headless=True``; ``theme`` and ``layout`` apply.  A plotter
         built this way can be called again with other selections to
         write more files (see ``__call__``).
+    view : str | dict | None
+        Start from a saved view: a ``.view.json`` file written by Save
+        view... in the page, ``save_view()`` or ``viewfile=`` (or its
+        dict).  Arguments given here win over the view's -- an argument
+        counts as given when its value differs from its default --
+        ``panels`` and ``grid_panel`` key by key.  Given another data set,
+        the view's selection that does not fit it is left out, with a
+        message.
+    viewfile : bool | str | None
+        With ``plotfile``: also write the view behind each PNG, beside it
+        (``True``: the PNG's name, ``.view.json``) or at this path, so the
+        layout that made the PNG can be opened and explored.
 
     Resource lifecycle
     ------------------
@@ -4086,6 +4323,10 @@ class VisibilityPlotter:
         # cannot reach (2026-11-25).  show() in a notebook cell keeps "auto".
         transport:        str            = "auto",
         plotfile:         Optional[str]  = None,
+        # Saved views (V, 2026-12-31): start from one; write one beside
+        # plotfile= (view_file.py).
+        view:             str | dict | None = None,
+        viewfile:         bool | str | None = None,
         flag_filters:     Optional[dict] = None,
         flag_preview:     bool           = False,
         flag_display:     Optional[str]  = None,
@@ -4109,6 +4350,11 @@ class VisibilityPlotter:
 
         See ``_resolve_config``, ``_build_panels`` and ``_build_gui``.
         """
+        if view is not None:
+            # A saved view: its arguments, the explicit ones on top, then
+            # this again without it (view_file.py).
+            _init_from_view(self, view, dict(locals()))
+            return
         # The call as made, before anything resolves it: a notebook cell run
         # again restores its saved view only when it is called the same way
         # (_saved_view, notebook_state_design.md case C).
@@ -4159,6 +4405,10 @@ class VisibilityPlotter:
         # plotfile= (HRS B1, 2026-10-11): write a PNG instead of opening
         # the GUI -- what the visplot task's plotfile= means.
         self._plotfile = plotfile or None
+        # viewfile= (V): a view written beside each PNG (True) or at a path.
+        if viewfile not in (None, False, True) and not isinstance(viewfile, (str, os.PathLike)):
+            raise ValueError(f"viewfile must be True, False or a path, not {viewfile!r}")
+        self._viewfile = viewfile or None
         self._headless = bool(headless) or self._plotfile is not None
         if transport not in ("auto", "websocket", "jupyter", "colab"):
             raise ValueError(
@@ -4976,7 +5226,11 @@ class VisibilityPlotter:
                    "stat_time_window", "stat_chan_window", "scatter_x",
                    "scatter_y", "scatter_avg_time", "scatter_avg_chan",
                    "scatter_uv_mirror", "time_gaps", "freq_gaps",
-                   "scaling", "vmin", "vmax")
+                   "scaling", "vmin", "vmax",
+                   # Each scatter layer's colour (V, 2026-12-31): one entry
+                   # per correlation, None for "as built" -- colour by axis
+                   # (the Plot message's "colorize" form) and colour scale.
+                   "scatter_colorize", "scatter_scaling")
     MAX_PANELS = 2
 
     def _resolve_slot_configs(self, panels) -> list:
@@ -5007,6 +5261,7 @@ class VisibilityPlotter:
             time_gaps=getattr(self, "_time_gaps", "shown"),
             freq_gaps=getattr(self, "_freq_gaps", "shown"),
             scaling=None, vmin=None, vmax=None,
+            scatter_colorize=None, scatter_scaling=None,
             # Whether the scatter was given its own Phase RMS settings
             # (else it follows the plotter's, as before A2).
             scatter_stat_own=False,
@@ -5102,6 +5357,12 @@ class VisibilityPlotter:
         for k in ("vmin", "vmax"):
             if k in d and d[k] is not None:
                 c[k] = float(d[k])
+        if "scatter_colorize" in d:
+            c["scatter_colorize"] = _normalize_layer_colorize(
+                d["scatter_colorize"], f"{tag}.scatter_colorize")
+        if "scatter_scaling" in d:
+            c["scatter_scaling"] = _normalize_layer_scaling(
+                d["scatter_scaling"], f"{tag}.scatter_scaling")
         if c["raster_y"] == c["raster_x"]:
             raise ValueError(f"{tag}: raster_y and raster_x must differ")
 
@@ -5213,6 +5474,9 @@ class VisibilityPlotter:
             # "Open MS..." (issue #49): another MS in a new tab
             "open_ms": str(uuid4()),
             "open_ms_list": str(uuid4()),
+            # Saved views (V, 2026-12-31)
+            "save_view": str(uuid4()),
+            "open_view": str(uuid4()),
         }
         # Handlers that read the data answer with one clear message once
         # the plotter is closed (_while_open); Done and the theme do not
@@ -5238,6 +5502,8 @@ class VisibilityPlotter:
         # reads none of this plotter's data: not guarded
         self._pipe["control"].register(self._ids["open_ms"], self._handle_open_ms)
         self._pipe["control"].register(self._ids["open_ms_list"], self._handle_open_ms_list)
+        self._pipe["control"].register(self._ids["save_view"], guard(self._handle_save_view))
+        self._pipe["control"].register(self._ids["open_view"], guard(self._handle_open_view))
 
         # FlagDB v2 controls (filter/config, undo/redo/clear, review,
         # export) on their own pipe WITHOUT queue squashing: a squashing
@@ -5434,8 +5700,10 @@ class VisibilityPlotter:
                 backend       = self._reader,
                 selection     = self._selection,
                 x_axis        = c["scatter_x"],
-                layers        = _make_scatter_layers(
-                    c["scatter_y"], pols, cmaps=scatter_ramps),
+                layers        = _with_layer_scaling(_make_scatter_layers(
+                    c["scatter_y"], pols, cmaps=scatter_ramps,
+                    colorize_overrides=c.get("scatter_colorize"),
+                    statistical_cmap=raster_ramp), c.get("scatter_scaling")),
                 width         = wh[0],
                 height        = wh[1],
                 comm_mgr      = None if grid else self._comm_mgr,
@@ -5968,7 +6236,7 @@ class VisibilityPlotter:
             description="panel page")
 
     def _build_gear_column(self, slot, dark, *, header, plot_btn, extra=(), tail=(),
-                           height=None):
+                           height=None, revert_btn=None):
         """A panel's gear column (issue #50, 2026-12-07): the panel's
         configuration beside its plot, opened and closed by the gear tool
         in the panel's toolbar.  One builder for visplot
@@ -6034,7 +6302,9 @@ class VisibilityPlotter:
                 Tip(kind_switch, tooltip=self._tt("Switch this panel between raster and "
                                                  "scatter (applied by Plot)")),
                 *extra, styles={"align-items": "center"}, width=inner),
-            note, raster_panel, scatter_panel, *tail,
+            (row(note, revert_btn, styles={"align-items": "center"}, width=inner)
+             if revert_btn is not None else note),
+            raster_panel, scatter_panel, *tail,
             width=_PANEL_GEAR_WIDTH, height=height, visible=False,
             css_classes=["cv-gear"],
             styles={"overflow-y": "auto", "overflow-x": "hidden", "padding": "4px 6px",
@@ -6623,7 +6893,8 @@ for (const dt of other.tools) {
 
     def __call__(self, exec_context=None, task_id=None, *,
                  plotfile=None, nrows=None, ncols=None,
-                 theme=None, dpi=100, layout=None, exprange=None, **selection):
+                 theme=None, dpi=100, layout=None, exprange=None, viewfile=None,
+                 **selection):
         """Do the thing — display in a GUI, or write a PNG.
 
         The two modes are disjoint, so one verb serves both: a plotter
@@ -6673,6 +6944,12 @@ for (const dt of other.tools) {
             Grid layout: which pages to write, for this call only (see the
             constructor's ``exprange``).  The return is then a list of
             paths when several pages are written.
+        viewfile:
+            ``True``: also write the view behind the PNG beside it (the
+            PNG's name, ``.view.json``); a path: there.  ``None`` (default):
+            the constructor's ``viewfile``.  Opened with ``view=`` or Open
+            view... it gives the layout again to explore.  In the Grid
+            layout the view opens at the first page.
         **selection:
             Any ``SelectionSpec`` field (``spw``, ``field_names``,
             ``scan``, ``time_range``, ``freq_range``, ``correlation``,
@@ -6691,11 +6968,32 @@ for (const dt of other.tools) {
             self._open_channels()
             return self._app_context, exe.Task(self._task_server)
 
-        return self._export_png(
+        out = self._export_png(
             plotfile=plotfile, nrows=nrows, ncols=ncols,
             theme=theme, dpi=dpi, layout=layout, selection=selection,
             exprange=exprange,
         )
+        vf = self._viewfile if viewfile is None else viewfile
+        if vf:
+            first = out[0] if isinstance(out, (list, tuple)) else out
+            self.save_view(None if vf is True else vf, beside=first)
+        return out
+
+    def save_view(self, path=None, *, beside=None) -> str:
+        """Write the view -- the ``visplot(...)`` arguments that reproduce
+        what is drawn (``reproducing_args``) -- as JSON; returns its path.
+
+        *path* None: beside the PNG *beside* if given, else named after
+        the data set with the time, in the working directory; a directory:
+        that name in it.  Open it with ``visplot(view=...)`` or Open
+        view... in the page (view_file.py)."""
+        from . import view_file as _vf
+        from .plot_summary import reproducing_args
+        if path is None or str(path).strip() == "":
+            path = _vf.default_path(self._source_path, beside=beside)
+        out = _vf.write_view(reproducing_args(self), path)
+        log.info("visplot: view written to %s", out)
+        return out
 
     def _export_png(self, *, plotfile=None, nrows=None, ncols=None,
                     theme=None, dpi=100, layout=None, selection=None, exprange=None,
@@ -6853,8 +7151,10 @@ for (const dt of other.tools) {
             r._scaling_vmax = float(c["vmax"])
         sc = gs.scatter
         sc._x_dim = c["scatter_x"]
-        sc._layers = sc._with_default_cmaps(_make_scatter_layers(
-            c["scatter_y"], pols, cmaps=self._scatter_ramps))
+        sc._layers = sc._with_default_cmaps(_with_layer_scaling(_make_scatter_layers(
+            c["scatter_y"], pols, cmaps=self._scatter_ramps,
+            colorize_overrides=c.get("scatter_colorize"),
+            statistical_cmap=self._raster_ramp), c.get("scatter_scaling")))
         sc._avg_time, sc._avg_chan = c["scatter_avg_time"], c["scatter_avg_chan"]
         sc._uv_mirror = c.get("scatter_uv_mirror", True)
         sc._averaging = c["averaging"]
@@ -9017,9 +9317,11 @@ if (!window.__cvPlotPending) {
     window.__cvPlotPending = function(on) {
         const b = window.__cvPlotBtn;
         if (b) b.button_type = on ? 'warning' : 'success';
+        if (!on && window.__cvPlotSnap) window.__cvPlotSnap();
     };
 }
 window.__cvPlotBtn = plot_btn;
+if (window.__cvReverting) return;            // Revert putting values back
 window.__cvPlotPending(true);
 """)
         # Not data or panel settings: the layout buttons act at once, and
@@ -9027,6 +9329,7 @@ window.__cvPlotPending(true);
         skip = {"status_div", "notify_div", "plot_btn", "reload_btn", "sidebar",
                 "toggle_btn", "layout_rbg", "panel_a_gear", "panel_b_gear"}
         seen = set()
+        watched = []
         # The grid's tab (gridplot G3) is staged like a gear tab.
         items = list(js_args.items()) + [
             (f"grid_tmpl.{k}", v) for k, v in (js_args.get("grid_tmpl") or {}).items()]
@@ -9043,7 +9346,28 @@ window.__cvPlotPending(true);
             elif (isinstance(w, ColumnDataSource) and name.endswith("_src")
                   and "img" not in name):
                 w.selected.js_on_change("indices", mark)
+            else:
+                continue
+            watched.append(w)
         self._plot_pending_js = mark
+        self._attach_revert(plot_btn, watched)
+
+    def _attach_revert(self, plot_btn, watched: list) -> None:
+        """Revert (V, 2026-12-31): the controls the pending mark watches,
+        as at page load and after each Plot that drew (``__cvPlotSnap``),
+        put back by any gear column's Revert (``__cvPlotRevert``), which
+        is enabled only while Plot is pending (orange)."""
+        btns = list(getattr(self, "_gear_revert_btns", None) or [])
+        if not btns or self._app_context is None:
+            return
+        self._app_context.add_init_script(
+            code=_REVERT_JS, args={"ws": watched, "plot_btn": plot_btn},
+            description="Revert to the last Plot")
+        for b in btns:
+            b.js_on_click(CustomJS(code="if (window.__cvPlotRevert) window.__cvPlotRevert();"))
+        plot_btn.js_on_change("button_type", CustomJS(
+            args={"dst": btns},
+            code="for (const b of dst) b.disabled = (cb_obj.button_type !== 'warning');"))
 
     def _custom_window(self, sel, name: str, unit: str, what: str, label: str):
         """*sel* (a statistic-window Select, with "Custom…" among its
@@ -9689,6 +10013,173 @@ setTimeout(function () {
         self._open_ms_list.js_on_change("value", CustomJS(
             args={"path_input": self._open_ms_path}, code=_OPEN_MS_PICK_JS))
 
+    def _view_file_widgets(self, dark, section) -> list:
+        """Save view... and Open view... (V, 2026-12-31) for the View
+        drawer: each button opens a row below it, as Save my defaults...
+        does.  Open view... only where this plotter has its own tab (it
+        opens a tab); in a notebook, ``visplot(view=...)``."""
+        from bokeh.models import Checkbox
+        self._save_view_btn = Button(label="Save view\u2026", button_type="default",
+                                     width=_SIDEBAR_WIDTH, stylesheets=[dark],
+                                     margin=(6, 0, 4, 0))
+        self._save_view_path = TextInput(
+            value="", title="Save to", placeholder="blank: named after the data set, "
+                                                  "in the working directory",
+            width=_SIDEBAR_WIDTH, stylesheets=[dark])
+        self._save_view_go = Button(label="Save", button_type="primary", width=80,
+                                    stylesheets=[dark])
+        self._save_view_cancel = Button(label="Cancel", button_type="default", width=80,
+                                        stylesheets=[dark])
+        self._save_view_row = column(self._save_view_path,
+                                     row(self._save_view_go, self._save_view_cancel),
+                                     visible=False, width=_SIDEBAR_WIDTH, margin=(0, 0, 6, 0))
+        kids = [section("Saved views"),
+                self._hover(self._save_view_btn, "save_view"), self._save_view_row]
+        self._open_view_btn = None
+        if self._owns_window:
+            self._open_view_btn = Button(label="Open view\u2026", button_type="default",
+                                         width=_SIDEBAR_WIDTH, stylesheets=[dark],
+                                         margin=(2, 0, 4, 0))
+            self._open_view_path = TextInput(
+                value="", title="Open", placeholder="path of a .view.json file",
+                width=_SIDEBAR_WIDTH, stylesheets=[dark])
+            self._open_view_here = Checkbox(label="On this tab's data set", active=False,
+                                            stylesheets=[dark])
+            self._open_view_go = Button(label="Open", button_type="primary", width=80,
+                                        stylesheets=[dark])
+            self._open_view_cancel = Button(label="Cancel", button_type="default", width=80,
+                                            stylesheets=[dark])
+            self._open_view_row = column(self._open_view_path, self._open_view_here,
+                                         row(self._open_view_go, self._open_view_cancel),
+                                         visible=False, width=_SIDEBAR_WIDTH,
+                                         margin=(0, 0, 6, 0))
+            kids += [self._hover(self._open_view_btn, "open_view"), self._open_view_row]
+        return kids
+
+    def _wire_views_file(self) -> None:
+        """Connect Save view... and Open view... (V): the buttons open
+        their rows (the View drawer first, when pressed from the View
+        menu); Save / Open and Enter send the path."""
+        from bokeh.models import CustomJS
+        pairs = [("save_view", self._save_view_btn, self._save_view_row,
+                  self._save_view_path, self._save_view_go, self._save_view_cancel, None)]
+        if self._open_view_btn is not None:
+            pairs.append(("open_view", self._open_view_btn, self._open_view_row,
+                          self._open_view_path, self._open_view_go,
+                          self._open_view_cancel, self._open_view_here))
+        for key, btn, row_, path_in, go_btn, cancel, here in pairs:
+            btn.js_on_click(CustomJS(
+                args={"row": row_, "path_input": path_in},
+                code="if (window.__cvDrawer && !row.visible) window.__cvDrawer('view', {keep: true});"
+                     + _SAVE_PREFS_OPEN_JS))
+            cancel.js_on_click(CustomJS(args={"row": row_}, code="row.visible = false;"))
+            go = CustomJS(args={"ctrl": self._pipe["control"], "ids": self._ids, "key": key,
+                                "notify_div": self._notify_div, "row": row_,
+                                "path_input": path_in, "go_btn": go_btn, "here": here},
+                          code=_VIEW_FILE_JS)
+            go_btn.js_on_click(go)
+            path_in.js_on_event(ValueSubmit, go)
+
+    async def _handle_save_view(self, msg, context=None):
+        """Save view... (V): write the view where the page says (blank: the
+        default name); answer with the path."""
+        path = str((msg or {}).get("path") or "").strip() or None
+        loop = asyncio.get_running_loop()
+        try:
+            out = await loop.run_in_executor(None, self.save_view, path)
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            log.warning("visplot: Save view failed", exc_info=True)
+            return {"status": "error", "message": f"View not saved: {exc}"}
+        return {"status": "ok", "path": out, "message": f"View saved to {out}"}
+
+    def _view_plotter(self, path: str, here: bool) -> "VisibilityPlotter":
+        """A plotter from the view at *path*: this one's session (transport,
+        kernel, preferences, flagging), everything else the view's; *here*:
+        on this plotter's data set.  Blocks."""
+        kw = {k: self._init_args[k] for k in ("transport", "remote_endpoint",
+                                              "enable_flagging", "prefs", "kernel_name")
+              if k in self._init_args}
+        kw["view"] = path
+        if here:
+            kw["vis"] = self._source_path
+        cls = type(self)
+        other = cls.__new__(cls)
+        remote = self._remote_context()
+        if remote is not None:
+            other._share_remote = remote
+        other._window_group = self._window_group
+        other.__init__(**kw)
+        return other
+
+    async def _handle_open_view(self, msg, context=None):
+        """Open view... (V): the view in a new tab.  On this tab's data set
+        (the view's own, or *here*) the new tab replaces this one -- one
+        tab per data set, for their pending flags -- which needs no pending
+        flags here; on a data set open in another tab of this window,
+        refused; else beside this tab."""
+        from . import view_file as vf
+        from .open_ms import same_data, WindowGroup, normalize_path
+        if not self._owns_window:
+            return {"status": "error",
+                    "message": "Open view\u2026 is offered only where visplot has its own "
+                               "tab; in a notebook, use visplot(view=...)"}
+        path = normalize_path((msg or {}).get("path"))
+        here = bool((msg or {}).get("here"))
+        loop = asyncio.get_running_loop()
+        try:
+            view_args = await loop.run_in_executor(None, vf.read_view, path)
+        except vf.ViewError as exc:
+            return {"status": "error", "message": str(exc)}
+        data = self._source_path if here else vf._data_path(view_args)
+        if not data:
+            return {"status": "error", "message": f"{path}: the view names no data set"}
+        if self._window_group is None:
+            self._window_group = WindowGroup(self)
+        replaces = same_data(data, self._source_path)
+        if replaces and self._flag_db.has_pending():
+            return {"status": "error",
+                    "message": "This tab has pending flags: write or discard them first "
+                               "(the view opens on this tab's data set, in a tab that "
+                               "replaces this one)"}
+        if not replaces:
+            for p in self._window_group.plotters:
+                if p is not self and not getattr(p, "_closed", False) and \
+                        same_data(getattr(p, "_source_path", None), data):
+                    return {"status": "error",
+                            "message": f"{os.path.basename(data)} is already open in another "
+                                       "visplot tab; open the view there, or close that tab"}
+        t0 = loop.time()
+        try:
+            other = await loop.run_in_executor(None, self._view_plotter, path, here)
+        except Exception as exc:                            # noqa: BLE001 -- said on the page
+            log.warning("visplot: Open view %r failed", path, exc_info=True)
+            return {"status": "error", "message": f"Could not open the view: {exc}"}
+        from ..window.open_tab import show_in_new_tab
+        reply = await show_in_new_tab(self._window_group, other, path,
+                                      "a new tab (replacing this one)" if replaces
+                                      else "a new tab")
+        notes = list(getattr(other, "_view_notes", None) or [])
+        if reply["status"] == "ok":
+            log.info("visplot: opened view %s in %.1fs", path, loop.time() - t0)
+            if notes:
+                reply["message"] += " \u2014 " + "; ".join(n.replace("view: ", "") for n in notes)
+            if replaces:
+                reply["retired"] = True
+                reply["message"] += ("; this tab is now closed (its data are released "
+                                     "for the new one): the browser tab can be closed")
+                # after the reply has gone: this tab's data close; its page
+                # says where the view went (__cvRetire)
+                loop.call_later(0.5, self._retire_for_view)
+        return reply
+
+    def _retire_for_view(self) -> None:
+        """This tab, replaced by a view opened on its data set: close its
+        data and end its task, as closing its tab would."""
+        try:
+            self.close()
+        finally:
+            self._stop()
+
     def _wire_grid(self) -> None:
         """Connect the grid to doPlot (after ``_build_toolbar``): a
         drill-down sets the sidebar to the cell's selection and plots it in
@@ -9811,6 +10302,7 @@ setTimeout(function () {
         self._wire_grid()
         self._wire_save_prefs()
         self._wire_open_ms()
+        self._wire_views_file()
         if getattr(self, "_calib_drawer", None) is not None:
             self._calib_drawer.wire(self._pipe["calib"], self._ids["calib"],
                                     self._notify_div, self._app_context,
@@ -11429,6 +11921,7 @@ if (!r.ok) {
             self._hover(_time_labels_col, "time_labels"),
             self._hover(self._save_prefs_btn, "save_prefs_app"),
             self._save_prefs_row,
+            *self._view_file_widgets(dark, _section),
         ]
         flag_kids = ([self._flags.build_widgets(self._pipe["flag"], self._ids["flag"],
                                                 section=None,
@@ -11512,6 +12005,7 @@ if (!r.ok) {
         self._panel_kind_switch  = {}
         self._panel_gear_cols    = {}
         self._gear_plot_btns     = []
+        self._gear_revert_btns   = []
         # Swap buttons -- one per gear column (added 2026-08-03).  Both do
         # the identical thing; side_container / over_container are patched
         # into their CustomJS after _build_plot_area.
@@ -11588,8 +12082,17 @@ if (window.__cvApplySizes) { window.__cvApplySizes(); }
             # no dark sheet: it would hide button_type's green / orange
             gear_plot = Button(label="Plot \u25b6", button_type="success", width=72)
             self._gear_plot_btns.append(gear_plot)
+            # Revert (V, Darrell 2026-12-31): the controls back to what the
+            # last Plot drew; disabled while nothing is pending.
+            gear_revert = Button(label="Revert", button_type="default", width=64,
+                                 disabled=True, stylesheets=[dark], margin=(2, 0, 4, 6),
+                                 tags=["gear-revert"])
+            self._gear_revert_btns.append(gear_revert)
             gear_col, raster_widgets, scatter_widgets, kind_switch = self._build_gear_column(
                 slot, dark, header=f"Panel {slot.id}", plot_btn=gear_plot,
+                revert_btn=Tip(gear_revert, tooltip=self._tt(
+                    "Put every control (both panels and the Data drawer) back to "
+                    "what the last Plot drew")),
                 extra=(Tip(swap_btn, tooltip=self._tt(
                     "Swap this panel's screen position with the other panel "
                     "\u2014 instant, no replot")),),
@@ -13420,11 +13923,20 @@ if (typeof ctrl !== 'undefined' && ctrl && ids && ids['theme']) {
             args={"uid": self._hotkey_scope_id},
             code="const m = (window.__cvViewMenuFor || {})[uid]; if (m) m.toggle();"))
         self._view_groups = grouped
+        # Saved views (V, 2026-12-31): in the menu only (the drawer has them
+        # in their own section); each presses its drawer button.
+        files = {n: b for n, b in (("save_view", getattr(self, "_save_view_btn", None)),
+                                   ("open_view", getattr(self, "_open_view_btn", None)))
+                 if b is not None}
+        menu_groups = [[t, list(ns)] for t, ns in grouped]
+        if files:
+            menu_groups.append(["Saved views", list(files)])
         self._app_context.add_init_script(
             code=_VIEW_MENU_JS,
-            args={"uid": self._hotkey_scope_id, "btns": dict(preset_btns),
-                  "labels": labels, "groups": [[t, list(ns)] for t, ns in grouped],
-                  "menu_btn": self._view_menu},
+            args={"uid": self._hotkey_scope_id, "btns": dict(preset_btns, **files),
+                  "labels": dict(labels, save_view="Save view\u2026",
+                                 open_view="Open view\u2026"),
+                  "groups": menu_groups, "menu_btn": self._view_menu},
             description="View menu")
         dark = self._dark()
         kids = [Div(text="<b>Views</b>", stylesheets=[dark], width=_SIDEBAR_WIDTH,

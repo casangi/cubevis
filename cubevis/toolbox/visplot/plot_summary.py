@@ -209,6 +209,14 @@ def _slot_settings(plotter, slot) -> dict:
         if not getattr(s, "uv_mirror", True):
             d["scatter_uv_mirror"] = False
         _gap_settings(d, s)
+        # Each layer's colour by axis and colour scale (V, 2026-12-31),
+        # only where a layer is not as built.
+        from .visibility_plotter import layer_settings
+        colorize, scaling = layer_settings(list(getattr(s, "_layers", None) or []))
+        if colorize:
+            d["scatter_colorize"] = colorize
+        if scaling:
+            d["scatter_scaling"] = scaling
         if s._detrend is not None or s._stat_time_window is not None:
             d.update(detrend=bool(plotter._detrend if s._detrend is None else s._detrend),
                      stat_time_window=(plotter._stat_time_window
@@ -261,8 +269,10 @@ def _antenna_text(plotter) -> str:
     return ""
 
 
-def reproducing_call(plotter) -> str:
-    """``visplot(...)`` text that reproduces both panels as last drawn."""
+def reproducing_args(plotter) -> dict:
+    """The ``visplot(...)`` arguments that reproduce the view as last drawn,
+    in the order the call prints them: what ``reproducing_call`` writes out
+    and a saved view holds (V, 2026-12-31)."""
     args: list[tuple[str, Any]] = []
     if getattr(plotter, "_ms_path", None):
         args.append(("ms", plotter._ms_path))
@@ -320,15 +330,65 @@ def reproducing_call(plotter) -> str:
         kn = getattr(ctx, "_kernel_name", None)
         if kn:
             args.append(("kernel_name", kn))
+    _display_args(plotter, args)
     order = list(getattr(plotter, "_slot_display_order", [0, 1]))
     slots = [plotter._slots[i] for i in order]
-    panels = [_slot_settings(plotter, s) for s in slots]
+    out = dict(args)
+    out["panels"] = [_slot_settings(plotter, s) for s in slots]
+    if getattr(plotter, "_grid_on", False) and getattr(plotter, "_grid_slot", None) is not None:
+        # the grid's own panel (gridplot G3): what every cell repeats
+        out["grid_panel"] = plotter.grid_panel_settings()
+    return out
 
+
+def _display_args(plotter, args: list) -> None:
+    """The theme, colour maps set by argument or preference, and how
+    flagged data are shown (V, 2026-12-31): each only when not the
+    default, so a plain view stays a short call."""
+    from .flag_controls import DEFAULT_FLAGGED_COLOR, DEFAULT_PENDING_COLOR
+    if getattr(plotter, "_theme", "dark") != "dark":
+        args.append(("theme", plotter._theme))
+    for name, attr in (("raster_cmap", "_raster_cmap"), ("scatter_cmap", "_scatter_cmap")):
+        if getattr(plotter, attr + "_user_set", False):
+            args.append((name, getattr(plotter, attr + "_name")))
+    f = getattr(plotter, "_flags", None)
+    if f is None:
+        return
+    if f.show_flagged:
+        args.append(("flag_show_flagged", True))
+    if f.display != "hide":
+        args.append(("flag_display", f.display))
+    if (f.color or DEFAULT_PENDING_COLOR).lower() != DEFAULT_PENDING_COLOR:
+        args.append(("flag_color", f.color))
+    if (f.flagged_color or DEFAULT_FLAGGED_COLOR).lower() != DEFAULT_FLAGGED_COLOR:
+        args.append(("flag_flagged_color", f.flagged_color))
+    reach = {}
+    if f.scope.get("baselines", "drawn") != "drawn":
+        reach["baselines"] = f.scope["baselines"]
+    for k, on in (("channels", f.extend_chan), ("correlations", f.extend_corr),
+                  ("spw", f.scope.get("spw")), ("scan", f.scope.get("scan")),
+                  ("field", f.scope.get("field"))):
+        if on:
+            reach[k] = True
+    if reach:
+        args.append(("flag_reach", reach))
+
+
+def reproducing_call(plotter) -> str:
+    """``visplot(...)`` text that reproduces both panels as last drawn."""
+    return call_text(reproducing_args(plotter))
+
+
+def call_text(args: dict, head: str = "visplot(") -> str:
+    """*args* (``reproducing_args``) as a call, ``panels`` and
+    ``grid_panel`` wrapped at ~78 columns."""
     def lit(v):
         return repr(v)
-    lines = ["visplot("]
-    for k, v in args:
-        lines.append(f"    {k}={lit(v)},")
+    lines = [head]
+    for k, v in args.items():
+        if k not in ("panels", "grid_panel"):
+            lines.append(f"    {k}={lit(v)},")
+    panels = args.get("panels") or []
     lines.append("    panels=[")
     for p in panels:
         # Wrapped at ~78 columns, continuation lines under the first key.
@@ -343,10 +403,8 @@ def reproducing_call(plotter) -> str:
         rows.append(cur.rstrip())
         lines.extend(rows)
     lines.append("    ],")
-    if getattr(plotter, "_grid_on", False) and getattr(plotter, "_grid_slot", None) is not None:
-        # the grid's own panel (gridplot G3): what every cell repeats
-        lines.extend(_dict_lines("    grid_panel=dict(",
-                                 plotter.grid_panel_settings(), lit))
+    if args.get("grid_panel"):
+        lines.extend(_dict_lines("    grid_panel=dict(", args["grid_panel"], lit))
     lines.append(")")
     return "\n".join(lines)
 
@@ -563,8 +621,6 @@ def describe(plotter, slot_id: str, viewport=None) -> dict:
     not_in_call = [
         "the zoom / pan shown (see Plot, above)",
         "pending flags (export them as JSON from the Flagging section)",
-        "scatter layer color scaling and colorize settings",
-        "the theme and panel sizes",
     ]
     return {
         # The browser tab shows only the start of the title, so the data

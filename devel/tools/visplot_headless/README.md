@@ -36,7 +36,7 @@ still works for layout only; it has no kernel, so Plot does nothing.
 `calibration_drawer.py` (A1b: the Calibration drawer), `solution_flags.py`
 (A1c: data flagged by their solutions drawn in light blue with Show flagged
 data; run on a folder made by `tests/manual/calibration/interactive.py --prepare`),
-`calibration_group.py` (A2: a table written "in calplot" redraws the page, or a
+`saved_views.py` (V: Save view… and Open view…, a view on another MS beside this tab and one on this MS replacing it; `SECOND=` a copy of the MS), `revert.py` (V: Revert in the gear columns), `calibration_group.py` (A2: a table written "in calplot" redraws the page, or a
 notice when edits are not yet plotted; needs `GROUP_EVENT_FILE`, see
 `serve.py`),
 `ux_panels.py` (the ⚙ under a panel, folded colour bars, the Baseline table

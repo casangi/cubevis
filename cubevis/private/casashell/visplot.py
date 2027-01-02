@@ -114,6 +114,8 @@ def _visplot_t(
         raster_cmap: Optional[str] = None,
         scatter_cmap: Optional[str] = None,
         plotfile: Optional[str] = None,
+        view: str | dict | None = None,
+        viewfile: bool | str | None = None,
         flag_filters: Optional[dict] = None,
         flag_preview: bool = False,
         flag_display: Optional[str] = None,
@@ -186,6 +188,8 @@ def _visplot_t(
         raster_cmap = raster_cmap,
         scatter_cmap = scatter_cmap,
         plotfile = plotfile,
+        view = view,
+        viewfile = viewfile,
         flag_filters = flag_filters,
         flag_preview = flag_preview,
         flag_display = flag_display,
@@ -660,6 +664,18 @@ class _visplot:
         ``headless=True``; ``theme`` and ``layout`` apply.  A plotter
         built this way can be called again with other selections to
         write more files (see ``__call__``).
+    view : str | dict | None
+        Start from a saved view: a ``.view.json`` file written by Save
+        view... in the page, ``save_view()`` or ``viewfile=`` (or its
+        dict).  Arguments given here win over the view's -- an argument
+        counts as given when its value differs from its default --
+        ``panels`` and ``grid_panel`` key by key.  Given another data set,
+        the view's selection that does not fit it is left out, with a
+        message.
+    viewfile : bool | str | None
+        With ``plotfile``: also write the view behind each PNG, beside it
+        (``True``: the PNG's name, ``.view.json``) or at this path, so the
+        layout that made the PNG can be opened and explored.
 
     Resource lifecycle
     ------------------
@@ -754,6 +770,8 @@ class _visplot:
         'raster_cmap': 'The raster colormap, by name.',
         'scatter_cmap': 'The scatter palette, by name; as ``raster_cmap``.',
         'plotfile': 'Write a PNG of the plot to this path instead of opening the GUI (the ``visplot`` task then returns the path).',
+        'view': 'Start from a saved view: a ``.view.json`` file written by Save view...',
+        'viewfile': "With ``plotfile``: also write the view behind each PNG, beside it (``True``: the PNG's name, ``.view.json``) or at this path, so the layout that made the PNG can be opened and explored.",
         'flag_filters': 'Extra flag filters, ``{name: callable | FlagFilter}``; each callable is ``func(ds, **params) -> bool mask`` (see ``flag_filters.py``).',
         'flag_preview': 'Review each flag proposal (counts, breakdown, highlighted samples) before it is added to the pending flags.',
         'flag_display': 'How pending flags are shown: ``"hide"`` (flagged points disappear, the default) or ``"color"`` (drawn in ``flag_color``).',
@@ -827,6 +845,8 @@ class _visplot:
         'raster_cmap': None,
         'scatter_cmap': None,
         'plotfile': None,
+        'view': None,
+        'viewfile': None,
         'flag_filters': None,
         'flag_preview': False,
         'flag_display': None,
@@ -935,6 +955,8 @@ class _visplot:
             'raster_cmap': 'Optional[str]',
             'scatter_cmap': 'Optional[str]',
             'plotfile': 'Optional[str]',
+            'view': 'str | dict | None',
+            'viewfile': 'bool | str | None',
             'flag_filters': 'Optional[dict]',
             'flag_preview': 'bool',
             'flag_display': 'Optional[str]',
@@ -2393,6 +2415,52 @@ class _visplot:
             desc, fmt,
         )
 
+    def __view_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('view', self._arg_default['view'])
+        default = self._arg_default['view']
+        desc    = self._arg_description.get('view', '')
+        if self.__validate_('view', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('view') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['view'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('view', pre, shown, post),
+            desc, fmt,
+        )
+
+    def __viewfile_inp(self):
+        glb     = self.__globals_()
+        value   = glb.get('viewfile', self._arg_default['viewfile'])
+        default = self._arg_default['viewfile']
+        desc    = self._arg_description.get('viewfile', '')
+        if self.__validate_('viewfile', value):
+            pre, post, fmt = ('\x1B[34m', '\x1B[0m', len('\x1B[34m') + len('\x1B[0m')) \
+                if value != default else ('', '', 0)
+        else:
+            pre, post, fmt = '\x1B[91m', '\x1B[0m', len('\x1B[91m') + len('\x1B[0m')
+        shown = self.__to_string_(value)
+        prefs   = getattr(self, '_pref_defaults', {})
+        if value is None and prefs.get('viewfile') is not None:
+            # A preference-backed argument left at None: show what it comes
+            # to now, in the default colour.  Only the display: None is still
+            # what is passed and written to visplot.last, so a later
+            # change to the preferences still applies after tget().
+            shown = self.__to_string_(prefs['viewfile'])
+        self.__do_inp_output(
+            '%-23.23s = %s%-23s%s' % ('viewfile', pre, shown, post),
+            desc, fmt,
+        )
+
     def __flag_filters_inp(self):
         glb     = self.__globals_()
         value   = glb.get('flag_filters', self._arg_default['flag_filters'])
@@ -2687,6 +2755,8 @@ class _visplot:
         if 'raster_cmap' in glb: del glb['raster_cmap']
         if 'scatter_cmap' in glb: del glb['scatter_cmap']
         if 'plotfile' in glb: del glb['plotfile']
+        if 'view' in glb: del glb['view']
+        if 'viewfile' in glb: del glb['viewfile']
         if 'flag_filters' in glb: del glb['flag_filters']
         if 'flag_preview' in glb: del glb['flag_preview']
         if 'flag_display' in glb: del glb['flag_display']
@@ -2768,6 +2838,8 @@ class _visplot:
         self.__raster_cmap_inp()
         self.__scatter_cmap_inp()
         self.__plotfile_inp()
+        self.__view_inp()
+        self.__viewfile_inp()
         self.__flag_preview_inp()
         self.__flag_display_inp()
         self.__flag_color_inp()
@@ -2865,6 +2937,8 @@ class _visplot:
         _invocation_parameters['raster_cmap'] = glb.get('raster_cmap', self._arg_default['raster_cmap'])
         _invocation_parameters['scatter_cmap'] = glb.get('scatter_cmap', self._arg_default['scatter_cmap'])
         _invocation_parameters['plotfile'] = glb.get('plotfile', self._arg_default['plotfile'])
+        _invocation_parameters['view'] = glb.get('view', self._arg_default['view'])
+        _invocation_parameters['viewfile'] = glb.get('viewfile', self._arg_default['viewfile'])
         _invocation_parameters['flag_filters'] = glb.get('flag_filters', self._arg_default['flag_filters'])
         _invocation_parameters['flag_preview'] = glb.get('flag_preview', self._arg_default['flag_preview'])
         _invocation_parameters['flag_display'] = glb.get('flag_display', self._arg_default['flag_display'])
@@ -2954,6 +3028,8 @@ class _visplot:
             raster_cmap = _UNSET,
             scatter_cmap = _UNSET,
             plotfile = _UNSET,
+            view = _UNSET,
+            viewfile = _UNSET,
             flag_filters = _UNSET,
             flag_preview = _UNSET,
             flag_display = _UNSET,
@@ -3036,6 +3112,8 @@ class _visplot:
             raster_cmap,
             scatter_cmap,
             plotfile,
+            view,
+            viewfile,
             flag_filters,
             flag_preview,
             flag_display,
@@ -3229,6 +3307,12 @@ class _visplot:
             _invocation_parameters['plotfile'] = \
                 plotfile if plotfile is not _UNSET \
                 else glb.get('plotfile', self._arg_default['plotfile'])
+            _invocation_parameters['view'] = \
+                view if view is not _UNSET \
+                else glb.get('view', self._arg_default['view'])
+            _invocation_parameters['viewfile'] = \
+                viewfile if viewfile is not _UNSET \
+                else glb.get('viewfile', self._arg_default['viewfile'])
             _invocation_parameters['flag_filters'] = \
                 flag_filters if flag_filters is not _UNSET \
                 else glb.get('flag_filters', self._arg_default['flag_filters'])
@@ -3379,6 +3463,10 @@ class _visplot:
                 glb.get('scatter_cmap', self._arg_default['scatter_cmap'])
             _invocation_parameters['plotfile'] = \
                 glb.get('plotfile', self._arg_default['plotfile'])
+            _invocation_parameters['view'] = \
+                glb.get('view', self._arg_default['view'])
+            _invocation_parameters['viewfile'] = \
+                glb.get('viewfile', self._arg_default['viewfile'])
             _invocation_parameters['flag_filters'] = \
                 glb.get('flag_filters', self._arg_default['flag_filters'])
             _invocation_parameters['flag_preview'] = \
@@ -3478,6 +3566,8 @@ class _visplot:
                     'raster_cmap=' + repr(_invocation_parameters['raster_cmap']),
                     'scatter_cmap=' + repr(_invocation_parameters['scatter_cmap']),
                     'plotfile=' + repr(_invocation_parameters['plotfile']),
+                    'view=' + repr(_invocation_parameters['view']),
+                    'viewfile=' + repr(_invocation_parameters['viewfile']),
                     'flag_filters=' + repr(_invocation_parameters['flag_filters']),
                     'flag_preview=' + repr(_invocation_parameters['flag_preview']),
                     'flag_display=' + repr(_invocation_parameters['flag_display']),
@@ -3550,6 +3640,8 @@ class _visplot:
                 raster_cmap = _invocation_parameters['raster_cmap'],
                 scatter_cmap = _invocation_parameters['scatter_cmap'],
                 plotfile = _invocation_parameters['plotfile'],
+                view = _invocation_parameters['view'],
+                viewfile = _invocation_parameters['viewfile'],
                 flag_filters = _invocation_parameters['flag_filters'],
                 flag_preview = _invocation_parameters['flag_preview'],
                 flag_display = _invocation_parameters['flag_display'],

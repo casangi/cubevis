@@ -171,7 +171,14 @@ class TestWiring:
         assert sorted(items) == sorted(n for n, *_ in _PRESET_BUTTONS)
         scripts = [sc for sc, _i, _d in vp._app_context.init_scripts
                    if "__cvViewMenuFor[uid] =" in sc.code and sc.args.get("menu_btn") is vp._view_menu]
-        assert len(scripts) == 1 and scripts[0].args["btns"] == vp._preset_buttons
+        assert len(scripts) == 1
+        btns = dict(scripts[0].args["btns"])
+        # Saved views (V, 2026-12-31): Save view... (and, where the plotter
+        # owns its tab, Open view...) at the end of the menu only
+        files = {k: btns.pop(k) for k in ("save_view", "open_view") if k in btns}
+        assert btns == vp._preset_buttons
+        assert files.get("save_view") is vp._save_view_btn
+        assert scripts[0].args["groups"][-1] == ["Saved views", list(files)]
         assert "m.toggle()" in vp._view_menu.js_event_callbacks["button_click"][0].code
         for name, btn in vp._preset_buttons.items():
             assert any("m.chosen(name)" in cb.code and cb.args.get("name") == name

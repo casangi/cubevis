@@ -146,6 +146,20 @@ requires = ["xradio", "arcae", "xarray_ms"]
 after = "tiny-ms"
 
 [[suite]]
+name = "visplot-views"
+# Saved views (V, 2026-12-31): the reproducing call with the display, flag
+# and scatter-layer settings; the .view.json file; view= (explicit arguments
+# win, panels merged, another data set); viewfile= beside a PNG; Save view /
+# Open view's handlers (a new tab beside, or replacing this one); Revert's
+# page script under node.  The browser half was checked with
+# devel/tools/visplot_headless (examples/saved_views.py, examples/revert.py).
+pytest = ["tests/manual/visplot/test_saved_views.py"]
+args = ["-q"]
+env = {MS = "{tmp}/ci.ms", CUBEVIS_SRC = "{root}/cubevis"}
+requires = ["xradio", "arcae", "xarray_ms"]
+after = "tiny-ms"
+
+[[suite]]
 name = "visplot-open-ms"
 # issue #49 (2026-12-09): "Open MS..." -- another MS in a new plotter and
 # tab: its arguments, where it is offered, the handler's refusals and a

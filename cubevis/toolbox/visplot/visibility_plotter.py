@@ -411,7 +411,7 @@ _STATIC_HINTS = {
     "grid_panel": "<b>Grid panel</b> \u2014 the plot every cell of the grid repeats, apart from Panels A and B  | Starts as a copy of the first panel the first time Grid is shown  | Changes apply when you press <b>Plot &#9654;</b>  | Tapping a cell shows it in the first panel, set up as this one",
     "grid_scaling": "<b>Grid color scaling</b> \u2014 how the cells spread their values over the colors, applied at <b>Plot &#9654;</b>  | <b>auto</b>: the quantity's own (Phase: linear \u2212180..180\u00b0; Z-Score: threshold)  | Min / max: empty is automatic  | <b>Color</b> above says which cells share one range",
     "open_ms": "<b>Open MS\u2026</b> \u2014 open another MSv2 or MSv4 in a new tab, with this one's preferences; this tab stays open  | The list shows measurement sets (\u25c6), calibration tables (\u25c7, opened in calplot) and folders where the data are read (the kernel's computer, if remote): click a folder to enter it, an MS or a table to pick it; double-click or Open opens it  | Each tab has its own selection and flags",
-    "save_view": "<b>Save view\u2026</b> \u2014 write what is drawn (the data set, the selection, the layout, each panel's settings, the Cal Library applied) to a small JSON file, to open again or to share  | The list shows the folder it goes to and the views there: click a folder to open it, a view to replace it  | What the last <b>Plot &#9654;</b> drew: changes not yet plotted are not in it  | Open it with <b>Open view\u2026</b> or <code>visplot(view=...)</code>; arguments given there win over the file's",
+    "save_view": "<b>Save view\u2026</b> \u2014 write what is drawn (the data set, the selection, the layout, each panel's settings, the Cal Library applied) to a small JSON file, to open again or to share  | The list shows the folder it goes to and the views there (a name is saved in it, ending <code>.view.json</code>)  | What the last <b>Plot &#9654;</b> drew: changes not yet plotted are not in it  | Open it with <b>Open view\u2026</b> or <code>visplot(view=...)</code>; arguments given there win over the file's",
     "open_view": "<b>Open view\u2026</b> \u2014 open a saved view (a <code>.view.json</code> file) in a new tab, set up and plotted as it was saved; the list shows the saved views in a folder (a double click opens one)  | Its data set: if it is this tab's, the new tab replaces this one (write or discard pending flags first); another data set opens beside this tab  | <b>On this tab's data set</b>: use the view's layout and settings on this tab's data instead, leaving out any selection it does not have",
     "save_prefs_app": "<b>Save my defaults\u2026</b> \u2014 how visplot starts next time: theme, layout, Pin layout, the grid's controls, and every panel's time labels, gaps and flag display, from the panel on screen whose gear settings are open (else opened last, else first; in Grid, none)  | Opens <b>Save to</b>: your defaults file, read at startup, or another  | Only what differs from the defaults is written; an argument to visplot still wins",
     "pin_layout": "<b>Pin layout</b> \u2014 keep the panels arranged as they are now (One, Side by Side or Over / Under) when a preset is pressed  | Unticked, each preset switches to the arrangement that suits it (Spectrum and the waterfalls one above the other, the others side by side)  | Only the arrangement is kept: a preset still sets what each panel shows  | The Layout buttons in the toolbar change the arrangement either way",
@@ -2686,8 +2686,10 @@ me.show = function (ls, dflt, fill) {
     if (ls.truncated) head += '<br>(the first ' + ls.entries.length + ' only)';
     dir_div.text = head;
     const opts = [];
+    me.views = {};
     if (ls.parent) opts.push(['dir|' + ls.parent, '\u2191 ..']);
     for (const e of ls.entries) {
+        if (e[1] === 'view') me.views[e[2]] = true;
         if (e[1] === 'view')
             opts.push(['view|' + e[2], '\u25a3 ' + e[0] + (e[3] ? '  (' + e[3] + ')' : '')]);
         else opts.push(['dir|' + e[2], '\u{1F4C1} ' + e[0] + '/']);
@@ -2697,8 +2699,8 @@ me.show = function (ls, dflt, fill) {
     if (save && fill) {
         const name = (fill === 'default' || !path_input.value) ? dflt : base(path_input.value);
         path_input.value = ls.path.replace(/\/+$/, '') + '/' + name;
-        say('');
     }
+    if (save) me.check(path_input.value);
     const index = (typeof Bokeh !== 'undefined') ? Bokeh.index : null;
     const lv = index && index.find_one ? index.find_one(list) : null;
     const el = lv ? (lv.input_el || null) : null;
@@ -2722,12 +2724,28 @@ me.list = function (path, fill) {
         me.show(resp.listing, resp.default, path_input.value === before ? fill : null);
     });
 };
+// Save: the name written (as view_file.with_suffix; a relative path is in
+// the folder shown) and whether it replaces a listed view
+me.target = function (p) {
+    p = String(p || '').trim();
+    if (!p) return '';
+    if (!p.startsWith('/') && !p.startsWith('~') && me.dir)
+        p = me.dir.replace(/\/+$/, '') + '/' + p;
+    if (!p.endsWith('.view.json')) p = p.replace(/\.json$/, '') + '.view.json';
+    return p;
+};
+me.check = function (p) {
+    const t = me.target(p);
+    if (t && me.views && me.views[t]) say('\u26a0 Saving replaces ' + base(t));
+    else if (t && t !== String(p).trim()) say('Saves as ' + base(t));
+    else say('');
+};
 me.pick = function (v) {
     if (!v) return;
     const i = v.indexOf('|'), kind = v.slice(0, i), path = v.slice(i + 1);
     if (kind === 'view') {
         path_input.value = path;
-        if (save) say('\u26a0 Saving replaces ' + base(path));
+        if (save) me.check(path);
     } else me.list(path, save ? 'keep' : null);
 };
 """
@@ -4281,8 +4299,9 @@ class VisibilityPlotter:
         message.
     viewfile : bool | str | None
         With ``plotfile``: also write the view behind each PNG, beside it
-        (``True``: the PNG's name, ``.view.json``) or at this path, so the
-        layout that made the PNG can be opened and explored.
+        (``True``: the PNG's name, ``.view.json``) or at this path (ending
+        in ``.view.json``, added when not given), so the layout that made
+        the PNG can be opened and explored.
 
     Resource lifecycle
     ------------------
@@ -7058,7 +7077,8 @@ for (const dt of other.tools) {
 
         *path* None: beside the PNG *beside* if given, else named after
         the data set with the time, in the working directory; a directory:
-        that name in it.  Open it with ``visplot(view=...)`` or Open
+        that name in it.  The name ends in ``.view.json`` (added when not
+        given), which the saved-views browser lists by.  Open it with ``visplot(view=...)`` or Open
         view... in the page (view_file.py)."""
         from . import view_file as _vf
         from .plot_summary import reproducing_args
@@ -10181,6 +10201,10 @@ setTimeout(function () {
                       "note_div": note, "go": go, "go_btn": go_btn,
                       "save": key == "save_view"},
                 description=f"saved views browser ({key})")
+            if key == "save_view":
+                path_in.js_on_change("value_input", CustomJS(
+                    code="const vb = (window.__cvViewBrowser || {}).save_view;"
+                         " if (vb) vb.check(cb_obj.value_input);"))
             lst.js_on_change("value", CustomJS(
                 args={"key": key},
                 code="const vb = (window.__cvViewBrowser || {})[key];"
@@ -10210,11 +10234,13 @@ setTimeout(function () {
     async def _handle_save_view(self, msg, context=None):
         """Save view... (V): write the view where the page says (blank: the
         default name in the folder the browser shows: the one last used,
-        else the working directory); answer with the path."""
+        else the working directory; a relative path: in that folder too);
+        answer with the path (``.view.json`` added when not given)."""
         from . import view_file as _vf
-        path = str((msg or {}).get("path") or "").strip() or os.path.join(
-            self._view_dir or os.getcwd(),
-            os.path.basename(_vf.default_path(self._source_path)))
+        here = self._view_dir or os.getcwd()
+        path = os.path.join(here, os.path.expanduser(
+            str((msg or {}).get("path") or "").strip()
+            or os.path.basename(_vf.default_path(self._source_path))))
         loop = asyncio.get_running_loop()
         try:
             out = await loop.run_in_executor(None, self.save_view, path)
@@ -12053,7 +12079,13 @@ if (!r.ok) {
             _section("Panels"),
             self._hover(self._pin_layout_cb, "pin_layout"),
             self._hover(_time_labels_col, "time_labels"),
-            self._hover(self._save_prefs_btn, "save_prefs_app"),
+        ]
+        # Light / Dark goes after the time labels, before this (_build_toolbar,
+        # where the toggle is made): found by it, not counted from the end,
+        # since Saved views follows (Darrell, 2027-01-02: it landed in there).
+        self._theme_before = self._hover(self._save_prefs_btn, "save_prefs_app")
+        view_kids += [
+            self._theme_before,
             self._save_prefs_row,
             *self._view_file_widgets(dark, _section),
         ]
@@ -13727,7 +13759,8 @@ doPlot();
         self._theme_slot = column(margin=(6, 0, 4, 0), styles={"max-height": "none"})
         self._layout_slot = column(margin=(4, 0, 8, 0), styles={"max-height": "none"})
         _vk = list(self._drawers["view"].children)
-        _vk = _vk[:-2] + [self._theme_slot] + _vk[-2:]
+        _t = next(i for i, k in enumerate(_vk) if k is self._theme_before)
+        _vk = _vk[:_t] + [self._theme_slot] + _vk[_t:]
         _i = _vk.index(self._views_col) + 1
         self._drawers["view"].children = _vk[:_i] + [self._layout_slot] + _vk[_i:]
 

@@ -674,8 +674,9 @@ class _visplot:
         message.
     viewfile : bool | str | None
         With ``plotfile``: also write the view behind each PNG, beside it
-        (``True``: the PNG's name, ``.view.json``) or at this path, so the
-        layout that made the PNG can be opened and explored.
+        (``True``: the PNG's name, ``.view.json``) or at this path (ending
+        in ``.view.json``, added when not given), so the layout that made
+        the PNG can be opened and explored.
 
     Resource lifecycle
     ------------------
@@ -771,7 +772,7 @@ class _visplot:
         'scatter_cmap': 'The scatter palette, by name; as ``raster_cmap``.',
         'plotfile': 'Write a PNG of the plot to this path instead of opening the GUI (the ``visplot`` task then returns the path).',
         'view': 'Start from a saved view: a ``.view.json`` file written by Save view...',
-        'viewfile': "With ``plotfile``: also write the view behind each PNG, beside it (``True``: the PNG's name, ``.view.json``) or at this path, so the layout that made the PNG can be opened and explored.",
+        'viewfile': "With ``plotfile``: also write the view behind each PNG, beside it (``True``: the PNG's name, ``.view.json``) or at this path (ending in ``.view.json``, added when not given), so the layout that made the PNG can be opened and explored.",
         'flag_filters': 'Extra flag filters, ``{name: callable | FlagFilter}``; each callable is ``func(ds, **params) -> bool mask`` (see ``flag_filters.py``).',
         'flag_preview': 'Review each flag proposal (counts, breakdown, highlighted samples) before it is added to the pending flags.',
         'flag_display': 'How pending flags are shown: ``"hide"`` (flagged points disappear, the default) or ``"color"`` (drawn in ``flag_color``).',

@@ -796,7 +796,18 @@ real data from CASA guides, one interactive script per dataset.
   replaced; a blank path now means the default name in that folder (not the
   working directory). Open: a click fills the path, a double click opens.
   `_VIEW_BROWSER_JS`, one per row (`window.__cvViewBrowser[key]`).
-- Tests: `test_saved_views.py` (CI suite `visplot-views`, 26); headless
+- Names end in `.view.json` (Darrell, 2027-01-02: a view saved as
+  `step-2` was not listed; the browser lists by name, it does not open
+  files). `view_file.with_suffix` adds it where a view is written (Save
+  view..., `save_view()`, `viewfile=`): `step-2` and `step-2.json` become
+  `step-2.view.json`. A name without a folder is saved in the folder the
+  browser shows. Typing a name says `Saves as step-2.view.json`, or
+  `Saving replaces ...` for a listed view. A file without the ending still
+  opens by its path.
+- Fix (2027-01-02): Light / Dark had moved into Saved views (it was placed
+  two items from the end of the View drawer); now placed before Save my
+  defaults..., after Time labels, found by that item.
+- Tests: `test_saved_views.py` (CI suite `visplot-views`, 27); headless
   `examples/saved_views.py` and `examples/revert.py` (all checks ok); docs:
   `visplot_starting.md` "Saving and opening views", `capabilities/output.md`.
   - Calibration drawer cards ran past the 260 px drawer: Bokeh wraps a

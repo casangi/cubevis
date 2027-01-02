@@ -954,8 +954,9 @@ class _visplot_notebook:
         message.
     viewfile : bool | str | None
         With ``plotfile``: also write the view behind each PNG, beside it
-        (``True``: the PNG's name, ``.view.json``) or at this path, so the
-        layout that made the PNG can be opened and explored.
+        (``True``: the PNG's name, ``.view.json``) or at this path (ending
+        in ``.view.json``, added when not given), so the layout that made
+        the PNG can be opened and explored.
 
     Resource lifecycle
     ------------------

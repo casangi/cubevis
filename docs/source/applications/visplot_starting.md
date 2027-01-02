@@ -179,7 +179,11 @@ to a colleague working on the same measurement set.
   used) and the views already saved there, each with its data set, layout
   and date: a folder opens on a click, and a view's name fills the path to
   replace it. Leave the path blank for a name made from the data set and
-  the time, in that folder.
+  the time, in that folder. A name without a folder (`step-2`) is saved in
+  that folder too, and every view's name ends in `.view.json`
+  (`step-2.view.json`), which is how the list finds views; the page says
+  when a name will replace a view already there. A view saved without that
+  ending still opens by typing its path.
 - **Open view…** opens a saved view in a new tab, set up and plotted as it
   was saved. Its list shows the saved views in a folder; a double click
   opens one. A view of this tab's data set opens in a tab that replaces

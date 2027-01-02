@@ -109,6 +109,29 @@ path_now = pg.evaluate(f"() => {MODELS}.find(m => typeof m.placeholder === 'stri
 note = pg.evaluate(f"() => {MODELS}.filter(m => typeof m.text === 'string' && m.text.includes('Saving replaces')).length")
 check(path_now == pv and note == 1, "picking a view fills the path and says it is replaced")
 pg.screenshot(path=out + "_1b_browser.png")
+# a name typed: checked against the list; .view.json added, in the folder shown
+def typed(v):
+    pg.evaluate(f"""(v) => {{ const m = {MODELS}.find(m => typeof m.placeholder === 'string'
+        && m.placeholder.startsWith('blank: named')); m.value = v; m.value_input = v; }}""", v)
+    pg.wait_for_timeout(300)
+    return pg.evaluate(f"() => ({MODELS}.find(m => typeof m.text === 'string' && /Saving replaces|Saves as/.test(m.text)) || {{}}).text || ''")
+check("Saving replaces mine.view.json" in typed("mine"), "typing a listed view's name says it is replaced")
+check("Saves as step-2.view.json" in typed("step-2"), "typing a bare name says the name it saves as")
+reply(pg); go(pg, "save_view")
+r = wait_reply(pg)
+st2 = os.path.join(DIR, "step-2.view.json")
+check(r and r.get("path") == st2 and os.path.exists(st2), f"a bare name: in the folder shown, with .view.json ({r and r.get('path')})")
+if os.path.exists(st2):
+    os.remove(st2)
+# Light / Dark under Time labels, above Save my defaults... (2027-01-02)
+ys = pg.evaluate("""() => { const y = (re) => { const walk = (root) => {
+            for (const e of root.querySelectorAll('*')) {
+                if (e.tagName === 'BUTTON' && re.test(e.textContent.trim())) return e.getBoundingClientRect().top;
+                if (e.shadowRoot) { const t = walk(e.shadowRoot); if (t !== null) return t; } }
+            return null; };
+        return walk(document); };
+    return [y(/^(\u2600 Light|\ud83c\udf19 Dark)$/), y(/^Save my defaults/), y(/^Save view/)]; }""")
+check(ys[0] is not None and ys[1] is not None and ys[0] < ys[1] < ys[2], f"Light/Dark above Save my defaults… and Save view… ({ys})")
 click(pg, "Save view\u2026"); pg.wait_for_timeout(300)        # closes the row
 
 # 3. blank: the default name in the folder the browser shows

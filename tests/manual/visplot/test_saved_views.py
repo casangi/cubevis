@@ -228,6 +228,17 @@ class TestBrowser:
         # the Open MS browser still lists no plain files
         assert [e[1] for e in list_dir(str(tmp_path))["entries"]] == ["dir"]
 
+    def test_suffix_added(self, tmp_path):
+        """A view is saved under a name the browser lists (Darrell,
+        2027-01-02: one saved as step-2 was not listed)."""
+        from cubevis.toolbox.visplot import view_file as vf
+        assert vf.with_suffix("a/step-2") == "a/step-2.view.json"
+        assert vf.with_suffix("step-2.json") == "step-2.view.json"
+        assert vf.with_suffix("x.view.json") == "x.view.json"
+        out = vf.write_view({"ms": "/d/obs.ms"}, tmp_path / "step-2")
+        assert out == str(tmp_path / "step-2.view.json")
+        assert vf.read_view(out)["ms"] == "/d/obs.ms"
+
     def test_describe(self, tmp_path):
         from cubevis.toolbox.visplot import view_file as vf
         p = vf.write_view({"ms": "/d/obs.ms", "layout": "side"}, tmp_path / "v.view.json")
@@ -336,7 +347,8 @@ class TestPipeline:
             assert os.path.exists(out) and v.exists()
             # a call's own viewfile: a path
             out2 = p(plotfile=str(tmp_path / "b.png"), viewfile=str(tmp_path / "b_view.json"))
-            assert os.path.exists(out2) and (tmp_path / "b_view.json").exists()
+            # ... ending in .view.json, so the saved-views browser lists it
+            assert os.path.exists(out2) and (tmp_path / "b_view.view.json").exists()
             q = VisibilityPlotter(view=str(v), headless=True)
             try:
                 assert q._source_path == os.path.abspath(MS)
@@ -387,6 +399,9 @@ class TestHandlers:
             assert ent[3].startswith(os.path.basename(MS.rstrip("/")))   # its label
             r = asyncio.run(vp._handle_save_view({"path": ""}))
             assert r["status"] == "ok" and os.path.dirname(r["path"]) == str(sub)
+            # a bare name: in the folder shown, with the suffix
+            r = asyncio.run(vp._handle_save_view({"path": "step-2"}))
+            assert r["path"] == str(sub / "step-2.view.json")
             # a file's path lists its folder
             r = vp._handle_view_list({"path": str(sub / "a.view.json")})
             assert r["listing"]["path"] == str(sub)

@@ -95,12 +95,28 @@ def default_path(data_path: Optional[str], beside: Optional[str] = None) -> str:
     return os.path.abspath(f"{stem}_{time.strftime('%Y%m%d-%H%M%S')}{SUFFIX}")
 
 
+def with_suffix(path) -> str:
+    """*path* ending in ``.view.json``, the name the saved-views browser
+    lists by (it does not open files to find views): ``step-2`` becomes
+    ``step-2.view.json``, ``step-2.json`` too (Darrell, 2027-01-02: a view
+    saved as ``step-2`` was not listed)."""
+    p = str(path)
+    if p.endswith(SUFFIX):
+        return p
+    if p.endswith(".json"):
+        p = p[:-len(".json")]
+    return p + SUFFIX
+
+
 def write_view(args: dict, path) -> str:
     """Write *args* as a view at *path* (a directory: a default name in
-    it); returns the absolute path."""
+    it; a name not ending in ``.view.json`` gets it); returns the
+    absolute path."""
     p = Path(os.path.expanduser(str(path)))
     if p.is_dir():
         p = p / Path(default_path(_data_path(args))).name
+    else:
+        p = Path(with_suffix(p))
     p.parent.mkdir(parents=True, exist_ok=True)
     p.write_text(json.dumps(view_dict(args), indent=2) + "\n")
     return str(p.resolve())

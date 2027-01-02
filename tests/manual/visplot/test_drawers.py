@@ -120,6 +120,16 @@ class TestLayout:
         for w in (vp._layout_rbg, vp._row_height_sel, vp._export_btn):
             assert _in(w, v) and not _in(w, tb)
 
+    def test_theme_toggle_after_time_labels(self, plotter):
+        """Light / Dark sits after Time labels, before Save my defaults...
+        and Saved views (Darrell, 2027-01-02: it had landed among the
+        Saved views rows)."""
+        kids = list(plotter._drawers["view"].children)
+        t = kids.index(plotter._theme_slot)
+        assert kids[t + 1] is plotter._theme_before
+        assert all(plotter._save_view_btn not in getattr(k, "children", [k])
+                   for k in kids[:t])
+
     def test_flag_strip_has_reach_reason_undo(self, plotter):
         vp = plotter
         w = vp._flags._widgets
